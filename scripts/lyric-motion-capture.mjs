@@ -1894,7 +1894,9 @@ export function assertPublicationChronology(publications, framesPerSecond) {
       continue;
     }
     if (publication.acknowledgedAtSeconds === undefined) {
-      throw new Error("renderer did not acknowledge an expected lyric paint");
+      throw new Error(
+        `renderer did not acknowledge an expected lyric paint for publication at ${publication.atSeconds.toFixed(2)}s`,
+      );
     }
     if (publication.acknowledgedAtSeconds < publication.publishedAtSeconds) {
       throw new Error(
@@ -1938,6 +1940,70 @@ export function expectedLyricPaintAtSeconds(snapshot, publication) {
     publication.atSeconds +
     Math.max(0, firstSelectionSeconds - publication.positionSeconds)
   );
+}
+
+export function createLyricMotionPublicationSchedule(
+  plan,
+  { fixtures, publisher, recording, signal },
+) {
+  // Paint observations follow the recording clock without gating publications.
+  const records = new Map();
+  let observing = true;
+  const roundedElapsedSeconds = () =>
+    Math.round(recording.elapsedSeconds() * 100) / 100;
+  return {
+    acknowledge(revision) {
+      const record = records.get(revision);
+      if (
+        !observing ||
+        record === undefined ||
+        recording.elapsedSeconds() >= plan.durationSeconds
+      )
+        return;
+      if (record.acknowledgedAtSeconds === undefined)
+        record.acknowledgedAtSeconds = roundedElapsedSeconds();
+    },
+    async run() {
+      const publications = [];
+      try {
+        for (const [index, publication] of plan.publications.entries()) {
+          signal?.throwIfAborted();
+          await recording.waitUntil(publication.atSeconds);
+          signal?.throwIfAborted();
+          const revision = index + 3;
+          const snapshot = reanchorLyricMotionSnapshot(
+            fixtures.get(publication.fixture),
+            { ...publication, revision, sampledAt: new Date().toISOString() },
+          );
+          const expectedPaintAtSeconds = expectedLyricPaintAtSeconds(
+            snapshot,
+            publication,
+          );
+          const publicationEndsAtSeconds = Math.min(
+            plan.publications[index + 1]?.atSeconds ?? plan.durationSeconds,
+            plan.durationSeconds,
+          );
+          const record = {
+            ...publication,
+            publishedAtSeconds: roundedElapsedSeconds(),
+            ...(expectedPaintAtSeconds !== undefined &&
+              expectedPaintAtSeconds < publicationEndsAtSeconds && {
+                expectedPaintAtSeconds,
+              }),
+          };
+          publications.push(record);
+          records.set(revision, record);
+          publisher.publish(snapshot);
+        }
+        await recording.waitForCompletion();
+        signal?.throwIfAborted();
+        return publications.map((record) => ({ ...record }));
+      } finally {
+        observing = false;
+        records.clear();
+      }
+    },
+  };
 }
 
 export function alignEntryFramesToPaint(reviewFrames, publications) {
@@ -2165,8 +2231,7 @@ async function runNativeLyricMotionCapture(
     );
   }
   let visibleWarmupRevision;
-  const visibleRevisionWaiters = new Map();
-  const visibleRevisionTimes = new Map();
+  let publicationSchedule;
   let recordingStartedAtMilliseconds;
   let reportWarmupVisible;
   const warmupVisible = new Promise((resolve) => {
@@ -2193,13 +2258,7 @@ async function runNativeLyricMotionCapture(
       onLyricsVisible(revision) {
         visibleWarmupRevision = revision;
         reportWarmupVisible();
-        if (recordingStartedAtMilliseconds !== undefined) {
-          visibleRevisionTimes.set(
-            revision,
-            recordingElapsedSeconds(recordingStartedAtMilliseconds),
-          );
-          visibleRevisionWaiters.get(revision)?.();
-        }
+        publicationSchedule?.acknowledge(revision);
       },
     });
     nativeSession = await createNativeSession({
@@ -2278,65 +2337,32 @@ async function runNativeLyricMotionCapture(
     );
     assertProcessRunning(recorder, "lyric motion capture recorder");
 
-    const actualPublications = [];
-    for (const [index, publication] of plan.publications.entries()) {
-      await waitUntilRecordingTime(
-        recordingStartedAtMilliseconds,
-        publication.atSeconds,
-        recorder,
-        renderer,
-        signal,
-      );
-      const publishedAtSeconds =
-        Math.round(
-          recordingElapsedSeconds(recordingStartedAtMilliseconds) * 100,
-        ) / 100;
-      const revision = index + 3;
-      const fixture = fixtures.get(publication.fixture);
-      const snapshot = reanchorLyricMotionSnapshot(fixture, {
-        ...publication,
-        revision,
-        sampledAt: new Date().toISOString(),
-      });
-      const expectedPaintAtSeconds = expectedLyricPaintAtSeconds(
-        snapshot,
-        publication,
-      );
-      let visible;
-      if (expectedPaintAtSeconds !== undefined) {
-        visible = new Promise((resolve) => {
-          visibleRevisionWaiters.set(revision, resolve);
-        });
-      }
-      publisher.publish(snapshot);
-      if (visible !== undefined) {
-        await waitForPromise(
-          visible,
-          renderer,
-          `painted lyric publication revision ${revision}`,
-          5_000,
-          signal,
-        );
-        visibleRevisionWaiters.delete(revision);
-      }
-      actualPublications.push({
-        ...publication,
-        publishedAtSeconds,
-        ...(expectedPaintAtSeconds !== undefined && { expectedPaintAtSeconds }),
-        ...(visibleRevisionTimes.has(revision) && {
-          acknowledgedAtSeconds:
-            Math.round(visibleRevisionTimes.get(revision) * 100) / 100,
-        }),
-      });
-    }
-
-    await waitForRecordingCompletion({
-      recorder,
-      recorderCompletion,
-      renderer,
-      timeoutMilliseconds: (plan.durationSeconds + 120) * 1000,
+    publicationSchedule = createLyricMotionPublicationSchedule(plan, {
+      fixtures,
+      publisher,
       signal,
+      recording: {
+        elapsedSeconds: () =>
+          recordingElapsedSeconds(recordingStartedAtMilliseconds),
+        waitUntil: (atSeconds) =>
+          waitUntilRecordingTime(
+            recordingStartedAtMilliseconds,
+            atSeconds,
+            recorder,
+            renderer,
+            signal,
+          ),
+        waitForCompletion: () =>
+          waitForRecordingCompletion({
+            recorder,
+            recorderCompletion,
+            renderer,
+            timeoutMilliseconds: (plan.durationSeconds + 120) * 1000,
+            signal,
+          }),
+      },
     });
+    const actualPublications = await publicationSchedule.run();
     recorder = undefined;
     const video = await probeCaptureVideo(videoPath, plan.resolution, signal);
     if (video.durationSeconds + 0.1 < plan.durationSeconds) {

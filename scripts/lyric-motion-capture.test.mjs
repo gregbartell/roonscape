@@ -18,6 +18,7 @@ import {
   buildLyricMotionCaptureEnvironment,
   buildLyricMotionCapturePlan,
   createLyricMotionReviewArtifacts,
+  createLyricMotionPublicationSchedule,
   executeLyricMotionCapturePlan,
   expectedLyricPaintAtSeconds,
   firstRecordedInputMilliseconds,
@@ -416,6 +417,192 @@ test("schedules publications from the recorder start clock, not delayed progress
     0.5,
   );
 });
+
+test("delayed lyric acknowledgements leave later publications on their recording times", async () => {
+  const capture = await scheduledCapture({
+    publications: [publication(0.5, 170), publication(0.65, 171)],
+    acknowledgements: { 3: [0.8, 1.4], 4: [0.9] },
+  });
+  const records = await capture.schedule.run();
+  assert.deepEqual(
+    capture.sent.map(({ atSeconds }) => atSeconds),
+    [0.5, 0.65],
+  );
+  assert.equal(records[0].acknowledgedAtSeconds, 0.8);
+  assert.equal(records[1].acknowledgedAtSeconds, 0.9);
+  assert.doesNotThrow(() => assertPublicationChronology(records, 20));
+});
+
+for (const replacement of [true, false]) {
+  test(`a 160-second lyric opening needs no paint before ${replacement ? "replacement" : "recording end"}`, async () => {
+    const capture = await scheduledCapture({
+      publications: [
+        publication(0.5, 0),
+        ...(replacement ? [publication(1, 170)] : []),
+      ],
+      acknowledgements: replacement ? { 4: [1.1] } : {},
+    });
+    const records = await capture.schedule.run();
+    assert.equal(records[0].expectedPaintAtSeconds, undefined);
+    assert.equal(capture.finished(), true);
+    assert.doesNotThrow(() => assertPublicationChronology(records, 20));
+  });
+}
+
+for (const scenario of [
+  {
+    name: "a replacement before the expected paint",
+    position: 156,
+    replacement: true,
+  },
+  {
+    name: "a replacement at the expected paint",
+    position: 156.5,
+    replacement: true,
+  },
+  {
+    name: "recording end at the expected paint",
+    position: 155.5,
+    replacement: false,
+  },
+]) {
+  test(`lyric paint expectations respect ${scenario.name}`, async () => {
+    const capture = await scheduledCapture({
+      publications: [
+        publication(0.5, scenario.position),
+        ...(scenario.replacement ? [publication(1, 170)] : []),
+      ],
+      acknowledgements: scenario.replacement ? { 4: [1.1] } : {},
+    });
+    const records = await capture.schedule.run();
+    assert.equal(records[0].expectedPaintAtSeconds, undefined);
+    assert.doesNotThrow(() => assertPublicationChronology(records, 20));
+  });
+}
+
+test("required lyric paints still fail when missing or beyond the existing tolerance", async () => {
+  for (const atSeconds of [undefined, 1.1]) {
+    const capture = await scheduledCapture({
+      publications: [publication(0.5, 170)],
+      acknowledgements: atSeconds === undefined ? {} : { 3: [atSeconds] },
+    });
+    const records = await capture.schedule.run();
+    assert.throws(
+      () => assertPublicationChronology(records, 20),
+      atSeconds === undefined
+        ? /did not acknowledge an expected lyric paint/
+        : /expected near encoded frame 10 was acknowledged at frame 22/,
+    );
+  }
+});
+
+test("publication delays remain failures after paint waits are removed", async () => {
+  const capture = await scheduledCapture({
+    publications: [publication(0.5, 170)],
+    acknowledgements: { 3: [0.8] },
+    latenessSeconds: 0.2,
+  });
+  const records = await capture.schedule.run();
+  assert.throws(
+    () => assertPublicationChronology(records, 20),
+    /scheduled at 0.50s was issued at 0.70s/,
+  );
+});
+
+test("cancellation during a scheduling wait stops further publications", async () => {
+  const cancellation = new AbortController();
+  const reason = new Error("cancelled capture");
+  const capture = await scheduledCapture({
+    publications: [publication(0.5, 170), publication(0.65, 171)],
+    acknowledgements: { 3: [0.55] },
+    signal: cancellation.signal,
+    beforeWait: (atSeconds) => {
+      if (atSeconds === 0.65) cancellation.abort(reason);
+    },
+  });
+  await assert.rejects(capture.schedule.run(), (error) => error === reason);
+  assert.deepEqual(
+    capture.sent.map(({ atSeconds }) => atSeconds),
+    [0.5],
+  );
+  assert.equal(capture.finished(), false);
+});
+
+test("paints after recording end cannot satisfy a required captured paint", async () => {
+  const capture = await scheduledCapture({
+    publications: [publication(0.5, 156.7)],
+    acknowledgements: { 3: [1.05] },
+    durationSeconds: 1,
+    completionDelaySeconds: 0.1,
+  });
+  const records = await capture.schedule.run();
+  assert.equal(records[0].acknowledgedAtSeconds, undefined);
+  assert.throws(
+    () => assertPublicationChronology(records, 20),
+    /did not acknowledge an expected lyric paint/,
+  );
+});
+
+function publication(atSeconds, positionSeconds) {
+  return { atSeconds, positionSeconds, fixture: "lyrics" };
+}
+
+async function scheduledCapture({
+  publications,
+  acknowledgements,
+  durationSeconds = 2,
+  signal,
+  beforeWait,
+  latenessSeconds = 0,
+  completionDelaySeconds = 0,
+}) {
+  const fixture = JSON.parse(
+    await readFile(
+      new URL("../src/shared/fixtures/lyrics-one-line.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  let elapsed = 0;
+  let finished = false;
+  const events = [];
+  const sent = [];
+  let schedule;
+  const advance = (target) => {
+    events.sort((a, b) => a.atSeconds - b.atSeconds);
+    while (events.length > 0 && events[0].atSeconds <= target) {
+      const event = events.shift();
+      elapsed = Math.max(elapsed, event.atSeconds);
+      schedule.acknowledge(event.revision);
+    }
+    elapsed = Math.max(elapsed, target);
+  };
+  schedule = createLyricMotionPublicationSchedule(
+    { publications, durationSeconds },
+    {
+      fixtures: new Map([["lyrics", fixture]]),
+      publisher: {
+        publish(snapshot) {
+          sent.push({ atSeconds: elapsed, snapshot });
+          for (const atSeconds of acknowledgements[snapshot.revision] ?? [])
+            events.push({ atSeconds, revision: snapshot.revision });
+        },
+      },
+      recording: {
+        elapsedSeconds: () => elapsed,
+        async waitUntil(atSeconds) {
+          beforeWait?.(atSeconds);
+          advance(atSeconds + latenessSeconds);
+        },
+        async waitForCompletion() {
+          advance(durationSeconds + completionDelaySeconds);
+          finished = true;
+        },
+      },
+      signal,
+    },
+  );
+  return { schedule, sent, finished: () => finished, advance };
+}
 
 test("rejects capture metadata when publication chronology drifts from the encoded plan", () => {
   assert.doesNotThrow(() =>

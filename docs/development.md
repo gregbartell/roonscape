@@ -397,6 +397,12 @@ dated directory under `/var/tmp/codex/roonscape`.
 
 Each result retains the lossless 20-fps recording, full-resolution review
 frames, a compact overview, every full-rate review sheet, and a manifest.
+
+Snapshot publications follow the recording clock independently of lyric paint
+acknowledgements. A lyric paint is required when its expected visible time falls
+before the next publication and recording end. Chronology validation rejects
+late publications and missing or out-of-tolerance required paints.
+
 Review images default to high-quality JPEG with full color resolution (4:4:4).
 Add `--lossless` for PNG review images when inspecting exact pixels, text edges,
 color, or subtle rendering artifacts. The source recording remains lossless in
