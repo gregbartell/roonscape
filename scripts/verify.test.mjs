@@ -11,6 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import test from "node:test";
 import { promisify } from "node:util";
 
@@ -25,6 +26,134 @@ import {
 const execute = promisify(execFile);
 const scratchRoot = "/var/tmp/codex/roonscape";
 
+for (const explicitCaches of [false, true]) {
+  test(`focused native commands preserve ${explicitCaches ? "explicit" : "default"} caches across private HOME`, async (context) => {
+    const fixture = await worktree(context);
+    const probe = path.join(fixture.directory, "probe.mjs");
+    const observation = path.join(fixture.directory, "observation.json");
+    await writeFile(
+      probe,
+      `
+import { writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+const names = [
+  'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'npm_config_cache',
+  'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'CARGO_BUILD_BUILD_DIR',
+  'RUSTUP_AUTO_INSTALL', 'DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
+];
+writeFileSync(process.argv[2], JSON.stringify({
+  environment: Object.fromEntries(names.map(name => [name, process.env[name]])),
+  arguments: process.argv.slice(3),
+  geometry: execFileSync('xwininfo', ['-root'], { encoding: 'utf8' }),
+}));
+console.log('focused stdout');
+console.error('focused stderr');
+`,
+    );
+    const environment = {
+      ...fixture.environment,
+      CARGO_TARGET_DIR: path.join(fixture.directory, "unwanted-build-output"),
+    };
+    const expectedCaches = {};
+    for (const [name, suffix] of [
+      ["CARGO_HOME", ".cargo"],
+      ["RUSTUP_HOME", ".rustup"],
+      ["npm_config_cache", ".npm"],
+    ]) {
+      expectedCaches[name] = explicitCaches
+        ? path.join(fixture.directory, suffix)
+        : path.join(os.homedir(), suffix);
+      if (explicitCaches) environment[name] = expectedCaches[name];
+      else delete environment[name];
+    }
+    const literalArguments = ["two words", "$HOME", "--literal"];
+    const { stdout, stderr } = await execute(
+      process.execPath,
+      [
+        path.join(fixture.directory, "scripts/test-native.mjs"),
+        process.execPath,
+        probe,
+        observation,
+        ...literalArguments,
+      ],
+      { env: environment },
+    );
+    const observed = JSON.parse(await readFile(observation, "utf8"));
+    assert.notEqual(observed.environment.HOME, os.homedir());
+    for (const [name, value] of Object.entries(expectedCaches))
+      assert.equal(observed.environment[name], value);
+    for (const name of [
+      "CARGO_TARGET_DIR",
+      "CARGO_BUILD_TARGET_DIR",
+      "CARGO_BUILD_BUILD_DIR",
+    ])
+      assert.equal(
+        observed.environment[name],
+        path.join(fixture.directory, "target"),
+      );
+    assert.equal(observed.environment.RUSTUP_AUTO_INSTALL, "0");
+    assert.match(observed.environment.DISPLAY, /^:\d+$/);
+    assert.match(observed.environment.DBUS_SESSION_BUS_ADDRESS, /^unix:/);
+    assert.match(observed.geometry, /Width: 1600/);
+    assert.match(observed.geometry, /Height: 900/);
+    assert.deepEqual(observed.arguments, literalArguments);
+    assert.match(stdout, /focused stdout/);
+    assert.match(stderr, /focused stderr/);
+    assert.doesNotMatch(stdout, /command output: run check/);
+    const review = stdout.match(/Review directory: (.+)/)?.[1];
+    assert.ok(review, stdout);
+    context.after(() => rm(review, { recursive: true, force: true }));
+    await assert.rejects(stat(review), { code: "ENOENT" });
+    await assert.rejects(stat(observed.environment.HOME), { code: "ENOENT" });
+  });
+}
+
+test("a focused native command failure retains its arguments, output, and exit status", async (context) => {
+  const fixture = await worktree(context);
+  let failure;
+  const arguments_ = [
+    "--eval",
+    'console.log("focused output"); console.error("focused failure"); process.exitCode = 7;',
+  ];
+  try {
+    await execute(
+      process.execPath,
+      [
+        path.join(fixture.directory, "scripts/test-native.mjs"),
+        process.execPath,
+        ...arguments_,
+      ],
+      { env: fixture.environment },
+    );
+  } catch (error) {
+    failure = error;
+  }
+  assert.equal(failure?.code, 1);
+  const review = failure.stdout.match(/Review directory: (.+)/)?.[1];
+  assert.ok(review, failure.stderr);
+  context.after(() => rm(review, { recursive: true, force: true }));
+  const report = JSON.parse(
+    await readFile(path.join(review, "verification.json"), "utf8"),
+  );
+  assert.equal(report.outcome, "failed");
+  assert.equal(report.commands.length, 2);
+  assert.equal(report.commands[1].command, process.execPath);
+  assert.deepEqual(report.commands[1].arguments, arguments_);
+  assert.equal(report.commands[1].exitCode, 7);
+  assert.match(
+    await readFile(path.join(review, report.commands[1].stdout), "utf8"),
+    /focused output/,
+  );
+  assert.match(
+    await readFile(path.join(review, report.commands[1].stderr), "utf8"),
+    /focused failure/,
+  );
+  await assert.rejects(stat(report.runtimeDirectory), { code: "ENOENT" });
+  await assert.rejects(stat(report.commandRuntimeDirectory), {
+    code: "ENOENT",
+  });
+});
+
 async function worktree(context) {
   await mkdir(scratchRoot, { recursive: true });
   const directory = await mkdtemp(path.join(scratchRoot, "task.verify-test."));
@@ -33,6 +162,8 @@ async function worktree(context) {
   await mkdir(path.join(directory, "bin"));
   for (const name of [
     "verify.mjs",
+    "test-native.mjs",
+    "verification-runner.mjs",
     "verification-process.py",
     "native-session.mjs",
     "process-harness.mjs",
@@ -148,18 +279,20 @@ test("a failed check preserves diagnostics and a later run uses a new directory"
   });
 });
 
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  test(`verification retains cancelled outcomes on ${signal} and leaves a neighboring session alive`, async (context) => {
-    const fixture = await worktree(context);
-    await writeFile(
-      path.join(fixture.directory, "bin/npm"),
-      `#!${process.execPath}
+for (const entrypoint of ["verify.mjs", "test-native.mjs"]) {
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    test(`${entrypoint} retains cancelled outcomes on ${signal} and leaves a neighboring session alive`, async (context) => {
+      const fixture = await worktree(context);
+      await writeFile(
+        path.join(fixture.directory, "bin/npm"),
+        `#!${process.execPath}
 // A successful diagnostic can take longer than a single native readiness wait.
 if (process.argv[3] === 'dev:diagnose' && ${JSON.stringify(signal)} === 'SIGINT') {
   setTimeout(() => {}, 5500);
 }
 if (process.argv[3] === 'check') {
   import(${JSON.stringify(path.join(fixture.directory, "scripts/native-session.mjs"))}).then(async ({ createNativeSession }) => {
+    if (${JSON.stringify(signal === "SIGINT" && entrypoint === "test-native.mjs")}) await new Promise(resolve => setTimeout(resolve, 5500));
     const nested = await createNativeSession({ width: 640, height: 480 });
     const probe = nested.startProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
     await probe.spawned;
@@ -170,99 +303,106 @@ if (process.argv[3] === 'check') {
   });
 }
 `,
-    );
-    const neighbor = await createNativeSession({ width: 640, height: 480 });
-    context.after(() => neighbor.close());
-    const neighborProcess = neighbor.startProcess(process.execPath, [
-      "-e",
-      "setInterval(() => {}, 1000)",
-    ]);
-    await neighborProcess.spawned;
-    const child = startMonitoredProcess(
-      process.execPath,
-      [path.join(fixture.directory, "scripts/verify.mjs")],
-      { environment: fixture.environment },
-    );
-    context.after(() => stopProcess(child));
-    await child.spawned;
-    const review = await waitFor(
-      () => {
-        const match = child.capturedStandardOutput.match(
-          /Review directory: (.+)/,
-        );
-        if (!match) throw new Error("waiting for review directory");
-        return match[1];
-      },
-      child,
-      "review directory",
-    );
-    context.after(() => rm(review, { recursive: true, force: true }));
-    const pid = await waitFor(
-      async () => {
-        const output = await readFile(
-          path.join(review, "2.stdout.log"),
-          "utf8",
-        );
-        const match = output.match(/waiting (\d+)/);
-        if (!match) throw new Error("waiting for command startup");
-        return Number(match[1]);
-      },
-      child,
-      "running check",
-      // This spans diagnostics, sequential tool probes, and two native
-      // sessions. Their individual five-second readiness bounds still apply.
-      { timeoutMilliseconds: 30_000 },
-    );
-    const nested = JSON.parse(
-      (await readFile(path.join(review, "2.stdout.log"), "utf8")).match(
-        /nested (.+)/,
-      )[1],
-    );
-    context.after(async () => {
-      for (const pid of nested.pids) {
-        try {
-          process.kill(-pid, "SIGKILL");
-        } catch (error) {
-          if (error.code !== "ESRCH") throw error;
+      );
+      const neighbor = await createNativeSession({ width: 640, height: 480 });
+      context.after(() => neighbor.close());
+      const neighborProcess = neighbor.startProcess(process.execPath, [
+        "-e",
+        "setInterval(() => {}, 1000)",
+      ]);
+      await neighborProcess.spawned;
+      const child = startMonitoredProcess(
+        process.execPath,
+        [
+          path.join(fixture.directory, "scripts", entrypoint),
+          ...(entrypoint === "test-native.mjs" ? ["npm", "run", "check"] : []),
+        ],
+        { environment: fixture.environment },
+      );
+      context.after(() => stopProcess(child));
+      await child.spawned;
+      const review = await waitFor(
+        () => {
+          const match = child.capturedStandardOutput.match(
+            /Review directory: (.+)/,
+          );
+          if (!match) throw new Error("waiting for review directory");
+          return match[1];
+        },
+        child,
+        "review directory",
+      );
+      context.after(() => rm(review, { recursive: true, force: true }));
+      const pid = await waitFor(
+        async () => {
+          const output = await readFile(
+            path.join(review, "2.stdout.log"),
+            "utf8",
+          );
+          const match = output.match(/waiting (\d+)/);
+          if (!match) throw new Error("waiting for command startup");
+          return Number(match[1]);
+        },
+        child,
+        "running check",
+        // This spans diagnostics, sequential tool probes, and two native
+        // sessions. Their individual five-second readiness bounds still apply.
+        { timeoutMilliseconds: 30_000 },
+      );
+      const nested = JSON.parse(
+        (await readFile(path.join(review, "2.stdout.log"), "utf8")).match(
+          /nested (.+)/,
+        )[1],
+      );
+      context.after(async () => {
+        for (const pid of nested.pids) {
+          try {
+            process.kill(-pid, "SIGKILL");
+          } catch (error) {
+            if (error.code !== "ESRCH") throw error;
+          }
         }
-      }
-      await rm(nested.runtime, { recursive: true, force: true });
-    });
-    child.kill(signal);
-    const [code] = await waitForProcessExit(child, {
-      timeoutMilliseconds: 10000,
-    });
-    assert.equal(code, 130, child.capturedStandardError);
-    const report = JSON.parse(
-      await readFile(path.join(review, "verification.json"), "utf8"),
-    );
-    assert.equal(report.outcome, "cancelled");
-    assert.equal(report.commands[0].outcome, "complete");
-    assert.equal(report.commands[1].outcome, "cancelled");
-    assert.equal(report.commands[1].exitCode, 130);
-    assert.match(
-      await readFile(path.join(review, "2.stdout.log"), "utf8"),
-      /waiting/,
-    );
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-    await assert.rejects(
-      readFile(path.join(report.runtimeDirectory, "display.json")),
-      { code: "ENOENT" },
-    );
-    for (const pid of nested.pids)
+        await rm(nested.runtime, { recursive: true, force: true });
+      });
+      child.kill(signal);
+      const [code] = await waitForProcessExit(child, {
+        timeoutMilliseconds: 10000,
+      });
+      assert.equal(code, 130, child.capturedStandardError);
+      const report = JSON.parse(
+        await readFile(path.join(review, "verification.json"), "utf8"),
+      );
+      assert.equal(report.outcome, "cancelled");
+      assert.equal(report.commands[0].outcome, "complete");
+      assert.equal(report.commands[1].outcome, "cancelled");
+      assert.equal(report.commands[1].exitCode, 130);
+      assert.match(
+        await readFile(path.join(review, "2.stdout.log"), "utf8"),
+        /waiting/,
+      );
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-    await assert.rejects(readFile(path.join(nested.runtime, "display.json")), {
-      code: "ENOENT",
+      await assert.rejects(
+        readFile(path.join(report.runtimeDirectory, "display.json")),
+        { code: "ENOENT" },
+      );
+      for (const pid of nested.pids)
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      await assert.rejects(
+        readFile(path.join(nested.runtime, "display.json")),
+        {
+          code: "ENOENT",
+        },
+      );
+      process.kill(neighborProcess.pid, 0);
+      await readFile(neighbor.configurationPath);
+      const probe = neighbor.startProcess("xwininfo", ["-root"]);
+      await probe.spawned;
+      assert.equal(
+        (await waitForProcessExit(probe, { timeoutMilliseconds: 5000 }))[0],
+        0,
+      );
     });
-    process.kill(neighborProcess.pid, 0);
-    await readFile(neighbor.configurationPath);
-    const probe = neighbor.startProcess("xwininfo", ["-root"]);
-    await probe.spawned;
-    assert.equal(
-      (await waitForProcessExit(probe, { timeoutMilliseconds: 5000 }))[0],
-      0,
-    );
-  });
+  }
 }
 
 test("an evidence write failure still stops the command and removes owned runtime", async (context) => {

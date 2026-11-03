@@ -73,12 +73,21 @@ application cleanup.
 
 ## Verification supervision
 
-On Linux, [`verify.mjs`](../../scripts/verify.mjs) runs each command through the
+On Linux, [`verify.mjs`](../../scripts/verify.mjs) and the focused
+[`test-native.mjs`](../../scripts/test-native.mjs) entry point share
+[`verification-runner.mjs`](../../scripts/verification-runner.mjs). It preserves
+Cargo, Rustup, and npm cache locations before replacing HOME and pins build output
+to the current worktree's `target`. Explicit cache locations are retained;
+unset locations resolve from the original home.
+
+The shared runner runs each command through the
 Python standard-library [subreaper](../../scripts/verification-process.py).
 The subreaper adopts detached native descendants when their test owner exits.
 It signals only its children, allows 250 milliseconds for termination, then
 kills and reaps survivors. The outer process monitor bounds supervisor
 termination with its two-second grace and two-second escalation waits.
+Command completion has no runner-imposed timeout; startup and cleanup deadlines
+are independent of compilation and test duration.
 
 Per-command exit codes in `verification.json` are the supervisor's shell-style
 outcomes, including 130 for cancellation. Nested temporary resources live under

@@ -179,6 +179,10 @@ cargo test --package roonscape-renderer --test integration snapshot_contract::
 ```
 
 Tests live in `src/renderer/tests/integration`; add new modules to its `main.rs`.
+For a native graphics or presentation test that needs a private display and
+D-Bus session, use `npm run test:native -- COMMAND [ARGUMENTS...]`. The
+[focused native runner](agents/verification.md#focused-native-checks) shares
+verification's cache locations, build output, diagnostics, and process cleanup.
 Font-registration tests retain a separate executable so they exercise the
 process's first registration. Use `npm run verify` (and `--design` when required) for final
 headless verification.

@@ -9,6 +9,8 @@ fallback captures; CI does not generate a second unreviewed capture set.
 During implementation, choose focused typechecking and tests for the affected
 area. Existing focused commands and reusable `:built` stages are listed in
 `package.json`; build prerequisites before invoking a built stage directly.
+For a selected command that needs an isolated display and D-Bus session, use
+the [focused native runner](#focused-native-checks).
 Before running agent-driven checks, follow [Agent execution permissions](#agent-execution-permissions).
 
 Use the most demanding applicable row, including for mixed changes:
@@ -102,8 +104,8 @@ even a successful child exit can carry a pipe error or lose stdout/stderr.
 
 When that restriction is established in the current environment, request
 escalated execution for `npm run verify` (including its applicable options),
-`npm run dev:diagnose`, `npm run dev:prepare`, and focused checks that use the
-affected subprocess or native IPC. Use the normal approval mechanism for each
+`npm run test:native`, `npm run dev:diagnose`, `npm run dev:prepare`, and focused
+checks that use the affected subprocess or native IPC. Use the normal approval mechanism for each
 specific command; Auto-review can assess eligible requests while ordinary
 agent work remains sandboxed. Authorization still depends on the command and
 its effects. If review denies it, report the denial and remaining verification
@@ -120,10 +122,35 @@ Retain the normal verification workflow, private configuration and native
 sessions and bounded cleanup. The scripts diagnose execution
 capabilities; they never escalate themselves or change sandbox policy.
 
+## Focused native checks
+
+Run one selected command in a prepared worktree with verification's private
+1600×900 Xvfb display, D-Bus session, and home/XDG configuration:
+
+```sh
+npm run test:native -- cargo test --locked --package roonscape-renderer --test native_presentation
+```
+
+Everything after `--` names the executable and its arguments, passed directly
+without a shell. Cargo builds the selected test as needed. The runner performs
+the read-only development diagnostic; dependency installation remains the
+preparation workflow. Pure Rust tests and checks that already own their native
+session can use their existing focused entry points directly.
+
+The focused runner and full verification share cache preservation, worktree-local
+build output, streaming logs, failure diagnostics, supervision, and cancellation.
+Commands run until completion or SIGINT/SIGTERM; compilation and test execution
+have no runner-imposed duration limit. Infrastructure readiness and process
+cleanup retain their separate bounds. Success exits 0, failure exits 1, and
+cancellation exits 130; command exit statuses remain in `verification.json`.
+
+Focused checks support implementation feedback. Required final verification is
+still selected by the change table above.
+
 ## Failure diagnostics
 
-`verify` streams command output and uses a temporary `review.*` directory under
-`/var/tmp/codex/roonscape`. Successful runs remove it. Failed or cancelled runs
+`verify` and `test:native` stream command output and use a temporary `review.*`
+directory under `/var/tmp/codex/roonscape`. Successful runs remove it. Failed or cancelled runs
 leave command logs and `verification.json` with exit statuses and cleanup errors
 for diagnosis. Failed capture generation also leaves completed images and capture
 progress. These files are disposable task scratch.
