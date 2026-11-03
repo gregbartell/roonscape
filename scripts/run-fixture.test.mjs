@@ -4,11 +4,67 @@ import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { installFixtureWorktree } from "./native-session-test-fixtures.mjs";
+import { waitFor } from "./process-harness.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+
+test(
+  "the renderer waits for complete Fixture Mode startup after both sockets appear",
+  { timeout: 45_000 },
+  async () => {
+    await withTaskDirectory(async (taskDirectory) => {
+      const controlPath = path.join(taskDirectory, "startup.sock");
+      let startupControl;
+      const server = createServer((socket) => {
+        startupControl = socket;
+      });
+      server.listen(controlPath);
+      await once(server, "listening");
+      try {
+        await launchFixture(
+          taskDirectory,
+          {
+            NODE_OPTIONS: `--import=${new URL("../src/bridge/dist/test/fixture-startup-pause.js", import.meta.url).href}`,
+            ROONSCAPE_TEST_STARTUP_CONTROL: controlPath,
+          },
+          [],
+          async ({ launcher, environmentRecord }) => {
+            await waitFor(
+              () => {
+                assert.ok(startupControl);
+              },
+              launcher,
+              "paused Fixture Mode startup",
+              { timeoutMilliseconds: 30_000 },
+            );
+            try {
+              await assert.rejects(
+                waitFor(
+                  () => access(environmentRecord),
+                  launcher,
+                  "renderer startup",
+                  { timeoutMilliseconds: 200 },
+                ),
+                /timed out waiting for renderer startup/,
+              );
+            } finally {
+              startupControl.end();
+            }
+          },
+        );
+      } finally {
+        startupControl?.destroy();
+        await new Promise((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        );
+      }
+    });
+  },
+);
 
 test("a clean renderer exit stops the fixture publisher and removes runtime state", async () => {
   await withTaskDirectory(async (taskDirectory) => {
@@ -77,6 +133,7 @@ async function launchFixture(
   taskDirectory,
   environmentOverrides = {},
   launcherArguments = [],
+  beforeExit = async () => {},
 ) {
   const environmentRecord = path.join(taskDirectory, "renderer-environment");
   await installFixtureWorktree(
@@ -99,6 +156,7 @@ async function launchFixture(
     },
   );
   assert.notEqual(launcher.pid, undefined);
+  const exited = once(launcher, "close");
 
   let standardOutput = "";
   let standardError = "";
@@ -112,7 +170,8 @@ async function launchFixture(
   });
 
   try {
-    const [exitCode, signal] = await once(launcher, "exit");
+    await beforeExit({ launcher, environmentRecord });
+    const [exitCode, signal] = await exited;
     assert.equal(
       exitCode,
       0,
@@ -135,6 +194,7 @@ async function launchFixture(
     };
   } finally {
     stopProcessGroup(launcher.pid);
+    await exited;
   }
 }
 

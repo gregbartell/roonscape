@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { access, readFile, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { loadSnapshot, type PresentationSnapshot } from "../src/snapshot.js";
+import { waitForFixtureReady } from "../src/fixture-readiness.js";
 import { withTaskDirectory } from "./support.js";
 
 const fixtureEntry = fileURLToPath(
@@ -31,13 +32,92 @@ interface CatalogFile {
   }>;
 }
 
+test(
+  "Fixture Mode readiness waits for navigation startup after snapshot publication",
+  { timeout: subprocessWatchdogMilliseconds },
+  async (context) => {
+    await withTaskDirectory(async (taskDirectory) => {
+      const socketPath = path.join(taskDirectory, "roonscape.sock");
+      const controlSocketPath = path.join(taskDirectory, "control.sock");
+      const fixture = startFixture(
+        {
+          ROONSCAPE_SOCKET: socketPath,
+          ROONSCAPE_FIXTURE_CONTROL: controlSocketPath,
+          ROONSCAPE_FIXTURE: undefined,
+          ROONSCAPE_FIXTURE_CATALOG: undefined,
+        },
+        [
+          "--import",
+          fileURLToPath(new URL("./fixture-startup-pause.js", import.meta.url)),
+        ],
+        true,
+      );
+      let resumed = false;
+      const killOnTimeout = () => fixture.child.kill("SIGKILL");
+      context.signal.addEventListener("abort", killOnTimeout, { once: true });
+      try {
+        const [message] = await once(fixture.child, "message");
+        assert.equal(message, "Fixture startup paused");
+        await access(socketPath);
+        await assert.rejects(access(controlSocketPath), { code: "ENOENT" });
+
+        const originalListeners = readinessListenerCounts(fixture.child);
+        await assert.rejects(
+          waitForFixtureReady(fixture.child, socketPath, {
+            timeoutMilliseconds: 100,
+          }),
+          /Timed out waiting for Fixture Mode readiness/,
+        );
+        assert.deepEqual(
+          readinessListenerCounts(fixture.child),
+          originalListeners,
+        );
+
+        const cancellation = new AbortController();
+        const cancelled = waitForFixtureReady(fixture.child, socketPath, {
+          signal: cancellation.signal,
+        });
+        const reason = new Error("Fixture startup cancelled");
+        cancellation.abort(reason);
+        await assert.rejects(cancelled, (error) => error === reason);
+        assert.equal(getEventListeners(cancellation.signal, "abort").length, 0);
+        assert.deepEqual(
+          readinessListenerCounts(fixture.child),
+          originalListeners,
+        );
+
+        fixture.child.send("continue");
+        resumed = true;
+        await fixture.ready;
+        const snapshots = await publishedSnapshots(fixture, socketPath);
+        try {
+          assert.equal((await snapshots.read()).revision, 1);
+          await sendNavigationIntent(fixture, controlSocketPath, "Next");
+          assertSelectedSnapshot(
+            await snapshots.read(),
+            await loadSnapshot("src/shared/fixtures/paused.json"),
+            2,
+          );
+          assert.equal((await stat(controlSocketPath)).mode & 0o777, 0o600);
+        } finally {
+          snapshots.close();
+        }
+      } finally {
+        context.signal.removeEventListener("abort", killOnTimeout);
+        if (!resumed && fixture.child.connected) fixture.child.send("continue");
+        await stop(fixture.child);
+      }
+    });
+  },
+);
+
 test("ordinary Fixture Mode starts predictably at Playing", async () => {
   await withTaskDirectory(async (taskDirectory) => {
     const { socketPath, controlSocketPath, fixture } =
       startOrdinaryFixture(taskDirectory);
 
     try {
-      const published = await readPublishedSnapshot(fixture.child, socketPath);
+      const published = await readPublishedSnapshot(fixture, socketPath);
       const expected = await loadSnapshot("src/shared/fixtures/playing.json");
 
       assert.deepEqual(published, {
@@ -119,7 +199,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
         startOrdinaryFixture(taskDirectory);
 
       try {
-        await readPublishedSnapshot(fixture.child, socketPath);
+        await readPublishedSnapshot(fixture, socketPath);
         await access(controlSocketPath);
         const closed = once(fixture.child, "close");
 
@@ -154,17 +234,17 @@ test("static Fixture Mode preserves the Playing scenario source position", async
     );
 
     try {
-      const snapshots = await publishedSnapshots(fixture.child, socketPath);
+      const snapshots = await publishedSnapshots(fixture, socketPath);
       const expected = await loadSnapshot("src/shared/fixtures/playing.json");
 
       assert.deepEqual(await snapshots.read(), { ...expected, revision: 1 });
-      await sendNavigationIntent(fixture.child, controlSocketPath, "Next");
+      await sendNavigationIntent(fixture, controlSocketPath, "Next");
       assertSelectedSnapshot(
         await snapshots.read(),
         await loadSnapshot("src/shared/fixtures/paused.json"),
         2,
       );
-      await sendNavigationIntent(fixture.child, controlSocketPath, "Previous");
+      await sendNavigationIntent(fixture, controlSocketPath, "Previous");
       assert.deepEqual(await snapshots.read(), { ...expected, revision: 3 });
       snapshots.close();
     } finally {
@@ -179,10 +259,10 @@ test("Next publishes the next Fixture Scenario as a complete snapshot", async ()
       startOrdinaryFixture(taskDirectory);
 
     try {
-      const snapshots = await publishedSnapshots(fixture.child, socketPath);
+      const snapshots = await publishedSnapshots(fixture, socketPath);
       const initial = await snapshots.read();
 
-      await sendNavigationIntent(fixture.child, controlSocketPath, "Next");
+      await sendNavigationIntent(fixture, controlSocketPath, "Next");
       const selected = await snapshots.read();
       const expected = await loadSnapshot("src/shared/fixtures/paused.json");
 
@@ -204,11 +284,11 @@ test("navigation publishes all Fixture Scenarios in order with wraparound revisi
       const catalog = JSON.parse(
         await readFile(catalogFixture, "utf8"),
       ) as CatalogFile;
-      const snapshots = await publishedSnapshots(fixture.child, socketPath);
+      const snapshots = await publishedSnapshots(fixture, socketPath);
       const observed = [await snapshots.read()];
 
       for (let index = 1; index < catalog.scenarios.length; index += 1) {
-        await sendNavigationIntent(fixture.child, controlSocketPath, "Next");
+        await sendNavigationIntent(fixture, controlSocketPath, "Next");
         observed.push(await snapshots.read());
       }
 
@@ -218,7 +298,7 @@ test("navigation publishes all Fixture Scenarios in order with wraparound revisi
       }
 
       await new Promise((resolve) => setTimeout(resolve, 10));
-      await sendNavigationIntent(fixture.child, controlSocketPath, "Next");
+      await sendNavigationIntent(fixture, controlSocketPath, "Next");
       const wrappedPlaying = await snapshots.read();
       const expectedPlaying = await loadSnapshot(
         "src/shared/fixtures/playing.json",
@@ -233,7 +313,7 @@ test("navigation publishes all Fixture Scenarios in order with wraparound revisi
         observed[0]?.timing?.position?.sampledAt,
       );
 
-      await sendNavigationIntent(fixture.child, controlSocketPath, "Previous");
+      await sendNavigationIntent(fixture, controlSocketPath, "Previous");
       assertSelectedSnapshot(
         await snapshots.read(),
         await loadSnapshot("src/shared/fixtures/light-artwork.json"),
@@ -252,9 +332,9 @@ test("rapid distinct navigation publishes the latest deliberate selection", asyn
       startOrdinaryFixture(taskDirectory);
 
     try {
-      const snapshots = await publishedSnapshots(fixture.child, socketPath);
+      const snapshots = await publishedSnapshots(fixture, socketPath);
       await snapshots.read();
-      await sendNavigationIntents(fixture.child, controlSocketPath, [
+      await sendNavigationIntents(fixture, controlSocketPath, [
         "Next",
         "Next",
         "Previous",
@@ -283,8 +363,8 @@ test("ordinary Fixture Mode logs initial and selected Scenario names", async () 
       startOrdinaryFixture(taskDirectory);
 
     try {
-      await readPublishedSnapshot(fixture.child, socketPath);
-      await sendNavigationIntent(fixture.child, controlSocketPath, "Next");
+      await readPublishedSnapshot(fixture, socketPath);
+      await sendNavigationIntent(fixture, controlSocketPath, "Next");
       await waitForOutput(fixture.standardOutput, "Fixture Scenario: Paused");
 
       assert.match(
@@ -308,7 +388,7 @@ test("explicit single-fixture startup does not require the ordinary catalog", as
 
     try {
       assert.deepEqual(
-        await readPublishedSnapshot(fixture.child, socketPath),
+        await readPublishedSnapshot(fixture, socketPath),
         await loadSnapshot("src/shared/fixtures/paused.json"),
       );
     } finally {
@@ -349,6 +429,10 @@ test(
         assert.match(
           fixture.standardError(),
           /Light artwork.*Invalid presentation snapshot/s,
+        );
+        await assert.rejects(
+          fixture.ready,
+          /exited before becoming ready \(1\).*Light artwork.*Invalid presentation snapshot/s,
         );
         await assert.rejects(access(socketPath), { code: "ENOENT" });
       } finally {
@@ -405,6 +489,10 @@ test(
           fixture.standardError(),
           /Light artwork.*Snapshot exceeds 64 KiB/s,
         );
+        await assert.rejects(
+          fixture.ready,
+          /exited before becoming ready \(1\).*Light artwork.*Snapshot exceeds 64 KiB/s,
+        );
         await assert.rejects(access(socketPath), { code: "ENOENT" });
         await assert.rejects(access(controlSocketPath), { code: "ENOENT" });
       } finally {
@@ -414,9 +502,19 @@ test(
   },
 );
 
+function readinessListenerCounts(child: ChildProcess): number[] {
+  return [
+    child.stdout?.listenerCount("data") ?? 0,
+    child.stderr?.listenerCount("data") ?? 0,
+    child.listenerCount("error"),
+    child.listenerCount("close"),
+  ];
+}
+
 function startFixture(
   environmentOverrides: Record<string, string | undefined>,
   nodeArguments: string[] = [],
+  ipc = false,
 ) {
   let standardOutput = "";
   let standardError = "";
@@ -428,7 +526,7 @@ function startFixture(
   }
   const child = spawn(process.execPath, [...nodeArguments, fixtureEntry], {
     env: environment,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ipc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
   });
   const closed = once(child, "close").then(([exitCode, signal]) => ({
     exitCode: exitCode as number | null,
@@ -443,9 +541,16 @@ function startFixture(
     standardError += chunk;
   });
 
+  const socketPath = environment.ROONSCAPE_SOCKET;
+  assert.ok(socketPath);
+  const ready = waitForFixtureReady(child, socketPath);
+  // Failure and startup-signal tests deliberately observe exit without readiness.
+  void ready.catch(() => {});
+
   return {
     child,
     closed,
+    ready,
     standardOutput: () => standardOutput,
     standardError: () => standardError,
   };
@@ -469,10 +574,10 @@ function startOrdinaryFixture(
 }
 
 async function readPublishedSnapshot(
-  child: ChildProcess,
+  fixture: ReturnType<typeof startFixture>,
   socketPath: string,
 ): Promise<PresentationSnapshot> {
-  await waitForSocket(child, socketPath);
+  await fixture.ready;
   const client = createConnection(socketPath);
   const lines = createInterface({ input: client });
   try {
@@ -483,8 +588,11 @@ async function readPublishedSnapshot(
   }
 }
 
-async function publishedSnapshots(child: ChildProcess, socketPath: string) {
-  await waitForSocket(child, socketPath);
+async function publishedSnapshots(
+  fixture: ReturnType<typeof startFixture>,
+  socketPath: string,
+) {
+  await fixture.ready;
   const client = createConnection(socketPath);
   const lines = createInterface({ input: client });
   const snapshots = lines[Symbol.asyncIterator]();
@@ -500,19 +608,19 @@ async function publishedSnapshots(child: ChildProcess, socketPath: string) {
 }
 
 async function sendNavigationIntent(
-  child: ChildProcess,
+  fixture: ReturnType<typeof startFixture>,
   controlSocketPath: string,
   intent: "Previous" | "Next",
 ): Promise<void> {
-  await sendNavigationIntents(child, controlSocketPath, [intent]);
+  await sendNavigationIntents(fixture, controlSocketPath, [intent]);
 }
 
 async function sendNavigationIntents(
-  child: ChildProcess,
+  fixture: ReturnType<typeof startFixture>,
   controlSocketPath: string,
   intents: Array<"Previous" | "Next">,
 ): Promise<void> {
-  await waitForSocket(child, controlSocketPath);
+  await fixture.ready;
   const control = createConnection(controlSocketPath);
   await once(control, "connect");
   const closed = once(control, "close");
@@ -559,32 +667,6 @@ async function waitForOutput(
     await wait(5);
   }
   throw new Error(`Timed out waiting for output: ${expected}`);
-}
-
-async function waitForSocket(
-  child: ChildProcess,
-  socketPath: string,
-): Promise<void> {
-  // Startup includes loading and validating every Fixture Scenario, not just IPC.
-  const deadline = performance.now() + subprocessWatchdogMilliseconds;
-  while (performance.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
-        `Fixture publisher exited before opening the socket (${child.exitCode ?? child.signalCode})`,
-      );
-    }
-    try {
-      await access(socketPath);
-      return;
-    } catch (error) {
-      if (!isMissingPathError(error)) {
-        throw error;
-      }
-    }
-    await wait(25);
-  }
-
-  throw new Error("Timed out waiting for the Fixture Mode publisher");
 }
 
 async function observeExitBeforeSocketAvailability(

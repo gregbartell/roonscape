@@ -1,16 +1,16 @@
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readFixtureScenarioCatalog } from "../src/bridge/dist/src/fixture-scenario-catalog.js";
+import { waitForFixtureReady } from "../src/bridge/dist/src/fixture-readiness.js";
 import { createNativeSession, waitForNativeWindow } from "./native-session.mjs";
 import {
   processCancellation,
   processFailure,
   startMonitoredProcess,
   stopProcesses,
-  waitFor,
   waitForProcessExit,
 } from "./process-harness.mjs";
 
@@ -111,22 +111,7 @@ try {
   const publisher = start(process.execPath, [
     path.join(repositoryRoot, "src/bridge/dist/src/fixture.js"),
   ]);
-  await publisher.spawned;
-  await waitFor(
-    () => access(socketPath),
-    publisher,
-    "Fixture publisher socket",
-    // Node startup loads and validates the whole catalog before opening sockets.
-    { signal, timeoutMilliseconds: 30_000 },
-  );
-  if (environment.ROONSCAPE_FIXTURE_CONTROL !== undefined) {
-    await waitFor(
-      () => access(controlSocketPath),
-      publisher,
-      "Fixture Mode navigation",
-      { signal },
-    );
-  }
+  await waitForFixtureReady(publisher, socketPath, { signal });
   const renderer = start(
     path.join(
       repositoryRoot,

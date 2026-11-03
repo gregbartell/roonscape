@@ -49,6 +49,14 @@ catalog validation before socket publication. Composite launcher tests allow
 forty-five seconds for that work plus native infrastructure startup; cancellation
 assertions start only after setup.
 
+The Fixture Mode launcher and its subprocess integration tests observe the
+complete `Fixture publisher listening at ...` stdout message using
+[`waitForFixtureReady`](../../src/bridge/src/fixture-readiness.ts), installed
+immediately after spawning. The message follows completion of session startup,
+including both socket listeners and their permissions for ordinary Fixture Mode.
+Socket path existence alone does not establish readiness. The wait reports startup
+failure with stderr and releases its listeners on readiness, timeout, or cancellation.
+
 The process harness owns detached process groups. Normal cleanup sends SIGTERM,
 waits up to two seconds, then escalates to SIGKILL with a further two-second
 bound. When passed an aborted cancellation signal, each wait is limited to
