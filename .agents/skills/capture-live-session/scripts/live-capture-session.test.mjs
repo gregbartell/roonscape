@@ -587,7 +587,13 @@ switch (path.basename(process.argv[1])) {
     trace("recorder-started");
     if (process.env.CAPTURE_TEST_RECORDER_FAILURE === "1") process.exit(17);
     fs.writeFileSync(path.join(directory, "session-path"), path.dirname(process.argv.at(-1)));
-    fs.copyFileSync(path.join(directory, "synthetic.mkv"), process.argv.at(-1));
+    // Replace only the native input; exercise the recorder's real output options.
+    const result = spawnSync(process.env.CAPTURE_TEST_FFMPEG, [
+      "-hide_banner", "-loglevel", "error",
+      "-i", path.join(directory, "synthetic.mkv"),
+      ...process.argv.slice(process.argv.indexOf("-vf")),
+    ], { stdio: "inherit" });
+    if (result.status !== 0) process.exit(result.status ?? 1);
     process.stdout.write("frame=0\\nprogress=continue\\n");
     setTimeout(() => {
       trace("baseline-captured");
@@ -665,6 +671,27 @@ switch (path.basename(process.argv[1])) {
           "application-started",
         ]);
         assert.equal(events.at(-1).type, "recorded");
+        const { stdout } = await executeFile("ffprobe", [
+          "-v",
+          "error",
+          "-select_streams",
+          "v:0",
+          "-show_entries",
+          "frame=best_effort_timestamp_time:stream=r_frame_rate,width,height",
+          "-of",
+          "json",
+          path.join(sessionDirectory, "capture.mkv"),
+        ]);
+        const recording = JSON.parse(stdout);
+        assert.deepEqual(recording.streams, [
+          { width: 1280, height: 720, r_frame_rate: "20/1" },
+        ]);
+        assert.deepEqual(
+          recording.frames.map(({ best_effort_timestamp_time }) =>
+            Number(best_effort_timestamp_time),
+          ),
+          [0, 0.05, 0.1],
+        );
       }
     },
   );

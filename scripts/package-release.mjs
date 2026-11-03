@@ -37,7 +37,7 @@ if (process.platform !== "linux" || process.arch !== "x64") {
 }
 
 try {
-  run("pkg-config", ["--atleast-version=4.6", "gtk4"]);
+  run("pkg-config", ["--atleast-version=4.22", "gtk4"]);
   const qtFailures = qtDevelopmentFailures();
   if (qtFailures.length > 0) throw new Error(qtFailures.join("\n"));
   run("pkg-config", ["--exists", "libjpeg"]);

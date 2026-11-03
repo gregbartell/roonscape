@@ -13,7 +13,7 @@ fn main() {
         .std("c++17")
         .include(output)
         .file("native/window.cpp");
-    // Qt 6.2 distributions provide qmake metadata without pkg-config files.
+    // Locate Qt headers and libraries through qmake installation metadata.
     let query = std::process::Command::new("qmake6")
         .arg("-query")
         .output()
@@ -33,8 +33,8 @@ fn main() {
     let version: Vec<_> = property("QT_VERSION").split('.').collect();
     assert!(
         version.first() == Some(&"6")
-            && version.get(1).and_then(|minor| minor.parse::<u32>().ok()) >= Some(2),
-        "Renderer requires Qt 6.2 or newer"
+            && version.get(1).and_then(|minor| minor.parse::<u32>().ok()) >= Some(10),
+        "Renderer requires Qt 6.10 or newer"
     );
     let headers = std::path::Path::new(property("QT_INSTALL_HEADERS"));
     let libraries = std::path::Path::new(property("QT_INSTALL_LIBS"));

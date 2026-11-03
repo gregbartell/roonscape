@@ -195,7 +195,7 @@ test("validation rejects non-glibc and unsupported executables", (context) => {
   const unsupportedReadelf = executable(
     fixture.root,
     "readelf-new",
-    "echo GLIBC_2.36\n",
+    "echo GLIBC_2.44\n",
   );
   assert.throws(
     () =>
@@ -205,7 +205,7 @@ test("validation rejects non-glibc and unsupported executables", (context) => {
         expectedVersion,
         scratchDirectory: path.join(fixture.root, "validation-new"),
       }),
-    /requires GLIBC_2\.36/,
+    /requires GLIBC_2\.44/,
   );
 });
 
@@ -326,7 +326,7 @@ esac
     chmodSync(executable, 0o755);
   }
 
-  const readelf = executable(root, "readelf", "echo GLIBC_2.35\n");
+  const readelf = executable(root, "readelf", "echo GLIBC_2.43\n");
   return {
     inputs: paths,
     outputDirectory,

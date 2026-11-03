@@ -424,11 +424,11 @@ function assertGlibcBaseline(executable, readelf, environment) {
     );
   }
   const unsupported = versions.find(
-    ([major, minor]) => major > 2 || (major === 2 && minor > 35),
+    ([major, minor]) => major > 2 || (major === 2 && minor > 43),
   );
   if (unsupported !== undefined) {
     throw new Error(
-      `${path.basename(executable)} requires GLIBC_${unsupported.join(".")}; the release baseline is GLIBC_2.35`,
+      `${path.basename(executable)} requires GLIBC_${unsupported.join(".")}; the release baseline is GLIBC_2.43`,
     );
   }
 }

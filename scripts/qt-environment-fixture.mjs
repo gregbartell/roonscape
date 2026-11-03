@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-export function installQtFixture(directory, version = "6.2.4") {
+export function installQtFixture(directory, version = "6.10.2") {
   const headers = path.join(directory, "qt/include");
   const libraries = path.join(directory, "qt/lib");
   mkdirSync(libraries, { recursive: true });

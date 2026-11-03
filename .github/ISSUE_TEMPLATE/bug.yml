@@ -17,7 +17,7 @@ body:
     attributes:
       label: Environment
       description: Describe the RoonScape Host, operating system, display, and Roon version involved.
-      placeholder: Ubuntu 24.04, 1920x1080 display, Roon Server 2.x
+      placeholder: Ubuntu 26.04, 1920x1080 display, Roon Server 2.x
     validations:
       required: true
   - type: textarea

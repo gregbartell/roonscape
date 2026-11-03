@@ -1,12 +1,13 @@
 # Development
 
-RoonScape runs on Linux with glibc 2.35 or newer, GTK 4.6 or newer, Qt 6.2 or
+RoonScape runs on Linux with glibc 2.43 or newer, GTK 4.22 or newer, Qt 6.10 or
 newer with the Quick and OpenGL modules, libjpeg, and OpenGL 3.3 support.
 
 Source development also requires Node.js and npm, Rust and Cargo, `pkg-config`, `qmake6`,
 a C++17 compiler, and development packages for GTK, Qt, libjpeg, XCB, X Present,
 and X RandR.
-FFmpeg/FFprobe are required for synthetic Live Capture Session helper tests.
+FFmpeg/FFprobe 8 or newer are required for synthetic Live Capture Session helper tests.
+CI and release builds use Ubuntu 26.04 as the runtime compatibility baseline.
 Use the versions pinned by `.node-version`, `package.json`, and
 `rust-toolchain.toml` for Node.js, npm, and Rust.
 
@@ -81,7 +82,7 @@ run it, discover Roon Servers, or request Roon Authorization.
 
 ## Provision the development host explicitly
 
-Provisioning instructions cover Arch Linux and Ubuntu 22.04, which CI uses.
+Provisioning instructions cover Arch Linux and Ubuntu 26.04, which CI uses.
 Native packages have one maintained source in
 [`scripts/development-host-packages.json`](../scripts/development-host-packages.json),
 also consumed by the shared CI native-environment action. Provision them
@@ -90,7 +91,7 @@ manager for system packages. With Node already available, these commands are
 examples for a Bash shell:
 
 ```bash
-# Ubuntu 22.04 (the same package list used by CI)
+# Ubuntu 26.04 (the same package list used by CI)
 mapfile -t packages < <(node -p 'require("./scripts/development-host-packages.json").ubuntu.join("\n")')
 sudo apt-get update
 sudo apt-get install --yes "${packages[@]}"

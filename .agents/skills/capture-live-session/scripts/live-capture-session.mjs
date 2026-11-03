@@ -724,7 +724,7 @@ function startRecorder(
       "-g",
       "1",
       // Review frame ordinals and timestamps share the same 20-fps clock.
-      "-vsync",
+      "-fps_mode",
       "cfr",
       "-t",
       String(recordingLimitSeconds),
@@ -810,7 +810,7 @@ export async function extractCandidates(sessionDirectory, state) {
       videoPath,
       "-vf",
       "mpdecimate,showinfo=checksum=0",
-      "-vsync",
+      "-fps_mode",
       "vfr",
       "-f",
       "null",

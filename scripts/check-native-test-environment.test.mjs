@@ -102,18 +102,18 @@ for (const [failure, change, expected] of [
   ],
   [
     "unsupported Qt version",
-    (directory) => installQtFixture(directory, "6.1.3"),
-    "Qt 6.2 or newer development files are unavailable",
+    (directory) => installQtFixture(directory, "6.9.3"),
+    "Qt 6.10 or newer development files are unavailable",
   ],
   [
     "missing Quick headers",
     (directory) => rmSync(path.join(directory, "qt/include/QtQuick/QtQuick")),
-    "Qt Quick 6.2 development files are unavailable",
+    "Qt Quick 6.10 development files are unavailable",
   ],
   [
     "missing OpenGL library",
     (directory) => rmSync(path.join(directory, "qt/lib/libQt6OpenGL.so")),
-    "Qt OpenGL 6.2 development files are unavailable",
+    "Qt OpenGL 6.10 development files are unavailable",
   ],
   [
     "failed metadata query",

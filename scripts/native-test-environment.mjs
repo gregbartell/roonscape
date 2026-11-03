@@ -21,7 +21,7 @@ export function nativeTestFailures(environment = process.env) {
   const pkgConfig = findExecutable("pkg-config", environment);
   if (pkgConfig !== undefined) {
     for (const [name, minimum, label] of [
-      ["gtk4", "4.6", "GTK 4.6"],
+      ["gtk4", "4.22", "GTK 4.22"],
       ["libjpeg", undefined, "JPEG"],
       ["xcb", undefined, "XCB"],
       ["xcb-present", undefined, "X Present"],
@@ -62,8 +62,8 @@ export function qtDevelopmentFailures(environment = process.env) {
       }),
   );
   const version = /^(\d+)\.(\d+)\.\d+$/.exec(properties.QT_VERSION ?? "");
-  if (version === null || Number(version[1]) !== 6 || Number(version[2]) < 2)
-    return ["Qt 6.2 or newer development files are unavailable"];
+  if (version === null || Number(version[1]) !== 6 || Number(version[2]) < 10)
+    return ["Qt 6.10 or newer development files are unavailable"];
   const headers = properties.QT_INSTALL_HEADERS ?? "";
   const libraries = properties.QT_INSTALL_LIBS ?? "";
   if (!path.isAbsolute(headers) || !path.isAbsolute(libraries))
@@ -76,7 +76,7 @@ export function qtDevelopmentFailures(environment = process.env) {
         !existsSync(path.join(headers, `Qt${module}`, `Qt${module}`)) ||
         !existsSync(path.join(libraries, `libQt6${module}.so`)),
     )
-    .map((module) => `Qt ${module} 6.2 development files are unavailable`);
+    .map((module) => `Qt ${module} 6.10 development files are unavailable`);
 }
 
 export function findExecutable(name, environment = process.env) {

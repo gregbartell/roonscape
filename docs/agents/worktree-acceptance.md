@@ -87,7 +87,7 @@ Ordinary CI runs `verify -- --design`. For this acceptance exercise,
 run the **CI** workflow manually on a published candidate ref with the
 `two_worktrees` input enabled. The workflow explicitly creates the two worktrees
 before invoking the exercise; repository preparation tooling does not do so.
-Both paths use Ubuntu 22.04 and the shared native provisioning action.
+Both paths use Ubuntu 26.04 and the shared native provisioning action.
 
 ```sh
 gh workflow run ci.yml --ref <published-candidate-ref> -f two_worktrees=true
