@@ -2,8 +2,6 @@ use std::time::Duration;
 
 use roonscape_renderer::LyricPresentation;
 
-const CUE_HANDOFF_DURATION: Duration = Duration::from_millis(620);
-const BLANK_TRANSITION_DURATION: Duration = Duration::from_millis(440);
 const COMPOSITION_TRANSITION_DURATION: Duration = Duration::from_millis(580);
 const LYRIC_DISCOVERY_GRACE: Duration = Duration::from_secs(5);
 // Roon timing is stamped on receipt, so a refreshed anchor can differ from
@@ -106,36 +104,30 @@ impl ScalarMotion {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CueMotionKind {
-    Natural,
-    BlankEntry,
-    BlankExit,
-}
-
 #[derive(Clone, Debug)]
 struct CueMotion {
-    kind: CueMotionKind,
     source: LyricPresentation,
     target: LyricPresentation,
-    interrupted_frame: Option<LyricFrame>,
-    started_at: Duration,
+    progress: f64,
 }
 
 impl CueMotion {
-    fn duration(&self) -> Duration {
-        match self.kind {
-            CueMotionKind::Natural | CueMotionKind::BlankExit => CUE_HANDOFF_DURATION,
-            CueMotionKind::BlankEntry => BLANK_TRANSITION_DURATION,
+    fn from_presentation(lyrics: &LyricPresentation) -> Option<Self> {
+        let handoff = lyrics.handoff.as_ref()?;
+        let mut source = lyrics.clone();
+        source.handoff = None;
+        let mut target = source.clone();
+        target.current_index = handoff.target_index;
+        target.preparing = false;
+        // Consecutive blanks share one anchor and require no visible handoff.
+        if anchor_index(&source) == anchor_index(&target) && !source.preparing {
+            return None;
         }
-    }
-
-    fn is_active_at(&self, now: Duration) -> bool {
-        now.saturating_sub(self.started_at) < self.duration()
-    }
-
-    fn progress_at(&self, now: Duration) -> f64 {
-        linear_progress(now, self.started_at, self.duration())
+        Some(Self {
+            source,
+            target,
+            progress: smoothstep(handoff.elapsed.as_secs_f64() / handoff.duration.as_secs_f64()),
+        })
     }
 }
 
@@ -162,10 +154,13 @@ impl LyricMotion {
     pub(crate) fn new(revision: u64, lyrics: Option<&LyricPresentation>) -> Self {
         Self {
             revision,
-            semantic: lyrics.cloned(),
+            semantic: lyrics.cloned().map(|mut lyrics| {
+                lyrics.handoff = None;
+                lyrics
+            }),
             displayed: lyrics.cloned(),
             cause: LyricMotionCause::Settled,
-            cue_motion: None,
+            cue_motion: lyrics.and_then(CueMotion::from_presentation),
             composition: ScalarMotion::settled(f64::from(lyrics.is_some())),
             playback_sample: None,
             timing_discontinuity: false,
@@ -219,8 +214,8 @@ impl LyricMotion {
     ) {
         self.timing_discontinuity = self.playback_sample.as_ref().is_some_and(|previous| {
             if previous.revision == revision || (previous.advancing && !advancing) {
-                // A pause may stop the clock between ticks, but the selected lift
-                // still finishes. Subsequent paused seeks remain discontinuities.
+                // A pause may stop the playback clock between ticks. Subsequent
+                // paused seeks remain discontinuities.
                 return false;
             }
             previous
@@ -250,41 +245,27 @@ impl LyricMotion {
         now: Duration,
         animations_enabled: bool,
     ) {
-        let next = lyrics.cloned();
+        let mut next = lyrics.cloned();
+        self.cue_motion = lyrics
+            .filter(|_| animations_enabled)
+            .and_then(CueMotion::from_presentation);
+        if let Some(next) = &mut next {
+            next.handoff = None;
+        }
         let revision_changed = revision != self.revision;
         self.revision = revision;
-
-        if !animations_enabled && self.semantic == next {
-            self.displayed.clone_from(&next);
-
-            self.cue_motion = None;
-            self.composition = ScalarMotion::settled(f64::from(self.semantic.is_some()));
-            return;
-        }
-
-        if self.semantic == next {
-            if revision_changed && self.timing_discontinuity {
-                self.displayed.clone_from(&next);
-
-                self.cue_motion = None;
-                self.cause = LyricMotionCause::ExternalSeek;
-                return;
-            }
-            return;
-        }
-
+        let external_seek = revision_changed && self.timing_discontinuity;
+        let timeline_changed = self
+            .semantic
+            .as_ref()
+            .zip(next.as_ref())
+            .is_some_and(|(source, target)| source.timeline_signature != target.timeline_signature);
         let presence_changed = self.semantic.is_some() != next.is_some();
         if presence_changed {
-            self.cue_motion = None;
             self.composition
                 .retarget(f64::from(next.is_some()), now, animations_enabled);
-            // A timing relocation owns its lyric destination immediately, even
-            // while artwork and metadata finish the composition transition.
-            // Only continuous exits retain the old reel for its downward travel.
-            if next.is_some()
-                || (revision_changed && self.timing_discontinuity)
-                || !animations_enabled
-            {
+            // Continuous exits retain the old reel for its downward travel.
+            if next.is_some() || external_seek || !animations_enabled {
                 self.displayed.clone_from(&next);
             }
             self.cause = if next.is_some() {
@@ -292,98 +273,34 @@ impl LyricMotion {
             } else {
                 LyricMotionCause::CompositionExit
             };
-            self.semantic = next;
-
-            return;
-        }
-
-        let (Some(source), Some(target)) = (self.semantic.as_ref(), next.as_ref()) else {
-            self.semantic = next;
-            self.displayed = None;
-            self.cue_motion = None;
-            self.cause = LyricMotionCause::Settled;
-            return;
-        };
-        let active_motion_is_interrupted = self
-            .cue_motion
-            .as_ref()
-            .is_some_and(|motion| motion.is_active_at(now));
-        let source_is_blank = source.current().trim().is_empty();
-        let target_is_blank = target.current().trim().is_empty();
-        let adjacent = target.current_index == source.current_index.saturating_add(1)
-            || (!target_is_blank && target.previous_index() == Some(source.current_index))
-            || (source_is_blank
-                && !target_is_blank
-                && target.current_index >= source.current_index
-                && target
-                    .previous_index()
-                    .is_none_or(|index| index < source.current_index));
-        let timeline_changed = source.timeline_signature != target.timeline_signature;
-        // Snapshot revisions also advance for ordinary Roon timing updates.
-        // Only a timing relocation should turn an adjacent cue into a seek.
-        let external_seek =
-            revision_changed && (self.timing_discontinuity || self.playback_sample.is_none());
-
-        if !timeline_changed && !external_seek && adjacent && source_is_blank && target_is_blank {
-            self.cause = LyricMotionCause::IntentionalBlankContinuation;
-            if !animations_enabled || !active_motion_is_interrupted {
-                self.cue_motion = None;
-            }
-            self.semantic.clone_from(&next);
+        } else if timeline_changed {
             self.displayed.clone_from(&next);
-
-            return;
-        }
-
-        let (kind, cause) = if timeline_changed {
-            (None, LyricMotionCause::TimelineRevision)
+            self.cause = LyricMotionCause::TimelineRevision;
         } else if external_seek {
-            (None, LyricMotionCause::ExternalSeek)
-        } else if !adjacent {
-            (None, LyricMotionCause::SkippedCueDestination)
-        } else if target_is_blank {
-            (
-                Some(CueMotionKind::BlankEntry),
-                LyricMotionCause::IntentionalBlankEntry,
-            )
-        } else if source_is_blank {
-            (
-                Some(CueMotionKind::BlankExit),
-                LyricMotionCause::IntentionalBlankExit,
-            )
+            self.displayed.clone_from(&next);
+            self.cause = LyricMotionCause::ExternalSeek;
         } else {
-            (
-                Some(CueMotionKind::Natural),
-                LyricMotionCause::NaturalCueHandoff,
-            )
-        };
-
-        // Adjacent cues retarget the displayed lift; seeks and skipped cues
-        // still install their complete destination without replaying a passage.
-        let interrupted_frame = active_motion_is_interrupted.then(|| self.frame_at(now));
-        self.cue_motion = kind.filter(|_| animations_enabled).map(|kind| CueMotion {
-            kind,
-            source: source.clone(),
-            target: target.clone(),
-            interrupted_frame,
-            started_at: now,
-        });
-        self.cause = cause;
+            if let Some(motion) = &self.cue_motion {
+                self.cause = cue_change_cause(&motion.source, &motion.target);
+            } else if let Some((source, target)) = self.semantic.as_ref().zip(next.as_ref())
+                && source != target
+            {
+                self.cause = cue_change_cause(source, target);
+            }
+            if next.is_some() {
+                self.displayed.clone_from(&next);
+            }
+        }
         self.semantic = next;
-        self.displayed = lyrics.cloned();
+        if !animations_enabled {
+            self.composition = ScalarMotion::settled(f64::from(self.semantic.is_some()));
+        }
     }
 
     pub(crate) fn frame_at(&self, now: Duration) -> LyricFrame {
-        let cue_motion_active = self
-            .cue_motion
-            .as_ref()
-            .is_some_and(|motion| motion.is_active_at(now));
-        let (cues, anchors) = match self
-            .cue_motion
-            .as_ref()
-            .filter(|motion| motion.is_active_at(now))
-        {
-            Some(motion) => cue_motion_frame(motion, now),
+        let cue_motion_active = self.cue_motion.is_some();
+        let (cues, anchors) = match self.cue_motion.as_ref() {
+            Some(motion) => cue_motion_frame(motion),
             None => (
                 stable_cues(self.displayed.as_ref()),
                 self.displayed
@@ -404,10 +321,11 @@ impl LyricMotion {
 
     pub(crate) fn is_active_at(&self, now: Duration) -> bool {
         self.composition.is_active_at(now)
-            || self
-                .cue_motion
-                .as_ref()
-                .is_some_and(|motion| motion.is_active_at(now))
+            || (self.cue_motion.is_some()
+                && self
+                    .playback_sample
+                    .as_ref()
+                    .is_some_and(|sample| sample.advancing))
     }
 }
 
@@ -423,13 +341,34 @@ fn anchor_index(lyrics: &LyricPresentation) -> i64 {
     }
 }
 
-fn cue_motion_frame(motion: &CueMotion, now: Duration) -> (Vec<LyricCueFrame>, Vec<(i64, f64)>) {
-    let progress = phase(motion.progress_at(now), 0.0, 0.78);
-    let source = motion
-        .interrupted_frame
-        .as_ref()
-        .map(|frame| frame.cues.clone())
-        .unwrap_or_else(|| stable_cues(Some(&motion.source)));
+fn cue_change_cause(source: &LyricPresentation, target: &LyricPresentation) -> LyricMotionCause {
+    let source_is_blank = source.current().trim().is_empty();
+    let target_is_blank = target.current().trim().is_empty();
+    let adjacent = target.current_index == source.current_index.saturating_add(1)
+        || (source.preparing && target.current_index == source.current_index)
+        || (!target_is_blank && target.previous_index() == Some(source.current_index))
+        || (source_is_blank
+            && !target_is_blank
+            && target.current_index >= source.current_index
+            && target
+                .previous_index()
+                .is_none_or(|index| index < source.current_index));
+    if !adjacent {
+        LyricMotionCause::SkippedCueDestination
+    } else if source_is_blank && target_is_blank {
+        LyricMotionCause::IntentionalBlankContinuation
+    } else if target_is_blank {
+        LyricMotionCause::IntentionalBlankEntry
+    } else if source_is_blank {
+        LyricMotionCause::IntentionalBlankExit
+    } else {
+        LyricMotionCause::NaturalCueHandoff
+    }
+}
+
+fn cue_motion_frame(motion: &CueMotion) -> (Vec<LyricCueFrame>, Vec<(i64, f64)>) {
+    let progress = motion.progress;
+    let source = stable_cues(Some(&motion.source));
     let target = stable_cues(Some(&motion.target));
     let mut indices: Vec<_> = source.iter().chain(&target).map(|cue| cue.index).collect();
     indices.sort_unstable();
@@ -467,11 +406,7 @@ fn cue_motion_frame(motion: &CueMotion, now: Duration) -> (Vec<LyricCueFrame>, V
             cue
         })
         .collect();
-    let mut anchors = motion
-        .interrupted_frame
-        .as_ref()
-        .map(|frame| frame.anchors.clone())
-        .unwrap_or_else(|| vec![(anchor_index(&motion.source), 1.0)]);
+    let mut anchors = vec![(anchor_index(&motion.source), 1.0)];
     for (_, weight) in &mut anchors {
         *weight *= 1.0 - progress;
     }
@@ -539,10 +474,6 @@ fn smoothstep(value: f64) -> f64 {
     value * value * (3.0 - 2.0 * value)
 }
 
-fn phase(value: f64, start: f64, duration: f64) -> f64 {
-    smoothstep(((value - start) / duration).clamp(0.0, 1.0))
-}
-
 fn mix(from: f64, to: f64, progress: f64) -> f64 {
     from + (to - from) * progress
 }
@@ -586,116 +517,242 @@ mod tests {
                 .collect(),
             current_index,
             preparing: false,
+            handoff: None,
+        }
+    }
+
+    fn timed_lyrics(position: f64, cues: &[(f64, &str)]) -> LyricPresentation {
+        use roonscape_renderer::{
+            LyricCue, Presentation, SynchronizedLyrics, parse_snapshot, presentation_from_snapshot,
+        };
+        let mut snapshot =
+            parse_snapshot(include_str!("../../shared/fixtures/paused.json")).unwrap();
+        snapshot
+            .timing
+            .as_mut()
+            .unwrap()
+            .position
+            .as_mut()
+            .unwrap()
+            .seconds = position;
+        snapshot.lyrics = Some(SynchronizedLyrics {
+            cues: cues
+                .iter()
+                .map(|(at, text)| LyricCue {
+                    at_seconds: *at,
+                    text: (*text).to_owned(),
+                })
+                .collect(),
+        });
+        let Presentation::NowPlaying(value) = presentation_from_snapshot(&snapshot).unwrap() else {
+            panic!("expected Now Playing")
+        };
+        *value.lyrics.unwrap()
+    }
+
+    #[test]
+    fn incoming_cue_rises_before_its_timestamp_and_is_fully_emphasized_on_time() {
+        let cues = [(170.0, "First"), (180.0, "Second")];
+        let before = timed_lyrics(179.5, &cues);
+        let mut motion = LyricMotion::new(1, Some(&before));
+        let approaching = timed_lyrics(179.75, &cues);
+        motion.update(1, Some(&approaching), Duration::ZERO, true);
+        let frame = motion.frame_at(Duration::ZERO);
+        let incoming = frame.cues.iter().find(|cue| cue.text == "Second").unwrap();
+        assert!(incoming.emphasis > 0.0 && incoming.emphasis < 1.0);
+        let on_time = timed_lyrics(180.0, &cues);
+        motion.update(1, Some(&on_time), Duration::from_millis(250), true);
+        let frame = motion.frame_at(Duration::from_millis(250));
+        assert_eq!(
+            frame
+                .cues
+                .iter()
+                .find(|cue| cue.text == "Second")
+                .unwrap()
+                .emphasis,
+            1.0
+        );
+        assert_eq!(frame.anchors, vec![(1, 1.0)]);
+    }
+
+    #[test]
+    fn paused_handoff_freezes_and_resumes_from_playback_position() {
+        let cues = [(170.0, "First"), (180.0, "Second")];
+        let approach = timed_lyrics(179.75, &cues);
+        let mut motion = LyricMotion::new(1, Some(&approach));
+        motion.observe_playback(1, Some(179.75), false, Duration::ZERO);
+        motion.update(1, Some(&approach), Duration::ZERO, true);
+        let frozen = motion.frame_at(Duration::ZERO);
+        assert!(frozen.cues[1].emphasis > 0.0 && frozen.cues[1].emphasis < 1.0);
+        assert_eq!(frozen.cues, motion.frame_at(Duration::from_secs(5)).cues);
+        assert!(!motion.is_active_at(Duration::from_secs(5)));
+        motion.update(2, Some(&approach), Duration::from_secs(5), true);
+        assert_eq!(frozen.cues, motion.frame_at(Duration::from_secs(5)).cues);
+        let resumed = timed_lyrics(179.9, &cues);
+        motion.observe_playback(3, Some(179.9), true, Duration::from_millis(5150));
+        motion.update(3, Some(&resumed), Duration::from_millis(5150), true);
+        assert!(
+            motion.frame_at(Duration::from_millis(5150)).cues[1].emphasis > frozen.cues[1].emphasis
+        );
+    }
+
+    #[test]
+    fn close_cues_and_blanks_reach_each_endpoint_on_time() {
+        let cues = [
+            (170.0, "First"),
+            (180.0, "Second"),
+            (180.1, ""),
+            (180.2, "Third"),
+        ];
+        let mut motion = LyricMotion::new(1, None);
+        for (position, anchor) in [(180.0, 1), (180.1, 2), (180.2, 3)] {
+            let value = timed_lyrics(position, &cues);
+            motion.update(1, Some(&value), Duration::ZERO, true);
+            let frame = motion.frame_at(Duration::ZERO);
+            assert_eq!(frame.anchors, vec![(anchor, 1.0)], "at {position}");
+            assert_eq!(
+                frame
+                    .cues
+                    .iter()
+                    .find(|cue| cue.index == anchor)
+                    .unwrap()
+                    .emphasis,
+                1.0
+            );
+        }
+        for (position, target) in [(180.05, 2), (180.15, 3)] {
+            let value = timed_lyrics(position, &cues);
+            motion.update(1, Some(&value), Duration::ZERO, true);
+            let frame = motion.frame_at(Duration::ZERO);
+            let emphasis = frame
+                .cues
+                .iter()
+                .find(|cue| cue.index == target)
+                .unwrap()
+                .emphasis;
+            assert!((emphasis - 0.5).abs() < 0.001, "at {position}: {emphasis}");
         }
     }
 
     #[test]
-    fn continuous_snapshot_at_cue_boundary_preserves_reel_lift() {
-        let first = lyrics(0, None, "First", Some("Second"));
-        let mut second = first.clone();
-        second.current_index = 1;
-        let mut motion = LyricMotion::new(1, Some(&first));
-        motion.observe_playback(1, Some(8.95), true, Duration::ZERO);
-        motion.update(1, Some(&first), Duration::ZERO, true);
+    fn first_cue_and_blank_runs_keep_their_preparation_and_empty_anchors() {
+        let cues = [
+            (0.0, ""),
+            (170.0, "First"),
+            (180.0, ""),
+            (180.1, " "),
+            (190.0, "After"),
+        ];
+        let mut motion = LyricMotion::new(1, None);
+        for (position, expected_anchor) in [(169.0, 0), (170.0, 1), (180.0, 2), (180.1, 2)] {
+            let value = timed_lyrics(position, &cues);
+            motion.update(1, Some(&value), Duration::ZERO, true);
+            let frame = motion.frame_at(Duration::ZERO);
+            assert_eq!(frame.anchors, vec![(expected_anchor, 1.0)]);
+            assert_eq!(
+                frame
+                    .cues
+                    .iter()
+                    .filter(|cue| cue.text.trim().is_empty() && cue.index >= 1)
+                    .count(),
+                1
+            );
+        }
+        let approaching = timed_lyrics(169.75, &cues);
+        motion.update(1, Some(&approaching), Duration::ZERO, true);
+        let frame = motion.frame_at(Duration::ZERO);
+        assert!(
+            frame
+                .cues
+                .iter()
+                .find(|cue| cue.text == "First")
+                .unwrap()
+                .emphasis
+                > 0.0
+        );
+        let preparation = frame.cues.iter().find(|cue| cue.index == 0).unwrap();
+        assert!(preparation.extent > 0.0 && preparation.extent < 1.0);
+    }
 
-        let boundary = Duration::from_millis(50);
-        motion.observe_playback(2, Some(9.0), true, boundary);
-        motion.update(2, Some(&second), boundary, true);
-        let frame = motion.frame_at(boundary + Duration::from_millis(150));
-        assert_eq!(frame.cause, LyricMotionCause::NaturalCueHandoff);
-        assert!(frame.cue_motion_active);
-        assert!(frame.cues[1].emphasis > 0.0 && frame.cues[1].emphasis < 1.0);
+    #[test]
+    fn seeks_and_late_lyrics_install_the_destination_phase_without_replaying_motion() {
+        let cues = [(170.0, "First"), (180.0, "Second"), (190.0, "Third")];
+        let first = timed_lyrics(170.0, &cues);
+        let destination = timed_lyrics(189.75, &cues);
+        let mut motion = LyricMotion::new(1, Some(&first));
+        motion.observe_playback(1, Some(170.0), true, Duration::ZERO);
+        motion.observe_playback(2, Some(189.75), false, Duration::from_secs(1));
+        motion.update(2, Some(&destination), Duration::from_secs(1), true);
+        let sought = motion.frame_at(Duration::from_secs(1));
+        let late = LyricMotion::new(3, Some(&destination)).frame_at(Duration::ZERO);
+        assert_eq!(sought.cues, late.cues);
+        assert_eq!(sought.anchors, late.anchors);
+        assert_eq!(sought.cues, motion.frame_at(Duration::from_secs(10)).cues);
+        assert!(sought.cues[2].emphasis > 0.0 && sought.cues[2].emphasis < 1.0);
+    }
+
+    #[test]
+    fn reduced_animation_keeps_the_current_cue_until_the_timestamp() {
+        let cues = [(170.0, "First"), (180.0, "Second")];
+        let approaching = timed_lyrics(179.75, &cues);
+        let mut motion = LyricMotion::new(1, Some(&approaching));
+        motion.update(1, Some(&approaching), Duration::ZERO, false);
+        let frame = motion.frame_at(Duration::ZERO);
+        assert_eq!(frame.anchors, vec![(0, 1.0)]);
+        assert_eq!(frame.cues[0].emphasis, 1.0);
+        assert_eq!(frame.cues[1].emphasis, 0.0);
+    }
+
+    #[test]
+    fn multiline_repeated_cues_transfer_focus_without_fading_the_outgoing_cue() {
+        let cues = [
+            (170.0, "Again"),
+            (180.0, "Again"),
+            (190.0, "One\nTwo\nThree"),
+        ];
+        for position in [179.6, 179.75, 179.9, 189.75] {
+            let value = timed_lyrics(position, &cues);
+            let frame = LyricMotion::new(1, Some(&value)).frame_at(Duration::ZERO);
+            assert_eq!(frame.cues.len(), 3);
+            assert!(frame.cues.iter().all(|cue| cue.opacity == 1.0));
+            let outgoing = &frame.cues[value.current_index];
+            let incoming = &frame.cues[value.current_index + 1];
+            assert!((outgoing.emphasis + incoming.emphasis - 1.0).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn opening_cues_use_only_the_time_available_since_track_start() {
+        for (position, at, expected) in [(0.0, 0.0, 1.0), (0.05, 0.1, 0.5), (0.1, 0.1, 1.0)] {
+            let value = timed_lyrics(position, &[(at, "Opening")]);
+            let frame = LyricMotion::new(1, Some(&value)).frame_at(Duration::ZERO);
+            let opening = frame.cues.iter().find(|cue| cue.text == "Opening").unwrap();
+            assert!((opening.emphasis - expected).abs() < 0.0001);
+        }
     }
 
     #[test]
     fn reel_keeps_context_and_timed_identity_during_a_tall_handoff() {
-        let mut first = lyrics(2, Some("Again"), "Short", Some("One\nTwo\nThree\nFour"));
-        first.timeline = [
-            "Earlier",
-            "Again",
-            "Short",
-            "One\nTwo\nThree\nFour",
-            "Again",
-            "Later",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        let mut second = first.clone();
-        second.current_index = 3;
-        let mut motion = LyricMotion::new(1, Some(&first));
-        assert!(motion.frame_at(Duration::ZERO).cues.len() > 3);
-        motion.update(1, Some(&second), Duration::ZERO, true);
-        for millis in [0, 100, 310, 500, 620] {
-            let frame = motion.frame_at(Duration::from_millis(millis));
+        let cues = [
+            (150.0, "Earlier"),
+            (160.0, "Again"),
+            (170.0, "Short"),
+            (180.0, "One\nTwo\nThree\nFour"),
+            (190.0, "Again"),
+            (200.0, "Later"),
+        ];
+        let mut motion = LyricMotion::new(1, None);
+        for position in [179.5, 179.6, 179.75, 179.9, 180.0] {
+            let value = timed_lyrics(position, &cues);
+            motion.update(1, Some(&value), Duration::ZERO, true);
+            let frame = motion.frame_at(Duration::ZERO);
+            assert!(frame.cues.len() > 3);
             let outgoing = frame.cues.iter().find(|cue| cue.text == "Short").unwrap();
             assert_eq!(outgoing.opacity, 1.0, "outgoing must leave by geometry");
             assert_eq!(
                 frame.cues.iter().filter(|cue| cue.text == "Again").count(),
                 2
             );
-        }
-    }
-
-    #[test]
-    fn compact_adjacent_cues_transfer_focal_ownership_without_an_opacity_valley() {
-        let first = lyrics(0, None, "Again", Some("Again"));
-        let second = lyrics(1, Some("Again"), "Again", Some("After"));
-        let mut motion = LyricMotion::new(7, Some(&first));
-
-        motion.update(7, Some(&second), Duration::ZERO, true);
-        let midpoint = motion.frame_at(CUE_HANDOFF_DURATION / 2);
-
-        assert_eq!(midpoint.cause, LyricMotionCause::NaturalCueHandoff);
-        assert_eq!(midpoint.cues.len(), 3);
-        let outgoing = midpoint
-            .cues
-            .iter()
-            .find(|cue| cue.role == LyricColorRole::Earlier)
-            .expect("a compact Reel Lift keeps the outgoing cue as visual memory");
-        let incoming = midpoint
-            .cues
-            .iter()
-            .find(|cue| cue.role == LyricColorRole::Focal)
-            .expect("a compact Reel Lift promotes the incoming cue");
-        assert!(
-            incoming.emphasis * incoming.opacity >= 0.7,
-            "the incoming cue should visibly own focus by midpoint: {incoming:?}"
-        );
-        assert!(
-            incoming.emphasis * incoming.opacity >= outgoing.emphasis * outgoing.opacity + 0.25,
-            "midpoint ownership must be decisive: outgoing={outgoing:?}, incoming={incoming:?}"
-        );
-        let settled = motion.frame_at(CUE_HANDOFF_DURATION);
-        assert_eq!(
-            settled
-                .cues
-                .iter()
-                .map(|cue| (cue.role, cue.text.as_str()))
-                .collect::<Vec<_>>(),
-            vec![
-                (LyricColorRole::Earlier, "Again"),
-                (LyricColorRole::Focal, "Again"),
-                (LyricColorRole::Upcoming, "After"),
-            ]
-        );
-    }
-
-    #[test]
-    fn multiline_endpoints_use_the_same_continuous_handoff() {
-        for (source, target) in [
-            ("One\nTwo\nThree", "Short"),
-            ("Short", "One\nTwo\nThree\nFour"),
-        ] {
-            let first = lyrics(0, None, source, Some(target));
-            let second = lyrics(1, Some(source), target, Some("After"));
-            let mut motion = LyricMotion::new(11, Some(&first));
-
-            motion.update(11, Some(&second), Duration::ZERO, true);
-            let midpoint = motion.frame_at(CUE_HANDOFF_DURATION / 2);
-
-            assert_eq!(midpoint.cause, LyricMotionCause::NaturalCueHandoff);
-            assert!(midpoint.cues[0].emphasis < 0.5);
-            assert!(midpoint.cues[1].emphasis > 0.5);
         }
     }
 
@@ -708,6 +765,7 @@ mod tests {
                 .to_vec(),
             current_index: 0,
             preparing: false,
+            handoff: None,
         };
         let mut motion = LyricMotion::new(1, Some(&presentation));
         for current_index in 0..presentation.timeline.len() {
@@ -727,7 +785,7 @@ mod tests {
             let direct = LyricMotion::new(2, Some(&presentation)).frame_at(now);
             assert_eq!(
                 direct.cues,
-                motion.frame_at(now + CUE_HANDOFF_DURATION).cues
+                motion.frame_at(now + Duration::from_millis(620)).cues
             );
             assert_eq!(
                 direct.anchors,
@@ -851,69 +909,6 @@ mod tests {
     }
 
     #[test]
-    fn preparation_keeps_a_separate_anchor_and_ignores_leading_blanks() {
-        for leading_blanks in [0, 2] {
-            let mut presentation = LyricPresentation {
-                timeline_signature: 1,
-                timeline: vec![String::new(); leading_blanks],
-                current_index: leading_blanks,
-                preparing: true,
-            };
-            presentation
-                .timeline
-                .extend(["First", "", " \n "].map(str::to_owned));
-            let mut motion = LyricMotion::new(1, Some(&presentation));
-            let prepared = motion.frame_at(Duration::ZERO);
-            let synthetic_index = leading_blanks as i64 - 1;
-            assert_eq!(prepared.anchors, vec![(synthetic_index, 1.0)]);
-            assert_eq!(prepared.cues.len(), 3);
-            assert_eq!(prepared.cues[0].index, synthetic_index);
-            assert_eq!(prepared.cues[0].extent, 1.0);
-            assert_eq!(prepared.cues[0].opacity, 0.0);
-
-            presentation.preparing = false;
-            motion.update(1, Some(&presentation), Duration::ZERO, true);
-            let midpoint = motion.frame_at(CUE_HANDOFF_DURATION / 2);
-            let synthetic = &midpoint.cues[0];
-            assert_eq!(synthetic.index, synthetic_index);
-            assert!(synthetic.extent > 0.0 && synthetic.extent < 1.0);
-            let settled = motion.frame_at(CUE_HANDOFF_DURATION);
-            assert_eq!(settled.cues.len(), 2);
-            assert_eq!(settled.cues[0].text, "First");
-            assert_eq!(settled.cues[1].text, "");
-            assert_eq!(settled.cues[1].extent, 1.0);
-            assert_eq!(settled.cues[1].opacity, 0.0);
-        }
-    }
-
-    #[test]
-    fn consecutive_intentional_blanks_form_one_empty_reel_interval() {
-        let current = lyrics(0, None, "Before", Some("After"));
-        let first_blank = lyrics(1, None, "", None);
-        let second_blank = lyrics(2, None, " ", None);
-        let mut motion = LyricMotion::new(13, Some(&current));
-
-        motion.update(13, Some(&first_blank), Duration::ZERO, true);
-        assert_eq!(
-            motion.frame_at(Duration::ZERO).cause,
-            LyricMotionCause::IntentionalBlankEntry
-        );
-        let continued_at = Duration::from_millis(100);
-        motion.update(13, Some(&second_blank), continued_at, true);
-        let continued = motion.frame_at(continued_at);
-        assert_eq!(
-            continued.cause,
-            LyricMotionCause::IntentionalBlankContinuation
-        );
-        assert!(continued.cue_motion_active);
-        assert_eq!(continued.cues[0].text, "Before");
-
-        let settled = motion.frame_at(BLANK_TRANSITION_DURATION);
-        assert!(!settled.cue_motion_active);
-        assert!(settled.cues.iter().all(|cue| cue.opacity == 0.0));
-    }
-
-    #[test]
     fn authoritative_restart_clears_the_reel_without_cutting_composition_motion() {
         let current = lyrics(1, Some("Earlier"), "Later passage", Some("Upcoming"));
         let mut motion = LyricMotion::new(1, Some(&current));
@@ -949,12 +944,12 @@ mod tests {
 
     #[test]
     fn relocation_interrupts_handoffs_and_retargets_composition_from_current_geometry() {
-        let first = lyrics(0, None, "Opening", Some("Later"));
-        let mut later = first.clone();
-        later.current_index = 1;
+        let cues = [(5.0, "Opening"), (10.0, "Later")];
+        let first = timed_lyrics(9.75, &cues);
+        let later = timed_lyrics(10.0, &cues);
         let mut motion = LyricMotion::new(1, Some(&first));
         motion.observe_playback(1, Some(10.0), true, Duration::ZERO);
-        motion.update(1, Some(&later), Duration::ZERO, true);
+        motion.update(1, Some(&first), Duration::ZERO, true);
         let reset_at = Duration::from_millis(100);
         assert!(motion.frame_at(reset_at).cue_motion_active);
         motion.observe_playback(2, Some(0.0), true, reset_at);
@@ -1021,13 +1016,14 @@ mod tests {
         let destination = lyrics(1, Some("First"), "Second", Some("Third"));
         let mut motion = LyricMotion::new(17, Some(&current));
 
+        motion.observe_playback(17, Some(170.0), true, Duration::ZERO);
+        motion.observe_playback(18, Some(180.0), true, Duration::ZERO);
         motion.update(18, Some(&destination), Duration::ZERO, true);
         let frame = motion.frame_at(Duration::ZERO);
 
         assert_eq!(frame.cause, LyricMotionCause::ExternalSeek);
         assert!(!frame.cue_motion_active);
         assert_eq!(frame.cues[1].text, "Second");
-        assert_eq!(frame.cues[1].emphasis, 1.0);
         assert_eq!(frame.cues[1].emphasis, 1.0);
     }
 
@@ -1060,24 +1056,6 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_natural_cue_handoffs_retarget_to_the_newest_endpoint() {
-        let first = lyrics(0, None, "First", Some("Second"));
-        let second = lyrics(1, Some("First"), "Second", Some("Third"));
-        let third = lyrics(2, Some("Second"), "Third", Some("Fourth"));
-        let mut motion = LyricMotion::new(23, Some(&first));
-        motion.update(23, Some(&second), Duration::ZERO, true);
-
-        motion.update(23, Some(&third), Duration::from_millis(160), true);
-
-        let interrupted = motion.frame_at(Duration::from_millis(160));
-        assert_eq!(interrupted.cause, LyricMotionCause::NaturalCueHandoff);
-        assert!(interrupted.cue_motion_active);
-        let settled = motion.frame_at(Duration::from_millis(780));
-        assert!(!settled.cue_motion_active);
-        assert_eq!(settled.cues[1].text, "Third");
-    }
-
-    #[test]
     fn cue_activation_during_entry_preserves_the_composition_clock() {
         let first = lyrics(0, None, "First", Some("Second"));
         let second = lyrics(1, Some("First"), "Second", Some("Third"));
@@ -1089,7 +1067,7 @@ mod tests {
         let frame = motion.frame_at(activation);
         assert_eq!(frame.composition_progress, progress);
         assert_eq!(frame.cause, LyricMotionCause::NaturalCueHandoff);
-        assert!(frame.cue_motion_active);
+        assert!(!frame.cue_motion_active);
         assert!(frame.composition_motion_active);
         let frame = motion.frame_at(COMPOSITION_TRANSITION_DURATION);
         assert_eq!(frame.composition_progress, 1.0);
@@ -1125,11 +1103,12 @@ mod tests {
     }
 
     #[test]
-    fn disabling_animation_during_a_natural_cue_handoff_installs_its_semantic_endpoint() {
-        let first = lyrics(0, None, "First", Some("Second"));
-        let second = lyrics(1, Some("First"), "Second", Some("Third"));
-        let mut motion = LyricMotion::new(31, Some(&first));
+    fn disabling_animation_during_a_natural_cue_handoff_installs_the_current_cue() {
+        let cues = [(170.0, "First"), (180.0, "Second"), (190.0, "Third")];
+        let second = timed_lyrics(179.75, &cues);
+        let mut motion = LyricMotion::new(31, Some(&second));
         motion.update(31, Some(&second), Duration::ZERO, true);
+        assert!(motion.frame_at(Duration::ZERO).cue_motion_active);
 
         let disabled_at = Duration::from_millis(100);
         motion.update(31, Some(&second), disabled_at, false);
@@ -1137,9 +1116,8 @@ mod tests {
 
         assert!(!frame.cue_motion_active);
         assert!(!frame.composition_motion_active);
-        assert_eq!(frame.cues[1].text, "Second");
-        assert_eq!(frame.cues[1].emphasis, 1.0);
-        assert_eq!(frame.cues[1].emphasis, 1.0);
+        assert_eq!(frame.cues[0].text, "First");
+        assert_eq!(frame.cues[0].emphasis, 1.0);
     }
 
     #[test]
@@ -1155,20 +1133,5 @@ mod tests {
         assert!(!frame.cue_motion_active);
         assert_eq!(frame.cues[1].text, "Second");
         assert_eq!(frame.cues[1].emphasis, 1.0);
-    }
-
-    #[test]
-    fn an_unchanged_pause_update_allows_the_selected_natural_cue_handoff_to_settle() {
-        let first = lyrics(0, None, "First", Some("Second"));
-        let second = lyrics(1, Some("First"), "Second", Some("Third"));
-        let mut motion = LyricMotion::new(37, Some(&first));
-        motion.update(37, Some(&second), Duration::ZERO, true);
-
-        motion.update(38, Some(&second), Duration::from_millis(100), true);
-
-        let settled = motion.frame_at(CUE_HANDOFF_DURATION);
-        assert!(!settled.cue_motion_active);
-        assert_eq!(settled.cues[1].text, "Second");
-        assert_eq!(settled.cues[1].emphasis, 1.0);
     }
 }

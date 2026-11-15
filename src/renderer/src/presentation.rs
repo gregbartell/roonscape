@@ -109,6 +109,15 @@ pub struct LyricPresentation {
     pub timeline: Vec<String>,
     pub current_index: usize,
     pub preparing: bool,
+    /// Playback-relative phase of the handoff into the next timed cue.
+    pub handoff: Option<LyricHandoff>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LyricHandoff {
+    pub target_index: usize,
+    pub elapsed: Duration,
+    pub duration: Duration,
 }
 
 impl LyricPresentation {
@@ -1288,28 +1297,45 @@ fn lyric_presentation(
     {
         return None;
     }
-    if position_seconds < first.at_seconds {
-        return Some(LyricPresentation {
-            timeline_signature: lyric_timeline_signature(lyrics),
-            timeline: lyrics.cues.iter().map(|cue| cue.text.clone()).collect(),
-            current_index: first_index,
-            preparing: true,
+    let preparing = position_seconds < first.at_seconds;
+    let current_index = if preparing {
+        first_index
+    } else {
+        lyrics
+            .cues
+            .iter()
+            .rposition(|cue| cue.at_seconds <= position_seconds)?
+    };
+    let target_index = if preparing {
+        first_index
+    } else {
+        current_index + 1
+    };
+    let handoff = lyrics.cues.get(target_index).and_then(|target| {
+        // Preserve the existing visual pace: the former 620/440 ms motions
+        // reached their visible endpoints at 78% of their nominal durations.
+        let lead = if target.text.trim().is_empty() {
+            0.3432
+        } else {
+            0.4836
+        };
+        let start = (target.at_seconds - lead).max(if preparing {
+            0.0
+        } else {
+            lyrics.cues[current_index].at_seconds
         });
-    }
-    let current_index = lyrics
-        .cues
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, cue)| cue.at_seconds <= position_seconds)
-        .map(|(index, _)| index)
-        .unwrap_or(first_index);
-    let timeline_signature = lyric_timeline_signature(lyrics);
+        (position_seconds > start && position_seconds < target.at_seconds).then(|| LyricHandoff {
+            target_index,
+            elapsed: Duration::from_secs_f64(position_seconds - start),
+            duration: Duration::from_secs_f64(target.at_seconds - start),
+        })
+    });
     Some(LyricPresentation {
-        timeline_signature,
+        timeline_signature: lyric_timeline_signature(lyrics),
         timeline: lyrics.cues.iter().map(|cue| cue.text.clone()).collect(),
         current_index,
-        preparing: false,
+        preparing,
+        handoff,
     })
 }
 

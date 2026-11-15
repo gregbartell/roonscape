@@ -1183,6 +1183,7 @@ pub(crate) fn content_key(presentation: &Presentation) -> Presentation {
         value.lyrics_known = false;
         if let Some(lyrics) = &mut value.lyrics {
             lyrics.preparing = false;
+            lyrics.handoff = None;
         }
     }
     key
@@ -1197,4 +1198,38 @@ pub(crate) fn preparation_key(presentation: &Presentation) -> Presentation {
         target.artwork_revision = source.artwork_revision;
     }
     key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lyric_presentation(position: f64) -> Presentation {
+        let mut snapshot = roonscape_renderer::parse_snapshot(include_str!(
+            "../../shared/fixtures/lyrics-reel-lift-tour.json"
+        ))
+        .unwrap();
+        snapshot.playback = Some(roonscape_renderer::Playback::Paused);
+        snapshot
+            .timing
+            .as_mut()
+            .unwrap()
+            .position
+            .as_mut()
+            .unwrap()
+            .seconds = position;
+        roonscape_renderer::presentation_from_snapshot(&snapshot).unwrap()
+    }
+
+    #[test]
+    fn advancing_handoff_reuses_prepared_content_until_the_cue_neighborhood_changes() {
+        let before = lyric_presentation(2.9);
+        for position in [3.2, 3.4] {
+            let approaching = lyric_presentation(position);
+            assert_eq!(preparation_key(&before), preparation_key(&approaching));
+            assert_eq!(content_key(&before), content_key(&approaching));
+        }
+        let next_cue = lyric_presentation(3.5);
+        assert_ne!(preparation_key(&before), preparation_key(&next_cue));
+    }
 }

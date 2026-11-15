@@ -132,9 +132,8 @@ upcoming context, including throughout handoffs. Consecutive blanks share one
 row and retain that arrangement without
 repeated lifts or additional empty rows, including on direct seeks. Leading blanks
 are ignored and all-blank timelines retain ordinary Now Playing. Every Cue,
-including an Intentional Blank, activates at its source timestamp. Short blanks
-may be interrupted by the next cue before their departure settles; returning
-lyrics continue from the displayed geometry without a forced empty dwell.
+including an Intentional Blank, activates at its source timestamp. Handoffs into and out of blanks finish at their source timestamps. Short
+intervals shorten the handoff so each cue reaches its settled endpoint on time.
 
 Cues retain their complete text in every role, with no excerpts, rendered-line
 cap, or lyric ellipsis. When a complete cue would exceed the area below the
@@ -186,8 +185,15 @@ retains its timed identity, including repeated identical text. Position and
 semantic color transfer together with stable fitted wrapping and glyph size,
 without a missing-focus interval. Outgoing cues remain visible while their
 geometry intersects the lyric area, including handoffs into and out of
-oversized cues. Interrupted handoffs continue from the displayed state toward
-the newest cue without queueing skipped lyrics.
+oversized cues. Handoffs follow playback position, beginning up to 483.6 ms
+before a nonblank cue or 343.2 ms before an Intentional Blank. Position and
+emphasis reach their destination at the cue's timestamp. A handoff starts no
+earlier than the preceding cue's timestamp, or track position zero for the
+first cue. Pausing freezes its phase; resuming continues from that position.
+Seeks, late timelines, and timing corrections install the phase corresponding
+to the destination position immediately, without replaying skipped motion.
+Reduced animation retains the current cue's settled state until the next
+timestamp.
 
 External seeks and timeline revisions install destination-relative cue state
 directly. When Authoritative Timing relocates playback, the first frame showing

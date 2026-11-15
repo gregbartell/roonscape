@@ -94,11 +94,11 @@ test("plans the maintained Reel Lift tour", () => {
       .filter(({ name }) => name.startsWith("natural-cue-handoff-"))
       .map(({ atSeconds, name }) => ({ atSeconds, name })),
     [
-      { atSeconds: 3.95, name: "natural-cue-handoff-before" },
-      { atSeconds: 4.1, name: "natural-cue-handoff-outgoing" },
-      { atSeconds: 4.32, name: "natural-cue-handoff-midpoint" },
-      { atSeconds: 4.48, name: "natural-cue-handoff-incoming" },
-      { atSeconds: 4.65, name: "natural-cue-handoff-settled" },
+      { atSeconds: 3.5, name: "natural-cue-handoff-before" },
+      { atSeconds: 3.6, name: "natural-cue-handoff-outgoing" },
+      { atSeconds: 3.75, name: "natural-cue-handoff-midpoint" },
+      { atSeconds: 3.9, name: "natural-cue-handoff-incoming" },
+      { atSeconds: 4.0, name: "natural-cue-handoff-settled" },
     ],
   );
   assert.ok(
@@ -270,13 +270,20 @@ test("plans pause-during-handoff evidence", () => {
   const paused = buildLyricMotionCapturePlan(
     parseLyricMotionCaptureRequest(["--example", "paused-handoff"]),
   );
-  assert.deepEqual(paused.publications.at(-1), {
-    atSeconds: 4.18,
-    fixture: "src/shared/fixtures/lyrics-reel-lift-tour-paused.json",
-    positionSeconds: 3.68,
-  });
+  assert.deepEqual(paused.publications.slice(1), [
+    {
+      atSeconds: 3.75,
+      fixture: "src/shared/fixtures/lyrics-reel-lift-tour-paused.json",
+      positionSeconds: 3.25,
+    },
+    {
+      atSeconds: 4.75,
+      fixture: "src/shared/fixtures/lyrics-reel-lift-tour.json",
+      positionSeconds: 3.25,
+    },
+  ]);
   assert.ok(
-    paused.reviewFrames.some(({ name }) => name === "paused-handoff-settled"),
+    paused.reviewFrames.some(({ name }) => name === "resumed-handoff-settled"),
   );
 });
 
@@ -711,7 +718,7 @@ test("aligns entry review frames to the renderer's recorded paint", () => {
     [
       { atSeconds: 1.25, name: "lyrics-entry-before" },
       { atSeconds: 1.6, name: "lyrics-entry-midpoint" },
-      { atSeconds: 4.32, name: "natural-cue-handoff-midpoint" },
+      { atSeconds: 3.75, name: "natural-cue-handoff-midpoint" },
     ],
     [
       {
@@ -722,7 +729,7 @@ test("aligns entry review frames to the renderer's recorded paint", () => {
   );
   assert.deepEqual(
     aligned.map(({ atSeconds }) => atSeconds),
-    [1.65, 1.99, 4.32],
+    [1.65, 1.99, 3.75],
   );
 });
 
