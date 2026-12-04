@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import {
   access,
   mkdir,
-  mkdtemp,
   readFile,
   readlink,
   rm,
@@ -12,6 +11,7 @@ import path from "node:path";
 import { createConnection } from "node:net";
 import test from "node:test";
 import { createNativeSession, waitForNativeWindow } from "./native-session.mjs";
+import { createScratchDirectory } from "./scratch-root.mjs";
 import { installFixtureWorktree } from "./native-session-test-fixtures.mjs";
 import {
   assertProcessRunning,
@@ -97,8 +97,7 @@ test(
   // The watchdog covers several bounded startup, observation, and cleanup phases.
   { timeout: 90_000 },
   async (context) => {
-    await mkdir("/var/tmp/codex/roonscape", { recursive: true });
-    const directory = await mkdtemp("/var/tmp/codex/roonscape/task.");
+    const directory = await createScratchDirectory("task.");
     const sentinel = await createNativeSession({
       width: 1280,
       height: 720,
@@ -337,8 +336,7 @@ test(
   // Setup is outside the behavioral cancellation deadline below.
   { timeout: 60_000 },
   async (context) => {
-    await mkdir("/var/tmp/codex/roonscape", { recursive: true });
-    const directory = await mkdtemp("/var/tmp/codex/roonscape/task.");
+    const directory = await createScratchDirectory("task.");
     let launcher;
     let runtime;
     let childPids = [];

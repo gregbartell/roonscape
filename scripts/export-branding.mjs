@@ -1,21 +1,15 @@
 import { spawnSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { createScratchDirectorySync } from "./scratch-root.mjs";
 
 // Derive branding and desktop assets from the approved SVG; does not build a release.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const outputDirectory = path.join(root, "docs/branding");
 const source = readFileSync(path.join(root, "assets/icon.svg"), "utf8");
-const scratchRoot = "/var/tmp/codex/roonscape";
-mkdirSync(scratchRoot, { recursive: true });
-const scratch = mkdtempSync(path.join(scratchRoot, "task."));
+const scratch = createScratchDirectorySync("task.");
 mkdirSync(outputDirectory, { recursive: true });
 
 try {

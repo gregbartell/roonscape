@@ -58,7 +58,7 @@ jobs:
         with:
           name: verification-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            /var/tmp/codex/roonscape/review.*
-            /var/tmp/codex/roonscape/acceptance.*
+            /var/tmp/roonscape/review.*
+            /var/tmp/roonscape/acceptance.*
           if-no-files-found: ignore
           retention-days: 7

@@ -4,7 +4,6 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -15,14 +14,13 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { installDesktop } from "./install-desktop.mjs";
+import { createScratchDirectorySync } from "./scratch-root.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const applicationId = "io.roonscape.Renderer";
 
 function fixture(context) {
-  const scratchRoot = "/var/tmp/codex/roonscape";
-  mkdirSync(scratchRoot, { recursive: true });
-  const scratch = mkdtempSync(path.join(scratchRoot, "task."));
+  const scratch = createScratchDirectorySync("task.");
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
   const root = path.join(scratch, "checkout ' \" $ ` % = \\ space");
   const dataHome = path.join(scratch, "user ' \" $ ` % = \\ data");

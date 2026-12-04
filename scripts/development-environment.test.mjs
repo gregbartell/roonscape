@@ -5,7 +5,6 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -15,6 +14,7 @@ import {
 import path from "node:path";
 import { homedir } from "node:os";
 import test from "node:test";
+import { createScratchDirectorySync } from "./scratch-root.mjs";
 import { findExecutable } from "./native-test-environment.mjs";
 import { installQtFixture } from "./qt-environment-fixture.mjs";
 
@@ -107,8 +107,7 @@ for (const [failure, body, message] of [
 }
 
 function environment(context) {
-  mkdirSync("/var/tmp/codex/roonscape", { recursive: true });
-  const root = mkdtempSync("/var/tmp/codex/roonscape/task.");
+  const root = createScratchDirectorySync("task.");
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const directory of [
     "scripts",

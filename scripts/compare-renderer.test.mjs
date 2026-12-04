@@ -14,7 +14,6 @@ import {
   chmod,
   cp,
   mkdir,
-  mkdtemp,
   readFile,
   rm,
   writeFile,
@@ -24,11 +23,12 @@ import {
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { createScratchDirectory } from "./scratch-root.mjs";
 const execute = promisify(execFile);
 const root = process.cwd();
 
 async function fixture(t) {
-  const directory = await mkdtemp("/var/tmp/codex/roonscape/task.");
+  const directory = await createScratchDirectory("task.");
   t.after(() => rm(directory, { recursive: true, force: true }));
   const bin = path.join(directory, "bin");
   const source = path.join(directory, "source");
@@ -1126,7 +1126,7 @@ else {const child=spawnSync(${JSON.stringify(compilerPath.trim())},process.argv.
 
 test("release snapshots with old timestamps cannot reuse the other source's executable", async (t) => {
   const { buildSource } = await import("./renderer-comparison-sources.mjs");
-  const scratch = await mkdtemp("/var/tmp/codex/roonscape/task.");
+  const scratch = await createScratchDirectory("task.");
   t.after(() => rm(scratch, { recursive: true, force: true }));
   for (const side of ["baseline", "candidate"]) {
     const source = path.join(scratch, side);

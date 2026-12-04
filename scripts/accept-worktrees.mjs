@@ -10,6 +10,7 @@ import {
   rm,
 } from "node:fs/promises";
 import path from "node:path";
+import { createScratchDirectory, defaultScratchRoot } from "./scratch-root.mjs";
 import { createAcceptanceBudget } from "./acceptance-budget.mjs";
 import {
   assertProcessRunning,
@@ -27,7 +28,7 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--help") {
     console.log(
-      "Usage: npm run accept:worktrees -- /absolute/worktree-a /absolute/worktree-b\nRequires two fresh, existing, clean worktrees on a provisioned Linux host. Leaves failure diagnostics under /var/tmp/codex/roonscape.",
+      `Usage: npm run accept:worktrees -- /absolute/worktree-a /absolute/worktree-b\nRequires two fresh, existing, clean worktrees on a provisioned Linux host. Leaves failure diagnostics under ${defaultScratchRoot} (or ROONSCAPE_SCRATCH_DIR).`,
     );
     return;
   }
@@ -67,9 +68,7 @@ async function main() {
       );
     }
   }
-  const scratch = "/var/tmp/codex/roonscape";
-  await mkdir(scratch, { recursive: true });
-  const evidence = await mkdtemp(path.join(scratch, "acceptance."));
+  const evidence = await createScratchDirectory("acceptance.");
   // Short runtime path for Unix sockets.
   const runtime = await mkdtemp("/tmp/rs-a.");
   const cancellation = processCancellation();

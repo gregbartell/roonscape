@@ -1,12 +1,6 @@
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createScratchDirectory } from "./scratch-root.mjs";
 
 import { chmod, stat } from "node:fs/promises";
 import {
@@ -35,9 +29,7 @@ test("review lists maintained focused, complete, and CI fallback coverage", asyn
 });
 
 async function reviewDirectory(context) {
-  const root = "/var/tmp/codex/roonscape";
-  await mkdir(root, { recursive: true });
-  const directory = await mkdtemp(path.join(root, "task.review-test."));
+  const directory = await createScratchDirectory("task.review-test.");
   context.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }

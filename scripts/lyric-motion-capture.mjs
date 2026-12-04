@@ -25,6 +25,7 @@ import {
   formatRelativeTimestamp,
   parseResolution,
 } from "../.agents/skills/capture-live-session/scripts/live-capture-session.mjs";
+import { ensureScratchRoot, scratchRoot } from "./scratch-root.mjs";
 import { loadPresentationCaptureSnapshot } from "./presentation-snapshot.mjs";
 import { createNativeSession, waitForNativeWindow } from "./native-session.mjs";
 import {
@@ -37,7 +38,6 @@ import {
 } from "./process-harness.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-const scratchRoot = "/var/tmp/codex/roonscape";
 const framesPerSecond = 20;
 const lyricEntryLeadSeconds = 3;
 const lyricFinalHoldSeconds = 3;
@@ -2207,11 +2207,9 @@ async function runNativeLyricMotionCapture(
     environment,
     rendererExecutable,
   );
-  await mkdir(scratchRoot, { recursive: true });
-  const outputDirectory = await reserveOutputDirectory(plan);
-  const sessionDirectory = await mkdtemp(
-    path.join(scratchRoot, "task.lyric-motion."),
-  );
+  const root = await ensureScratchRoot();
+  const outputDirectory = await reserveOutputDirectory(plan, root);
+  const sessionDirectory = await mkdtemp(path.join(root, "task.lyric-motion."));
   const runtimeDirectory = path.join(sessionDirectory, "runtime");
   const socketPath = path.join(runtimeDirectory, "roonscape.sock");
   const configurationPath = path.join(runtimeDirectory, "display.json");
@@ -2513,12 +2511,12 @@ async function loadCaptureFixtures(plan) {
   return fixtures;
 }
 
-async function reserveOutputDirectory(plan) {
+async function reserveOutputDirectory(plan, root = scratchRoot()) {
   if (plan.outputDirectory !== undefined) {
     await assertPathDoesNotExist(plan.outputDirectory);
     return plan.outputDirectory;
   }
-  const base = path.join(scratchRoot, `${plan.example}-${localDate()}`);
+  const base = path.join(root, `${plan.example}-${localDate()}`);
   return mkdtemp(`${base}.`);
 }
 

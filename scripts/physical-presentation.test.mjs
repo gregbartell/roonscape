@@ -142,14 +142,15 @@ test("copy completions remain unavailable and never establish physical content v
   assert.equal(result.publications[0].outcome, "unavailable");
 });
 
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
+import { createScratchDirectory } from "./scratch-root.mjs";
 const execute = promisify(execFile);
 
 test("physical command retains an unavailable capability report before building sources", async (t) => {
-  const scratch = await mkdtemp("/var/tmp/codex/roonscape/task.");
+  const scratch = await createScratchDirectory("task.");
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const output = path.join(scratch, "evidence");
   const result = await execute(process.execPath, [
@@ -187,7 +188,7 @@ import { waitFor, waitForProcessExit } from "./process-harness.mjs";
 import { open } from "node:fs/promises";
 
 test("collector integrity with independent completions and stalled consumers", async (t) => {
-  const scratch = await mkdtemp("/var/tmp/codex/roonscape/task.");
+  const scratch = await createScratchDirectory("task.");
   const session = await createNativeSession({ width: 1280, height: 720 });
   t.after(async () => {
     await session.close();

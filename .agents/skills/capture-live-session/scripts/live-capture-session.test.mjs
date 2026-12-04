@@ -22,9 +22,10 @@ import {
 } from "./live-capture-session.mjs";
 
 import { findExecutable } from "../../../../scripts/native-test-environment.mjs";
+import { scratchRoot as resolveScratchRoot } from "../../../../scripts/scratch-root.mjs";
 
 const executeFile = promisify(execFile);
-const scratchRoot = "/var/tmp/codex/roonscape";
+const scratchRoot = resolveScratchRoot();
 
 test("record options select lossy review images unless lossless is requested", () => {
   assert.equal(parseRecordOptions(["--event", "transition"]).lossless, false);
@@ -526,6 +527,10 @@ for (const recorderFailure of [false, true]) {
           import.meta.url,
         ),
         path.join(source, "scripts/capture-review-artifacts.mjs"),
+      );
+      await cp(
+        new URL("../../../../scripts/scratch-root.mjs", import.meta.url),
+        path.join(source, "scripts/scratch-root.mjs"),
       );
       await writeFile(
         path.join(directory, "display.json"),

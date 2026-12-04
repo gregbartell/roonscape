@@ -188,8 +188,8 @@ test(
     const { runControlledRendererSession } =
       await import("./presentation-capture-renderer.mjs");
     const { assertProcessRunning } = await import("./process-harness.mjs");
-    await mkdir("/var/tmp/codex/roonscape", { recursive: true });
-    const directory = await mkdtemp("/var/tmp/codex/roonscape/task.");
+    const { createScratchDirectory } = await import("./scratch-root.mjs");
+    const directory = await createScratchDirectory("task.");
     const sentinel = await createNativeSession({
       width: 1280,
       height: 720,

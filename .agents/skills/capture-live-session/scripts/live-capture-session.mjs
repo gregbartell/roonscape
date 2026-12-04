@@ -27,6 +27,10 @@ import {
 } from "../../../../scripts/process-harness.mjs";
 
 import {
+  ensureScratchRoot,
+  scratchRoot,
+} from "../../../../scripts/scratch-root.mjs";
+import {
   createFullRateReviewSheets,
   createReviewSheets,
   extractReviewFrames,
@@ -34,7 +38,6 @@ import {
 } from "../../../../scripts/capture-review-artifacts.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
-const scratchRoot = "/var/tmp/codex/roonscape";
 const framesPerSecond = 20;
 const frameSeconds = 1 / framesPerSecond;
 const maximumRecordingSeconds = 120;
@@ -348,8 +351,8 @@ export function parseRecordOptions(arguments_) {
 
 async function recordSession(options) {
   await preflight(options);
-  await mkdir(scratchRoot, { recursive: true });
-  const sessionDirectory = await mkdtemp(path.join(scratchRoot, "task."));
+  const root = await ensureScratchRoot();
+  const sessionDirectory = await mkdtemp(path.join(root, "task."));
   const statePath = path.join(sessionDirectory, "session.json");
   const rawVideoPath = path.join(sessionDirectory, "capture.mkv");
   const stopRequestPath = path.join(sessionDirectory, "stop-requested");
@@ -1172,9 +1175,10 @@ async function validatePublishedOutput(outputDirectory, frames, lossless) {
 }
 
 async function createCollisionSafeDirectory(baseName) {
+  const root = await ensureScratchRoot();
   for (let index = 1; ; index += 1) {
     const suffix = index === 1 ? "" : `-${String(index).padStart(2, "0")}`;
-    const candidate = path.join(scratchRoot, `${baseName}${suffix}`);
+    const candidate = path.join(root, `${baseName}${suffix}`);
     try {
       await mkdir(candidate);
       return candidate;
@@ -1189,7 +1193,7 @@ async function createCollisionSafeDirectory(baseName) {
 async function validatedSessionDirectory(sessionPath) {
   const resolved = path.resolve(sessionPath);
   if (
-    path.dirname(resolved) !== scratchRoot ||
+    path.dirname(resolved) !== scratchRoot() ||
     !path.basename(resolved).startsWith("task.")
   ) {
     throw new Error(`refusing non-session directory: ${resolved}`);
@@ -1211,7 +1215,7 @@ async function validatedPublishedDirectory(state) {
   const expectedPrefix = `${state.eventSlug}-${state.date}`;
   const outputName = path.basename(resolved);
   if (
-    path.dirname(resolved) !== scratchRoot ||
+    path.dirname(resolved) !== scratchRoot() ||
     (outputName !== expectedPrefix &&
       !outputName.startsWith(`${expectedPrefix}-`)) ||
     outputName.startsWith("task.")

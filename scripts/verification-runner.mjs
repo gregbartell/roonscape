@@ -1,8 +1,9 @@
 import { closeSync, openSync, writeSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createNativeSession } from "./native-session.mjs";
+import { createScratchDirectory } from "./scratch-root.mjs";
 import {
   processCancellation,
   startMonitoredProcess,
@@ -10,16 +11,13 @@ import {
   waitForProcessExit,
 } from "./process-harness.mjs";
 
-const scratchRoot = "/var/tmp/codex/roonscape";
-
 export async function runVerification({
   root,
   commands,
   designRequested = false,
 }) {
   let exitCode = 0;
-  await mkdir(scratchRoot, { recursive: true });
-  const review = await mkdtemp(path.join(scratchRoot, "review."));
+  const review = await createScratchDirectory("review.");
   console.log(`Review directory: ${review}`);
   const cancellation = processCancellation();
   const report = {

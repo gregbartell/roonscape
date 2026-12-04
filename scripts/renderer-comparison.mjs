@@ -2,7 +2,6 @@ import {
   access,
   copyFile,
   mkdir,
-  mkdtemp,
   readFile,
   rm,
   writeFile,
@@ -32,6 +31,7 @@ import { measureRenderer } from "./renderer-comparison-run.mjs";
 import { writeReport } from "./renderer-comparison-report.mjs";
 import { failureOutcome } from "./renderer-comparison-outcome.mjs";
 
+import { createScratchDirectory } from "./scratch-root.mjs";
 import { preparePhysical } from "./physical-presentation-run.mjs";
 
 export async function compare(options) {
@@ -68,13 +68,12 @@ export async function compare(options) {
       report.omittedCoverage.push("full workload cycles (short measurement)");
     if (report.profile.repeats < 2)
       report.omittedCoverage.push("repeat variation (single repeat)");
-    await mkdir("/var/tmp/codex/roonscape", { recursive: true });
     if (options.output) {
       await mkdir(options.output, { recursive: false });
       output = options.output;
-    } else output = await mkdtemp("/var/tmp/codex/roonscape/comparison.");
+    } else output = await createScratchDirectory("comparison.");
     console.log(`Renderer comparison evidence: ${output}`);
-    scratch = await mkdtemp("/var/tmp/codex/roonscape/task.");
+    scratch = await createScratchDirectory("task.");
     await writeReport(output, report);
     if (options.physical) {
       report.physicalSelection = options.physical;
@@ -126,6 +125,7 @@ export async function compare(options) {
       "animation-evidence.mjs",
       "native-session.mjs",
       "process-harness.mjs",
+      "scratch-root.mjs",
     ];
     report.conditions.instrumentation.driverDigest = digest(
       JSON.stringify(

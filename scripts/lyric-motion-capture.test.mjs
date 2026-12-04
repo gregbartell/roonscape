@@ -29,8 +29,10 @@ import {
   renderLyricMotionCaptureReadme,
 } from "./lyric-motion-capture.mjs";
 
+import { scratchRoot as resolveScratchRoot } from "./scratch-root.mjs";
+
 const executeFile = promisify(execFile);
-const scratchRoot = "/var/tmp/codex/roonscape";
+const scratchRoot = resolveScratchRoot();
 
 test("recording origin uses the first input timestamp despite delayed recorder startup", () => {
   assert.equal(firstRecordedInputMilliseconds("frame=0\n"), undefined);

@@ -4,7 +4,6 @@ import {
   chmod,
   copyFile,
   mkdir,
-  mkdtemp,
   readFile,
   rm,
   stat,
@@ -15,6 +14,7 @@ import os from "node:os";
 import test from "node:test";
 import { promisify } from "node:util";
 
+import { createScratchDirectory } from "./scratch-root.mjs";
 import { createNativeSession } from "./native-session.mjs";
 import {
   startMonitoredProcess,
@@ -24,7 +24,6 @@ import {
 } from "./process-harness.mjs";
 
 const execute = promisify(execFile);
-const scratchRoot = "/var/tmp/codex/roonscape";
 
 for (const explicitCaches of [false, true]) {
   test(`focused native commands preserve ${explicitCaches ? "explicit" : "default"} caches across private HOME`, async (context) => {
@@ -155,8 +154,7 @@ test("a focused native command failure retains its arguments, output, and exit s
 });
 
 async function worktree(context) {
-  await mkdir(scratchRoot, { recursive: true });
-  const directory = await mkdtemp(path.join(scratchRoot, "task.verify-test."));
+  const directory = await createScratchDirectory("task.verify-test.");
   context.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(path.join(directory, "scripts"));
   await mkdir(path.join(directory, "bin"));
@@ -165,6 +163,7 @@ async function worktree(context) {
     "test-native.mjs",
     "verification-runner.mjs",
     "verification-process.py",
+    "scratch-root.mjs",
     "native-session.mjs",
     "process-harness.mjs",
   ]) {

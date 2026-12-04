@@ -1,5 +1,5 @@
-import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { ensureScratchRoot } from "./scratch-root.mjs";
 import { findExecutable } from "./native-test-environment.mjs";
 import {
   processCancellation,
@@ -18,7 +18,7 @@ try {
     if (!findExecutable(name))
       throw new Error(`${name} is required; see docs/development.md`);
   }
-  await mkdir("/var/tmp/codex/roonscape", { recursive: true });
+  await ensureScratchRoot();
   child = startMonitoredProcess(process.execPath, [
     "--test",
     fileURLToPath(
