@@ -13,38 +13,29 @@ use crate::contract::{
 };
 use crate::display_configuration::OledProtectionConfiguration;
 
-pub const INACTIVE_HORIZONTAL_BOUND: i32 = 18;
-pub const INACTIVE_VERTICAL_BOUND: i32 = 12;
+const PIXEL_SHIFT_HORIZONTAL_BOUND: i32 = 18;
+const PIXEL_SHIFT_VERTICAL_BOUND: i32 = 12;
 const PROVISIONAL_TIMING_GRACE: Duration = Duration::from_secs(5);
 
-const INACTIVE_POSITIONS: [LayoutOffset; 8] = [
+fn pixel_shift_offset(tick: u128) -> LayoutOffset {
+    // Walk from the center to both right corners and back, then mirror the
+    // same 20 steps on the left. Diagonals move (3, 2) px, verticals 3 px.
+    let tick = (tick % 40) as i32;
+    let step = tick % 20;
+    let (x, y) = match step {
+        0..6 => (3 * step, 2 * step),
+        6..14 => (
+            PIXEL_SHIFT_HORIZONTAL_BOUND,
+            PIXEL_SHIFT_VERTICAL_BOUND - 3 * (step - 6),
+        ),
+        _ => (3 * (20 - step), -2 * (20 - step)),
+    };
+    let direction = if tick < 20 { 1 } else { -1 };
     LayoutOffset {
-        x: -INACTIVE_HORIZONTAL_BOUND,
-        y: -INACTIVE_VERTICAL_BOUND,
-    },
-    LayoutOffset { x: 12, y: 8 },
-    LayoutOffset {
-        x: -8,
-        y: INACTIVE_VERTICAL_BOUND,
-    },
-    LayoutOffset {
-        x: INACTIVE_HORIZONTAL_BOUND,
-        y: -6,
-    },
-    LayoutOffset {
-        x: 6,
-        y: -INACTIVE_VERTICAL_BOUND,
-    },
-    LayoutOffset {
-        x: -INACTIVE_HORIZONTAL_BOUND,
-        y: 4,
-    },
-    LayoutOffset {
-        x: 16,
-        y: INACTIVE_VERTICAL_BOUND,
-    },
-    LayoutOffset { x: -4, y: -10 },
-];
+        x: direction * x,
+        y: direction * y,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Presentation {
@@ -229,19 +220,14 @@ impl PresentationActivityWaveform {
 #[derive(Debug, PartialEq)]
 pub struct PresentationFrame {
     pub presentation: Presentation,
-    pub inactivity: InactivityTransform,
+    pub inactivity_opacity: f64,
+    pub foreground_offset: LayoutOffset,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayoutOffset {
     pub x: i32,
     pub y: i32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct InactivityTransform {
-    pub opacity: f64,
-    pub offset: LayoutOffset,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -284,6 +270,7 @@ pub struct PresentationState {
     timing: TimingContinuity,
     now_playing_generation: u64,
     oled_protection: OledProtectionConfiguration,
+    pixel_shift_anchored_at: Duration,
     inactivity_condition: Option<InactivityCondition>,
     inactivity_anchored_at: Duration,
     behavior: PresentationBehavior,
@@ -556,15 +543,6 @@ impl fmt::Display for PresentationError {
 
 impl Error for PresentationError {}
 
-impl Default for InactivityTransform {
-    fn default() -> Self {
-        Self {
-            opacity: 1.0,
-            offset: LayoutOffset::default(),
-        }
-    }
-}
-
 impl PresentationTime {
     pub fn new(monotonic: Duration, utc: SystemTime) -> Self {
         Self { monotonic, utc }
@@ -600,6 +578,7 @@ impl PresentationState {
             timing: TimingContinuity::discarded(),
             now_playing_generation: 0,
             oled_protection,
+            pixel_shift_anchored_at: anchored_at,
             inactivity_condition: Some(InactivityCondition::Unavailable(
                 Availability::Disconnected,
             )),
@@ -646,6 +625,7 @@ impl PresentationState {
             timing,
             now_playing_generation: 0,
             oled_protection,
+            pixel_shift_anchored_at: anchored_at.monotonic,
             inactivity_condition,
             inactivity_anchored_at: anchored_at.monotonic,
             behavior,
@@ -776,32 +756,48 @@ impl PresentationState {
     pub fn frame_at(&self, now: Duration) -> Result<PresentationFrame, PresentationError> {
         Ok(PresentationFrame {
             presentation: self.presentation_at(now)?,
-            inactivity: self.inactivity_transform_at(now),
+            inactivity_opacity: self.inactivity_opacity_at(now),
+            foreground_offset: self.foreground_offset_at(now),
         })
     }
 
-    fn inactivity_transform_at(&self, now: Duration) -> InactivityTransform {
+    fn inactivity_opacity_at(&self, now: Duration) -> f64 {
+        if self.behavior == PresentationBehavior::Dynamic
+            && self.inactivity_condition.is_some()
+            && now.saturating_sub(self.inactivity_anchored_at)
+                >= self.oled_protection.inactivity_grace_period()
+        {
+            self.oled_protection.inactivity_dimmed_opacity()
+        } else {
+            1.0
+        }
+    }
+
+    fn foreground_offset_at(&self, now: Duration) -> LayoutOffset {
         if self.behavior == PresentationBehavior::StaticFixture {
-            return InactivityTransform::default();
+            return LayoutOffset::default();
         }
-        let Some(_) = self.inactivity_condition else {
-            return InactivityTransform::default();
-        };
-        let inactive_for = now.saturating_sub(self.inactivity_anchored_at);
-        if inactive_for < self.oled_protection.inactivity_grace_period() {
-            return InactivityTransform::default();
-        }
+        let elapsed = now.saturating_sub(self.pixel_shift_anchored_at);
+        pixel_shift_offset(
+            elapsed.as_nanos() / self.oled_protection.pixel_shift_cadence().as_nanos(),
+        )
+    }
 
-        let repositioning_for =
-            inactive_for.saturating_sub(self.oled_protection.inactivity_grace_period());
-        let position_index = (repositioning_for.as_nanos()
-            / self.oled_protection.pixel_shift_cadence().as_nanos())
-            % (INACTIVE_POSITIONS.len() as u128);
-
-        InactivityTransform {
-            opacity: self.oled_protection.inactivity_dimmed_opacity(),
-            offset: INACTIVE_POSITIONS[position_index as usize],
+    /// The first foreground pixel-shift deadline strictly after `now`.
+    pub fn next_pixel_shift_at(&self, now: Duration) -> Option<Duration> {
+        if self.behavior == PresentationBehavior::StaticFixture {
+            return None;
         }
+        let now = now.max(self.pixel_shift_anchored_at);
+        let cadence = self.oled_protection.pixel_shift_cadence();
+        let elapsed = now - self.pixel_shift_anchored_at;
+        let nanos_per_second = Duration::from_secs(1).as_nanos();
+        let remainder = elapsed.as_nanos() % cadence.as_nanos();
+        let into_tick = Duration::new(
+            (remainder / nanos_per_second) as u64,
+            (remainder % nanos_per_second) as u32,
+        );
+        now.checked_add(cadence - into_tick)
     }
 }
 

@@ -490,7 +490,6 @@ struct RsWindow {
             for (size_t i=batch;i<std::min(batch+3,current->graphics.size());++i) {
                 const auto &g=current->graphics[i];
                 shared=shared && current->opaqueArtwork[i]
-                    && vector(g.canvas)==vector(first.canvas)
                     && vector(g.artwork_bounds)==vector(first.artwork_bounds)
                     && vector(g.plate_bounds)==vector(first.plate_bounds)
                     && g.border_width==first.border_width
@@ -512,7 +511,6 @@ struct RsWindow {
                 const auto &g = current->graphics[batch+i];
                 const auto &textures = current->graphicTextures[batch+i];
                 if (!shared || i==0) {
-                    set("canvas",vector(g.canvas));
                     set("bounds",vector(g.artwork_bounds)); set("plateBounds",vector(g.plate_bounds));
                     set("borderWidth",g.border_width); set("shadowRadius",g.shadow_radius);
                     set("shadowY",g.shadow_y);
@@ -630,6 +628,11 @@ void rs_window_timer(RsWindow *window,uint32_t milliseconds,int32_t event) {
         if (window->callbacks.input) window->callbacks.input(window->callbacks.context,event);
     });
     timer->start(int(milliseconds));
+}
+void rs_window_timer_once(RsWindow *window,uint32_t milliseconds,int32_t event) {
+    QTimer::singleShot(int(milliseconds),Qt::PreciseTimer,window->window.get(),[window,event] {
+        if (window->callbacks.input) window->callbacks.input(window->callbacks.context,event);
+    });
 }
 void rs_window_icon(RsWindow *window,const uint8_t *rgba,uint32_t width,uint32_t height) {
     QImage image(rgba,int(width),int(height),int(width*4),QImage::Format_RGBA8888);

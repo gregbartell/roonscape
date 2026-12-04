@@ -8,8 +8,9 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use roonscape_renderer::{Rgb, Viewport};
+use roonscape_renderer::{LayoutOffset, Rgb, Viewport};
 
 #[repr(C)]
 struct NativeWindow {
@@ -145,7 +146,6 @@ impl Color {
 #[derive(Clone, Copy, Default, serde::Serialize)]
 #[repr(C)]
 pub(crate) struct GraphicGeometry {
-    pub canvas: Rect,
     pub artwork_bounds: Rect,
     pub plate_bounds: Rect,
     pub background: Color,
@@ -246,6 +246,37 @@ pub(crate) struct Scene<'window> {
     pub sprites: Vec<Sprite<'window>>,
 }
 
+impl Scene<'_> {
+    pub fn apply_oled_protection(
+        &mut self,
+        physical_offset: LayoutOffset,
+        device_scale: f64,
+        opacity: f32,
+    ) {
+        let x = (f64::from(physical_offset.x) / device_scale) as f32;
+        let y = (f64::from(physical_offset.y) / device_scale) as f32;
+        let translate = |rect: &mut Rect| {
+            rect.x += x;
+            rect.y += y;
+        };
+        for graphic in &mut self.graphics {
+            if graphic.geometry.artwork_bounds.width > 0.0 {
+                translate(&mut graphic.geometry.artwork_bounds);
+                translate(&mut graphic.geometry.plate_bounds);
+            }
+            graphic.geometry.weight *= opacity;
+        }
+        for sprite in &mut self.sprites {
+            translate(&mut sprite.geometry.bounds);
+            translate(&mut sprite.geometry.clip);
+            if sprite.geometry.fade_top_origin > 0.0 {
+                sprite.geometry.fade_top_origin += y;
+            }
+            sprite.geometry.dimming = 1.0 - opacity;
+        }
+    }
+}
+
 #[repr(C)]
 struct RawGraphic {
     artwork: *const NativeTexture,
@@ -289,6 +320,7 @@ unsafe extern "C" {
     fn rs_window_scale(window: *mut NativeWindow) -> f64;
     fn rs_window_icon(window: *mut NativeWindow, rgba: *const u8, width: u32, height: u32);
     fn rs_window_timer(window: *mut NativeWindow, milliseconds: u32, event: i32);
+    fn rs_window_timer_once(window: *mut NativeWindow, milliseconds: u32, event: i32);
     #[cfg(test)]
     fn rs_window_resize(window: *mut NativeWindow, width: u32, height: u32);
     fn rs_texture_maximum_size(window: *mut NativeWindow) -> u32;
@@ -538,6 +570,10 @@ impl Window {
     }
     pub fn timer(&self, milliseconds: u32, event: i32) {
         unsafe { rs_window_timer(self.native.as_ptr(), milliseconds, event) }
+    }
+    pub fn timer_once(&self, delay: Duration, event: i32) {
+        let milliseconds = delay.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as u32;
+        unsafe { rs_window_timer_once(self.native.as_ptr(), milliseconds, event) }
     }
     #[cfg(test)]
     pub fn resize(&self, viewport: Viewport) {

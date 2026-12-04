@@ -15,6 +15,8 @@ mod prepared_presentation;
 #[allow(dead_code)]
 #[path = "../src/qt_window.rs"]
 mod qt_window;
+#[path = "support/representative_viewports.rs"]
+mod representative_viewports;
 #[allow(dead_code)]
 #[path = "../src/scene.rs"]
 mod scene;
@@ -28,9 +30,9 @@ mod text_preparation;
 use gtk::prelude::*;
 use native_view::NativeView;
 use prepared_presentation::{PreparedContent, PreparedPresentation, PresentationPreparation};
-use qt_window::{Scene, SpriteKind, Window};
+use qt_window::{Rect, Scene, SpriteKind, Window};
 use roonscape_renderer::{
-    NowPlayingTitleFace, Presentation, PresentationBehavior, PresentationPalette,
+    LayoutOffset, NowPlayingTitleFace, Presentation, PresentationBehavior, PresentationPalette,
     PresentationStatusSymbol, Rgb, TypographySelection, Viewport,
     load_oled_protection_configuration, parse_snapshot, presentation_from_snapshot,
     register_packaged_fallback_fonts, select_capture_typography,
@@ -81,6 +83,81 @@ fn progress_alpha(scene: &Scene<'_>) -> f32 {
 }
 fn graphics_complete(scene: &Scene<'_>) {
     close(scene.graphics.iter().map(|g| g.geometry.weight).sum(), 1.0);
+}
+
+fn shifted_foreground_stays_visible(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
+        for name in ["paused", "loading", "lyrics-reel-capacity", "stopped"] {
+            let prepared = preparation
+                .prepare(&fixture(name), viewport, repository, true)
+                .unwrap();
+            let scene = dynamic_view(prepared, 1).render(ms(0), false);
+            assert!(!scene.sprites.is_empty(), "{name} at {viewport:?}");
+            for offset in [
+                LayoutOffset { x: -18, y: -12 },
+                LayoutOffset { x: 18, y: 12 },
+            ] {
+                let mut shifted = scene.clone();
+                shifted.apply_oled_protection(offset, 1.0, 0.35);
+                let inside = |left: f32, top: f32, right: f32, bottom: f32| {
+                    assert!(
+                        left >= 0.0
+                            && top >= 0.0
+                            && right <= viewport.width_px as f32
+                            && bottom <= viewport.height_px as f32,
+                        "{name} at {viewport:?} with {offset:?}: ({left}, {top}) to ({right}, {bottom})"
+                    );
+                };
+                let translated = |before: Rect, after: Rect| {
+                    close(after.x, before.x + offset.x as f32);
+                    close(after.y, before.y + offset.y as f32);
+                    close(after.width, before.width);
+                    close(after.height, before.height);
+                };
+
+                for (before, after) in scene.graphics.iter().zip(&shifted.graphics) {
+                    let (before, after) = (before.geometry, after.geometry);
+                    close(after.weight, 0.35 * before.weight);
+                    if before.artwork_bounds.width > 0.0 {
+                        translated(before.artwork_bounds, after.artwork_bounds);
+                        translated(before.plate_bounds, after.plate_bounds);
+                        let plate = after.plate_bounds;
+                        inside(
+                            plate.x,
+                            plate.y,
+                            plate.x + plate.width,
+                            plate.y + plate.height,
+                        );
+                        let art = after.artwork_bounds;
+                        let shadow = 3.0 * after.shadow_radius;
+                        inside(
+                            art.x - shadow,
+                            art.y + after.shadow_y - shadow,
+                            art.x + art.width + shadow,
+                            art.y + art.height + after.shadow_y + shadow,
+                        );
+                    }
+                }
+                for (before, after) in scene.sprites.iter().zip(&shifted.sprites) {
+                    let (before, after) = (before.geometry, after.geometry);
+                    translated(before.bounds, after.bounds);
+                    translated(before.clip, after.clip);
+                    close(after.dimming, 0.65);
+                    let (bounds, clip) = (after.bounds, after.clip);
+                    let left = bounds.x.max(clip.x);
+                    let top = bounds.y.max(clip.y);
+                    let right = (bounds.x + bounds.width).min(clip.x + clip.width);
+                    let bottom = (bounds.y + bounds.height).min(clip.y + clip.height);
+                    if left < right && top < bottom && after.color.alpha > 0.0 {
+                        inside(left, top, right, bottom);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn transitions(preparation: &mut PresentationPreparation<'_>, repository: &Path) {
@@ -2298,6 +2375,7 @@ fn main() {
     hidden_identity_stays_hidden_during_reduced_animation_departure(&mut preparation, repository);
     routine_now_playing_updates_do_not_reveal_the_identity_row(&mut preparation, repository);
     palette_surfaces(&mut preparation, repository);
+    shifted_foreground_stays_visible(&mut preparation, repository);
     fitted_text(&text_preparation::TextPreparation::new(
         typography,
         window.uploader(),

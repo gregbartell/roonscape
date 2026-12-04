@@ -3,9 +3,8 @@ use crate::support;
 use std::time::{Duration, UNIX_EPOCH};
 
 use roonscape_renderer::{
-    InactivityTransform, OledProtectionConfiguration, Presentation, PresentationBehavior,
-    PresentationState, PresentationTime, PresentationTransition, PresentationUpdate,
-    parse_snapshot,
+    OledProtectionConfiguration, Presentation, PresentationBehavior, PresentationState,
+    PresentationTime, PresentationTransition, PresentationUpdate, parse_snapshot,
 };
 
 const PLAYING_SAMPLED_AT: u64 = 1_786_821_600;
@@ -97,7 +96,7 @@ fn playback_updates_in_place_and_a_new_composition_crossfades_from_its_latest_re
     let paused_frame = state
         .frame_at(Duration::from_millis(10))
         .expect("Paused should remain fully visible at first");
-    assert_eq!(paused_frame.inactivity, InactivityTransform::default());
+    assert_eq!(paused_frame.inactivity_opacity, 1.0);
     transition.update_current(8, |presentation| {
         *presentation = paused_frame.presentation;
     });
@@ -105,7 +104,7 @@ fn playback_updates_in_place_and_a_new_composition_crossfades_from_its_latest_re
     let inactive_frame = state
         .frame_at(Duration::from_millis(110))
         .expect("Paused should enter inactivity after grace");
-    assert_eq!(inactive_frame.inactivity.opacity, 0.3);
+    assert_eq!(inactive_frame.inactivity_opacity, 0.3);
     assert!(!transition.is_active());
 
     let resumed = snapshot("artwork-revision-changed.json", 9);
@@ -118,7 +117,7 @@ fn playback_updates_in_place_and_a_new_composition_crossfades_from_its_latest_re
     let restored = state
         .frame_at(Duration::from_millis(120))
         .expect("resumed Playing should render immediately");
-    assert_eq!(restored.inactivity, InactivityTransform::default());
+    assert_eq!(restored.inactivity_opacity, 1.0);
     let Presentation::NowPlaying(now_playing) = &restored.presentation else {
         panic!("Playing should restore Now Playing content");
     };
@@ -176,7 +175,7 @@ fn local_disconnect_transitions_and_reconnect_keeps_resources_bounded() {
     let disconnected = state
         .frame_at(Duration::from_millis(100))
         .expect("local disconnect should be presentable immediately");
-    assert_eq!(disconnected.inactivity, InactivityTransform::default());
+    assert_eq!(disconnected.inactivity_opacity, 1.0);
     assert!(matches!(
         &disconnected.presentation,
         Presentation::FullField(_)
@@ -195,15 +194,14 @@ fn local_disconnect_transitions_and_reconnect_keeps_resources_bounded() {
         state
             .frame_at(Duration::from_millis(199))
             .expect("disconnect grace should remain fully visible")
-            .inactivity,
-        InactivityTransform::default()
+            .inactivity_opacity,
+        1.0
     );
     assert_eq!(
         state
             .frame_at(Duration::from_millis(200))
             .expect("disconnect grace should be anchored at local loss")
-            .inactivity
-            .opacity,
+            .inactivity_opacity,
         0.3
     );
 
@@ -217,7 +215,7 @@ fn local_disconnect_transitions_and_reconnect_keeps_resources_bounded() {
     let replayed_frame = state
         .frame_at(Duration::from_millis(250))
         .expect("replayed Playing should render at full luminance");
-    assert_eq!(replayed_frame.inactivity, InactivityTransform::default());
+    assert_eq!(replayed_frame.inactivity_opacity, 1.0);
     transition.begin(10, replayed_frame.presentation, Duration::from_millis(250));
 
     let rapid_revision = snapshot("long-metadata.json", 11);

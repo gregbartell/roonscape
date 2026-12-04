@@ -16,7 +16,7 @@ use qt_window::{
     WindowEvents,
 };
 use roonscape_renderer::{
-    NowPlayingGradient, NowPlayingGradientLookup, PresentationPalette, Viewport,
+    LayoutOffset, NowPlayingGradient, NowPlayingGradientLookup, PresentationPalette, Viewport,
 };
 
 enum ExpectedPixels {
@@ -375,26 +375,20 @@ fn main() {
             viewport,
         });
     }
-    // Reuse one immutable lookup through viewport and coordinate changes.
+    // Reuse one immutable lookup through viewport changes.
     // Neither the texture identity nor its palette alone identifies a raster.
-    for (target, coordinates, translated) in [
-        (Viewport::new(1291, 733), Viewport::new(1291, 733), false),
-        (viewport, Viewport::new(1291, 733), false),
-        (viewport, viewport, false),
-        (viewport, viewport, true),
+    for (target, coordinates) in [
+        (Viewport::new(1291, 733), Viewport::new(1291, 733)),
+        (viewport, Viewport::new(1291, 733)),
+        (viewport, viewport),
     ] {
         let lookup = NowPlayingGradientLookup::new(dark, coordinates);
         let reference = NowPlayingGradient::new(dark, coordinates).into_rgba8();
         let mut expected = Vec::with_capacity((target.width_px * target.height_px * 4) as usize);
         for y in 0..target.height_px {
             for x in 0..target.width_px {
-                if translated && x == 0 {
-                    expected.extend_from_slice(&[0, 0, 0, 255]);
-                } else {
-                    let x = x - u32::from(translated);
-                    let offset = ((y * coordinates.width_px + x) * 4) as usize;
-                    expected.extend_from_slice(&reference[offset..offset + 4]);
-                }
+                let offset = ((y * coordinates.width_px + x) * 4) as usize;
+                expected.extend_from_slice(&reference[offset..offset + 4]);
             }
         }
         cases.push_back(GradientCase {
@@ -403,12 +397,6 @@ fn main() {
                     gradient: Some(gradients[0].0.clone()),
                     noise: Some(noise.clone()),
                     geometry: GraphicGeometry {
-                        canvas: Rect::new(
-                            f32::from(translated),
-                            0.0,
-                            target.width_px as f32,
-                            target.height_px as f32,
-                        ),
                         origin: lookup.origin,
                         step_x: lookup.step_x,
                         step_y: lookup.step_y,
@@ -432,7 +420,6 @@ fn main() {
             gradient: Some(texture.clone()),
             noise: Some(noise.clone()),
             geometry: GraphicGeometry {
-                canvas: Rect::viewport(viewport),
                 artwork_bounds: bounds,
                 plate_bounds: Rect::new(
                     bounds.x + 12.0,
@@ -457,6 +444,45 @@ fn main() {
             ..Graphic::default()
         }
     };
+    // A shifted composition must match artwork, decorations, and a clipped
+    // fading sprite drawn directly at the destination on the same gradient.
+    let composition = |x: f32, y: f32| Scene {
+        graphics: vec![decorated(
+            0,
+            Rect::new(160.25 + x, 150.5 + y, 320.75, 320.125),
+            28.0,
+            1.0,
+        )],
+        sprites: vec![Sprite {
+            geometry: SpriteGeometry {
+                bounds: Rect::new(560.0 + x, 220.0 + y, 250.0, 120.0),
+                clip: Rect::new(582.0 + x, 232.0 + y, 210.0, 80.0),
+                color: Color::new(dark.accent, 1.0),
+                fade_top: 18.0,
+                fade_top_origin: 241.0 + y,
+                fade_bottom: 12.0,
+                ..SpriteGeometry::default()
+            },
+            ..Sprite::default()
+        }],
+    };
+    for (device_scale, offset, logical_x, logical_y) in [
+        (1.0, LayoutOffset { x: 18, y: -12 }, 18.0, -12.0),
+        (2.0, LayoutOffset { x: 3, y: 2 }, 1.5, 1.0),
+    ] {
+        cases.push_back(GradientCase {
+            scene: composition(logical_x, logical_y),
+            expected: ExpectedPixels::SaveReference,
+            viewport,
+        });
+        let mut shifted = composition(0.0, 0.0);
+        shifted.apply_oled_protection(offset, device_scale, 1.0);
+        cases.push_back(GradientCase {
+            scene: shifted,
+            expected: ExpectedPixels::SavedReference,
+            viewport,
+        });
+    }
     let first_bounds = Rect::new(160.0, 150.0, 320.0, 320.0);
     let second_bounds = Rect::new(600.0, 250.0, 240.0, 240.0);
     for (graphics, expected) in [
@@ -563,8 +589,6 @@ fn main() {
                     let mut graphic = decorated(index % 3, bounds, 28.0, weight);
                     graphic.artwork = Some(images[index % 3].clone());
                     graphic.geometry.shadow_alpha = 0.18 + index as f32 * 0.1;
-                    graphic.geometry.canvas.x = 7.0;
-                    graphic.geometry.canvas.y = 11.0;
                     graphic
                 })
                 .collect();
@@ -715,6 +739,7 @@ fn main() {
             viewport,
         });
     }
+    let case_count = cases.len();
     let mut check = GradientCheck {
         cases,
         submitted: false,
@@ -724,7 +749,7 @@ fn main() {
     window.timer(15000, 99);
     window.run(&mut check).unwrap();
     assert_eq!(
-        check.passed, 41,
+        check.passed, case_count,
         "The native window did not display every test scene"
     );
 }

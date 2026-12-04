@@ -18,7 +18,6 @@ struct RsGraphic {
     const RsTexture *artwork;
     const RsTexture *gradient;
     const RsTexture *noise;
-    RsRect canvas;
     RsRect artwork_bounds;
     RsRect plate_bounds;
     RsColor background, border, plate, quiet, muted;
@@ -56,6 +55,7 @@ double rs_window_scale(RsWindow *);
 void rs_window_size(RsWindow *, uint32_t *, uint32_t *);
 void rs_window_icon(RsWindow *, const uint8_t *, uint32_t, uint32_t);
 void rs_window_timer(RsWindow *, uint32_t, int32_t);
+void rs_window_timer_once(RsWindow *, uint32_t, int32_t);
 void rs_window_resize(RsWindow *, uint32_t, uint32_t);
 uint64_t rs_window_scene(RsWindow *, const RsGraphic *, size_t, const RsSprite *, size_t, bool direct);
 int64_t rs_clock_micros();

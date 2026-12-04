@@ -6,7 +6,6 @@ uniform isampler2D noise;
 uniform sampler2D art0, art1, art2;
 uniform isampler2D gradient0, gradient1, gradient2;
 struct Graphic {
-    vec4 canvas;
     vec4 bounds, plateBounds;
     vec4 background, border, plate, quiet, muted;
     uvec3 steps;
@@ -38,7 +37,7 @@ float shadow(vec2 p, vec4 r, float radius) {
     return c.x*c.y;
 }
 vec3 gradientColor(Graphic g, isampler2D lookup) {
-    uvec2 pixel = uvec2((position * viewport - g.canvas.xy) * physicalViewport / viewport);
+    uvec2 pixel = uvec2(position * physicalViewport);
     uint index = (g.steps.x + pixel.x*g.steps.y + pixel.y*g.steps.z) >> 16;
     ivec4 entry = texelFetch(lookup, ivec2(index & 255u, index >> 8), 0);
     ivec3 value = entry.rgb;
@@ -50,7 +49,6 @@ vec3 gradientColor(Graphic g, isampler2D lookup) {
 }
 vec3 drawGraphic(Graphic g, sampler2D artwork, isampler2D lookup) {
 #ifdef SHARED_GEOMETRY
-    g.canvas = graphics[0].canvas;
     g.bounds = graphics[0].bounds;
     g.plateBounds = graphics[0].plateBounds;
     g.borderWidth = graphics[0].borderWidth;
@@ -58,8 +56,7 @@ vec3 drawGraphic(Graphic g, sampler2D artwork, isampler2D lookup) {
     g.shadowY = graphics[0].shadowY;
     g.hasArtwork = true;
 #endif
-    vec2 p = position * viewport - g.canvas.xy;
-    if (g.canvas.z > 0.0 && (any(lessThan(p,vec2(0))) || any(greaterThanEqual(p,g.canvas.zw)))) return vec3(0);
+    vec2 p = position * viewport;
     vec4 inside = g.bounds + vec4(g.borderWidth, g.borderWidth, -2*g.borderWidth, -2*g.borderWidth);
     float inner = coverage(p, inside);
     vec4 texel = vec4(0);

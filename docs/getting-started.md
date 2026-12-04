@@ -32,13 +32,13 @@ into the presentation.
 | --- | --- |
 | `inactivityGracePeriodSeconds` | 300 seconds before inactivity dimming |
 | `inactivityDimmedOpacity` | `0.35` (35 percent) |
-| `pixelShiftCadenceSeconds` | 60 seconds between shifts |
+| `pixelShiftCadenceSeconds` | 60 seconds between foreground shifts in all live states |
 | `layoutFlipDwellSeconds` | 900 seconds of dwell (`off` saves `null`) |
 | `darkPaletteOnly` | `false` |
 
 If the `oledProtection` block is omitted, RoonScape uses every default. The
-Renderer applies the first three settings to inactivity dimming and
-repositioning, and loads the saved layout mirroring and dark-palette preferences.
+Renderer dims during inactivity and shifts the foreground in all live states,
+and loads the saved layout mirroring and dark-palette preferences.
 
 ## Change setup choices later
 

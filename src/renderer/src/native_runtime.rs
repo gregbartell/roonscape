@@ -15,9 +15,9 @@ use std::time::{Duration, Instant, SystemTime};
 use gtk::prelude::*;
 use roonscape_renderer::{
     Availability, CaptureControl, CaptureControlEvent, ConnectionState, FixtureNavigation,
-    FramePacing, InactivityLayout, PaintedFixtureSelection, Presentation, PresentationBehavior,
-    PresentationState, PresentationTime, PresentationUpdate, RendererAction, RendererKey,
-    RendererKeyboard, SnapshotEvent, SnapshotSubscription, Viewport, classify_presentation_update,
+    FramePacing, PaintedFixtureSelection, Presentation, PresentationBehavior, PresentationState,
+    PresentationTime, PresentationUpdate, RendererAction, RendererKey, RendererKeyboard,
+    SnapshotEvent, SnapshotSubscription, Viewport, classify_presentation_update,
     register_packaged_fallback_fonts, select_capture_typography, select_typography,
 };
 
@@ -27,6 +27,8 @@ use crate::prepared_presentation::{
     PreparedPresentation, PresentationPreparation, preparation_key,
 };
 use crate::qt_window::{PaintedFrame, RenderFrame, Window, WindowEvents};
+
+const PIXEL_SHIFT_EVENT: i32 = 5;
 
 #[derive(Clone, PartialEq)]
 struct PreparationKey {
@@ -205,7 +207,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         animating: false,
         identity_wakeup: None,
         platform_animations: true,
-        last_inactivity: initial.inactivity,
+        last_inactivity_opacity: initial.inactivity_opacity,
+        pixel_shift_deadline: None,
         first_paint,
         first_paint_sent: false,
         first_paint_complete: false,
@@ -223,6 +226,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         window.watch(capture.wakeup_fd(), 3);
     }
     window.timer(50, 4);
+    runtime.schedule_pixel_shift(&window, runtime.clock.elapsed());
     std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
         let worker = scope.spawn(move || {
             let prepare_at_scale = |scale| {
@@ -375,7 +379,8 @@ struct Runtime<'window> {
     animating: bool,
     identity_wakeup: Option<Duration>,
     platform_animations: bool,
-    last_inactivity: roonscape_renderer::InactivityTransform,
+    last_inactivity_opacity: f64,
+    pixel_shift_deadline: Option<Duration>,
     first_paint: Option<UnixStream>,
     first_paint_sent: bool,
     first_paint_complete: bool,
@@ -423,18 +428,25 @@ impl Runtime<'_> {
         window.wake();
     }
 
-    fn request_preparation(
-        &mut self,
-        scale: f64,
-    ) -> Result<roonscape_renderer::PresentationFrame, String> {
+    fn schedule_pixel_shift(&mut self, window: &Window, now: Duration) {
+        // Qt's timer interval may be shorter than the configured cadence.
+        self.pixel_shift_deadline = self
+            .pixel_shift_deadline
+            .filter(|&deadline| deadline > now)
+            .or_else(|| self.state.next_pixel_shift_at(now));
+        if let Some(deadline) = self.pixel_shift_deadline {
+            window.timer_once(deadline - now, PIXEL_SHIFT_EVENT);
+        }
+    }
+
+    fn request_preparation(&mut self, scale: f64) -> Result<Presentation, String> {
         let incoming = self
             .state
-            .frame_at(self.clock.elapsed())
+            .presentation_at(self.clock.elapsed())
             .map_err(|e| e.to_string())?;
-        let layout = InactivityLayout::for_viewport(self.viewport, incoming.inactivity);
         let key = PreparationKey {
-            presentation: preparation_key(&incoming.presentation),
-            viewport: layout.content_viewport,
+            presentation: preparation_key(&incoming),
+            viewport: self.viewport,
             scale,
             diagnostics: self.diagnostics_text.clone(),
             generation: self.state.now_playing_generation(),
@@ -460,7 +472,7 @@ impl Runtime<'_> {
                 .send(PreparationWork::Presentation(Box::new(Request {
                     revision: self.state.revision(),
                     key: key.clone(),
-                    presentation: incoming.presentation.clone(),
+                    presentation: incoming.clone(),
                     token: self.token,
                 })))
                 .map_err(|e| e.to_string())?;
@@ -505,18 +517,16 @@ impl Runtime<'_> {
             ready.artwork.as_ref().map(|_| ready.palette)
         } else if self.installed_key == self.key {
             self.installed_palette
-        } else if matches!(&incoming.presentation,Presentation::NowPlaying(value) if value.artwork_path.is_some())
+        } else if matches!(&incoming, Presentation::NowPlaying(value) if value.artwork_path.is_some())
         {
             // Until decoding finishes, retain the useful Now Playing candidate.
             Some(roonscape_renderer::PresentationPalette::fallback())
         } else {
             None
         };
-        let destination = roonscape_renderer::resolve_presentation_with_palette(
-            &incoming.presentation,
-            incoming_palette,
-        )
-        .presentation;
+        let destination =
+            roonscape_renderer::resolve_presentation_with_palette(&incoming, incoming_palette)
+                .presentation;
         let replacement = self.generation != self.state.now_playing_generation()
             || classify_presentation_update(&self.shown, &destination)
                 == PresentationUpdate::TransitionRequired;
@@ -594,20 +604,11 @@ impl Runtime<'_> {
                     identity_wakeup.map(|deadline| deadline.saturating_sub(self.clock.elapsed())),
                 );
             }
-            let inactivity = selected.frame.inactivity;
-            let layout = InactivityLayout::for_viewport(self.viewport, inactivity);
-            for graphic in &mut scene.graphics {
-                graphic.geometry.canvas.x = layout.margin_start_px as f32;
-                graphic.geometry.canvas.y = layout.margin_top_px as f32;
-                graphic.geometry.weight *= inactivity.opacity as f32;
-            }
-            for sprite in &mut scene.sprites {
-                sprite.geometry.bounds.x += layout.margin_start_px as f32;
-                sprite.geometry.bounds.y += layout.margin_top_px as f32;
-                sprite.geometry.clip.x += layout.margin_start_px as f32;
-                sprite.geometry.clip.y += layout.margin_top_px as f32;
-                sprite.geometry.dimming = 1.0 - inactivity.opacity as f32;
-            }
+            scene.apply_oled_protection(
+                selected.frame.foreground_offset,
+                frame.scale,
+                selected.frame.inactivity_opacity as f32,
+            );
             let serial = frame.submit(&scene);
             self.revision = selected.revision;
             self.paint_records.push_back(PaintedScene {
@@ -648,7 +649,7 @@ impl Runtime<'_> {
                 painted.active = self.motion;
             }
         }
-        self.last_inactivity = selected.frame.inactivity;
+        self.last_inactivity_opacity = selected.frame.inactivity_opacity;
         self.shown = resolved;
         self.rendered = presentation;
         self.dirty = false;
@@ -762,6 +763,18 @@ impl WindowEvents for Runtime<'_> {
     }
 
     fn input(&mut self, window: &Window, event: i32) {
+        if event == PIXEL_SHIFT_EVENT {
+            let now = self.clock.elapsed();
+            let due = self
+                .pixel_shift_deadline
+                .is_some_and(|deadline| deadline <= now);
+            self.schedule_pixel_shift(window, now);
+            if due && !self.motion {
+                self.dirty = true;
+                window.wake();
+            }
+            return;
+        }
         if event == 4 {
             if crate::content_evidence::stop_requested() {
                 window.quit();
@@ -785,7 +798,7 @@ impl WindowEvents for Runtime<'_> {
                     .frame_at(self.clock.elapsed())
                     .is_ok_and(|frame| {
                         frame.presentation == self.rendered
-                            && frame.inactivity == self.last_inactivity
+                            && frame.inactivity_opacity == self.last_inactivity_opacity
                     })
             {
                 return;

@@ -32,9 +32,8 @@ width.
 Presentation Status begins at a fixed responsive inset below the imaginary
 square artwork field's top edge. The footer sits low in the rail but is
 optically raised from the square's bottom edge. These anchors use the reserved
-square, not the viewport or the visible bounds of supplied artwork, and leave
-the entire composition inside the reserved inactivity-movement field. They
-remain stable for square, non-square, missing, and unusable artwork. Available
+square and leave clearance for foreground pixel-shift within the viewport.
+They remain stable for square, non-square, missing, and unusable artwork. Available
 Full-field Presentations use independent status-and-copy geometry and a
 bottom-right identity anchor.
 
@@ -403,12 +402,20 @@ Availability loss and disconnection retain that sequence. Now Playing
 Transitions follow the coordinated reveal below; Presentation Status changes
 and Lyric Composition Transitions retain their separate treatments.
 
-Paused, Idle, and unavailable presentations retain their normal appearance
-during the configured inactivity grace period, then dim and move periodically
-through a bounded offset sequence. The layout reserves the movement envelope,
-keeping every position inside the available field. Playing and Starting remain
-at full opacity and their normal position. This OLED-safe behavior is a
-product capability configured through Display Configuration.
+Paused, Idle, and unavailable presentations dim to
+`oledProtection.inactivityDimmedOpacity` after
+`oledProtection.inactivityGracePeriodSeconds`. Playing and Starting remain at
+full opacity.
+
+Foreground pixel-shift runs from Renderer startup in every live state. Each
+`oledProtection.pixelShiftCadenceSeconds` tick advances one step in a
+deterministic closed path within ±18 physical pixels horizontally and ±12
+vertically. Adjacent steps travel at most 3 physical pixels per axis, including
+when the path repeats.
+Pausing, resuming, changing tracks, and changes in availability preserve the
+current offset and cadence. The artwork, border, shadow, print plate, and all
+foreground sprites move together within the layout's existing clearance.
+The gradient or solid background stays fixed and fills the entire viewport.
 
 The Now Playing identity row holds at full opacity for 10 seconds, then fades
 to zero over one second. The hold starts when Now Playing first appears after
@@ -443,9 +450,10 @@ Preserve fractional refresh rates and stable spacing through timing-estimate
 jitter. This applies to composition and content transitions, Lyric Reel motion,
 determinate progress while Playing, Starting, and the activity waveform.
 Numeric time labels change only when their displayed values change. Inactivity
-dimming and repositioning are deliberately discrete. Static Fixture Mode shows
-settled transitions and fixed progress. Reduced animation disables animated
-transitions while keeping timing and progress live.
+dimming and foreground pixel-shift are discrete. Pixel-shift schedules a
+wakeup at each tick. Static Fixture Mode shows settled transitions, fixed
+progress, full opacity, and zero foreground offset. Reduced animation disables
+animated transitions while keeping timing, progress, and pixel-shift live.
 
 ### Now Playing Transitions and content updates
 

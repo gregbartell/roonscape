@@ -298,7 +298,6 @@ impl<'window> PreparedPresentation<'window> {
     pub fn graphic(&self, layout: Option<&NowPlayingLayout>, weight: f32) -> Graphic<'window> {
         let palette = self.palette;
         let mut geometry = GraphicGeometry {
-            canvas: Rect::viewport(self.viewport),
             background: Color::new(palette.background, 1.0),
             quiet: Color::new(palette.artwork_field, 1.0),
             muted: Color::new(palette.muted_text, 1.0),

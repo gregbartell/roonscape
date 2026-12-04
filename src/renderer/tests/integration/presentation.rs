@@ -3,8 +3,8 @@ use crate::support;
 use std::time::{Duration, UNIX_EPOCH};
 
 use roonscape_renderer::{
-    InactivityTransform, LayoutOffset, LyricCue, NowPlaying, OledProtectionConfiguration, Playback,
-    Presentation, PresentationIdentity, PresentationState, PresentationTime, PresentationUpdate,
+    LayoutOffset, LyricCue, NowPlaying, OledProtectionConfiguration, Playback, Presentation,
+    PresentationIdentity, PresentationState, PresentationTime, PresentationUpdate,
     SynchronizedLyrics, Timing, TimingPosition, classify_presentation_update, parse_snapshot,
     presentation_from_snapshot,
 };
@@ -690,7 +690,9 @@ fn static_fixture_state_freezes_source_progress_and_inactivity() {
     let frame = state
         .frame_at(Duration::from_secs(600))
         .expect("static Playing should remain presentable");
-    assert_eq!(frame.inactivity, InactivityTransform::default());
+    assert_eq!(frame.inactivity_opacity, 1.0);
+    assert_eq!(frame.foreground_offset, LayoutOffset::default());
+    assert_eq!(state.next_pixel_shift_at(Duration::from_secs(600)), None);
     let Presentation::NowPlaying(presentation) = frame.presentation else {
         panic!("Playing snapshot should produce Now Playing content");
     };
@@ -708,13 +710,11 @@ fn static_fixture_state_freezes_source_progress_and_inactivity() {
         roonscape_renderer::PresentationBehavior::StaticFixture,
     )
     .expect("static Paused should anchor a presentation");
-    assert_eq!(
-        paused_state
-            .frame_at(Duration::from_secs(600))
-            .expect("static Paused should remain presentable")
-            .inactivity,
-        InactivityTransform::default()
-    );
+    let frame = paused_state
+        .frame_at(Duration::from_secs(600))
+        .expect("static Paused should remain presentable");
+    assert_eq!(frame.inactivity_opacity, 1.0);
+    assert_eq!(frame.foreground_offset, LayoutOffset::default());
 }
 
 #[test]
@@ -1278,30 +1278,24 @@ fn inactive_conditions_remain_fully_legible_until_the_grace_period_ends() {
         )
         .expect("inactive fixture should anchor a presentation");
 
-        assert_eq!(
-            state
-                .frame_at(Duration::from_millis(14_999))
-                .expect("grace-period presentation should render")
-                .inactivity,
-            InactivityTransform::default(),
-            "{fixture_name} should remain fully legible before grace expires"
+        let initial = state.frame_at(Duration::from_secs(10)).unwrap();
+        let before_grace = state.frame_at(Duration::from_millis(14_999)).unwrap();
+        let at_grace = state.frame_at(Duration::from_secs(15)).unwrap();
+        assert_eq!(before_grace.inactivity_opacity, 1.0, "{fixture_name}");
+        assert_ne!(
+            before_grace.foreground_offset, initial.foreground_offset,
+            "{fixture_name}"
         );
+        assert_eq!(at_grace.inactivity_opacity, 0.3, "{fixture_name}");
         assert_eq!(
-            state
-                .frame_at(Duration::from_secs(15))
-                .expect("inactive presentation should render")
-                .inactivity,
-            InactivityTransform {
-                opacity: 0.3,
-                offset: LayoutOffset { x: -18, y: -12 },
-            },
-            "{fixture_name} should dim and reposition at the grace boundary"
+            at_grace.foreground_offset, before_grace.foreground_offset,
+            "{fixture_name}"
         );
     }
 }
 
 #[test]
-fn loading_and_playing_stay_active_with_now_playing_or_missing_content() {
+fn loading_and_playing_shift_at_full_opacity_with_or_without_now_playing() {
     for fixture_name in [
         "playing.json",
         "loading.json",
@@ -1317,48 +1311,113 @@ fn loading_and_playing_stay_active_with_now_playing_or_missing_content() {
         )
         .expect("active fixture should anchor a presentation");
 
-        assert_eq!(
-            state
-                .frame_at(Duration::from_secs(60))
-                .expect("active fixture should remain presentable")
-                .inactivity,
-            InactivityTransform::default(),
-            "{fixture_name} must not enter OLED inactivity"
+        let frame = state
+            .frame_at(Duration::from_secs(2))
+            .expect("active fixture should remain presentable");
+        assert_eq!(frame.inactivity_opacity, 1.0, "{fixture_name}");
+        assert_ne!(
+            frame.foreground_offset,
+            LayoutOffset::default(),
+            "{fixture_name}"
         );
     }
 }
 
 #[test]
-fn repeatedly_repositions_inactive_content_within_now_playing_bounds() {
-    let snapshot =
-        parse_snapshot(&support::fixture("paused.json")).expect("Paused fixture should be valid");
-    let state = PresentationState::new_with_oled_protection(
-        snapshot,
-        presentation_time(0, PLAYING_SAMPLED_AT),
+fn foreground_pixel_shift_walks_a_bounded_closed_path_at_the_configured_cadence() {
+    let state = PresentationState::disconnected_with_oled_protection(
+        Duration::from_secs(10),
         oled_protection(),
-    )
-    .expect("Paused fixture should anchor a presentation");
-
-    let offsets = [5, 7, 9, 11, 13].map(|seconds| {
-        state
-            .frame_at(Duration::from_secs(seconds))
-            .expect("inactive presentation should render")
-            .inactivity
-            .offset
-    });
-
-    assert_eq!(
-        offsets,
-        [
-            LayoutOffset { x: -18, y: -12 },
-            LayoutOffset { x: 12, y: 8 },
-            LayoutOffset { x: -8, y: 12 },
-            LayoutOffset { x: 18, y: -6 },
-            LayoutOffset { x: 6, y: -12 },
-        ]
     );
-    assert!(offsets.iter().all(|offset| offset.x.abs() <= 18));
-    assert!(offsets.iter().all(|offset| offset.y.abs() <= 12));
+    let mut offsets = Vec::new();
+    for tick in 0..=80 {
+        let now = Duration::from_secs(10 + 2 * tick);
+        let offset = state.frame_at(now).unwrap().foreground_offset;
+        assert!((-18..=18).contains(&offset.x));
+        assert!((-12..=12).contains(&offset.y));
+        assert_eq!(
+            state
+                .frame_at(now + Duration::from_millis(1999))
+                .unwrap()
+                .foreground_offset,
+            offset,
+        );
+        assert_eq!(
+            state.next_pixel_shift_at(now),
+            Some(now + Duration::from_secs(2))
+        );
+        offsets.push(offset);
+    }
+
+    for pair in offsets.windows(2) {
+        assert!(
+            (2..=3).contains(
+                &pair[0]
+                    .x
+                    .abs_diff(pair[1].x)
+                    .max(pair[0].y.abs_diff(pair[1].y))
+            )
+        );
+    }
+
+    assert_eq!(offsets[0], LayoutOffset::default());
+    assert_eq!(offsets[..40], offsets[40..80], "the walk must repeat");
+    for x in [-18, 18] {
+        for y in [-12, 12] {
+            assert!(offsets.contains(&LayoutOffset { x, y }));
+        }
+    }
+}
+
+#[test]
+fn foreground_pixel_shift_continues_through_playback_track_and_availability_changes() {
+    let mut state =
+        PresentationState::disconnected_with_oled_protection(Duration::ZERO, oled_protection());
+    for (seconds, fixture) in [
+        (3, "playing.json"),
+        (5, "paused.json"),
+        (7, "playing.json"),
+        (9, "long-metadata.json"),
+        (11, "loading.json"),
+        (13, "stopped.json"),
+        (15, "output-unavailable.json"),
+        (17, "playing.json"),
+    ] {
+        let now = Duration::from_secs(seconds);
+        let before = state.frame_at(now).unwrap().foreground_offset;
+        assert_ne!(before, LayoutOffset::default(), "{fixture}");
+        let snapshot = parse_snapshot(&support::fixture(fixture)).unwrap();
+        state
+            .update(
+                snapshot,
+                presentation_time(seconds, PLAYING_SAMPLED_AT + seconds),
+            )
+            .unwrap();
+        assert_eq!(
+            state.frame_at(now).unwrap().foreground_offset,
+            before,
+            "{fixture}"
+        );
+        assert_eq!(
+            state.next_pixel_shift_at(now),
+            Some(now + Duration::from_secs(1))
+        );
+        assert_ne!(
+            state
+                .frame_at(now + Duration::from_secs(1))
+                .unwrap()
+                .foreground_offset,
+            before
+        );
+    }
+    let now = Duration::from_secs(19);
+    let before = state.frame_at(now).unwrap().foreground_offset;
+    state.disconnect(now);
+    assert_eq!(state.frame_at(now).unwrap().foreground_offset, before);
+    assert_eq!(
+        state.next_pixel_shift_at(now),
+        Some(Duration::from_secs(20))
+    );
 }
 
 #[test]
@@ -1375,8 +1434,7 @@ fn changing_inactive_condition_restarts_the_grace_period() {
         state
             .frame_at(Duration::from_secs(6))
             .expect("dimmed Paused presentation should render")
-            .inactivity
-            .opacity,
+            .inactivity_opacity,
         0.3
     );
 
@@ -1389,21 +1447,20 @@ fn changing_inactive_condition_restarts_the_grace_period() {
     let changed = state
         .frame_at(Duration::from_secs(6))
         .expect("changed presentation should render");
-    assert_eq!(changed.inactivity, InactivityTransform::default());
+    assert_eq!(changed.inactivity_opacity, 1.0);
     assert!(matches!(changed.presentation, Presentation::FullField(_)));
     assert_eq!(
         state
             .frame_at(Duration::from_millis(10_999))
             .expect("new grace period should remain legible")
-            .inactivity,
-        InactivityTransform::default()
+            .inactivity_opacity,
+        1.0
     );
     assert_eq!(
         state
             .frame_at(Duration::from_secs(11))
             .expect("new inactive treatment should render")
-            .inactivity
-            .opacity,
+            .inactivity_opacity,
         0.3
     );
 }
@@ -1440,23 +1497,21 @@ fn fixture_selection_restarts_inactivity_without_changing_live_mode_updates() {
     assert_eq!(
         live.frame_at(Duration::from_secs(6))
             .expect("Live Mode frame should render")
-            .inactivity
-            .opacity,
+            .inactivity_opacity,
         0.3
     );
     assert_eq!(
         fixture
             .frame_at(Duration::from_secs(6))
             .expect("Fixture Mode frame should render")
-            .inactivity,
-        InactivityTransform::default()
+            .inactivity_opacity,
+        1.0
     );
     assert_eq!(
         fixture
             .frame_at(Duration::from_secs(11))
             .expect("fresh Fixture Mode grace period should expire")
-            .inactivity
-            .opacity,
+            .inactivity_opacity,
         0.3
     );
 }
@@ -1482,13 +1537,13 @@ fn playing_cancels_a_stale_inactivity_deadline_before_it_fires() {
         state
             .frame_at(Duration::from_secs(5))
             .expect("Playing presentation should render past the stale deadline")
-            .inactivity,
-        InactivityTransform::default()
+            .inactivity_opacity,
+        1.0
     );
 }
 
 #[test]
-fn playing_immediately_restores_luminance_position_and_advancing_progress() {
+fn playing_immediately_restores_luminance_and_advancing_progress() {
     let paused =
         parse_snapshot(&support::fixture("paused.json")).expect("Paused fixture should be valid");
     let mut state = PresentationState::new_with_oled_protection(
@@ -1497,13 +1552,8 @@ fn playing_immediately_restores_luminance_position_and_advancing_progress() {
         oled_protection(),
     )
     .expect("Paused fixture should anchor a presentation");
-    assert_ne!(
-        state
-            .frame_at(Duration::from_secs(6))
-            .expect("inactive Paused presentation should render")
-            .inactivity,
-        InactivityTransform::default()
-    );
+    let dimmed = state.frame_at(Duration::from_secs(6)).unwrap();
+    assert_eq!(dimmed.inactivity_opacity, 0.3);
 
     let playing =
         parse_snapshot(&support::fixture("playing.json")).expect("Playing fixture should be valid");
@@ -1514,7 +1564,8 @@ fn playing_immediately_restores_luminance_position_and_advancing_progress() {
     let restored = state
         .frame_at(Duration::from_secs(6))
         .expect("restored Playing presentation should render");
-    assert_eq!(restored.inactivity, InactivityTransform::default());
+    assert_eq!(restored.inactivity_opacity, 1.0);
+    assert_eq!(restored.foreground_offset, dimmed.foreground_offset);
     let Presentation::NowPlaying(now_playing) = restored.presentation else {
         panic!("Playing should restore Now Playing content");
     };

@@ -46,10 +46,9 @@ pub use keyboard::{NavigationIntent, RendererAction, RendererKey, RendererKeyboa
 pub use layout::{
     ArtworkContent, ArtworkDecoration, ArtworkDimensions, ArtworkFieldAnchors, ArtworkLayout,
     ArtworkPrintPlateGeometry, ArtworkPrintPlateLayout, BottomAnchor, FullFieldFontSize,
-    FullFieldLayout, FullFieldSlot, IdentityRowLayout, InactivityLayout, MetadataFitting,
-    MetadataFontSizes, NowPlayingFooterContent, NowPlayingInformationLayout, NowPlayingLayout,
-    NowPlayingRole, NowPlayingTypography, PresentationStatusDecoration, PresentationStatusLayout,
-    Viewport,
+    FullFieldLayout, FullFieldSlot, IdentityRowLayout, MetadataFitting, MetadataFontSizes,
+    NowPlayingFooterContent, NowPlayingInformationLayout, NowPlayingLayout, NowPlayingRole,
+    NowPlayingTypography, PresentationStatusDecoration, PresentationStatusLayout, Viewport,
 };
 pub use metadata::{
     MetadataDensity, MetadataGroupPlan, MetadataLayout, MetadataLineLayout, MetadataLinePlan,
@@ -58,9 +57,8 @@ pub use metadata::{
 pub use palette::{PaletteError, PalettePreference, PresentationPalette, Rgb};
 pub use pixbuf_pixels::pixbuf_rgba;
 pub use presentation::{
-    FullFieldPresentation, INACTIVE_HORIZONTAL_BOUND, INACTIVE_VERTICAL_BOUND, InactivityTransform,
-    LayoutOffset, LyricHandoff, LyricPresentation, NowPlayingPresentation, Presentation,
-    PresentationActivity, PresentationActivityMotion, PresentationActivityWaveform,
+    FullFieldPresentation, LayoutOffset, LyricHandoff, LyricPresentation, NowPlayingPresentation,
+    Presentation, PresentationActivity, PresentationActivityMotion, PresentationActivityWaveform,
     PresentationBehavior, PresentationError, PresentationFrame, PresentationIdentity,
     PresentationProgress, PresentationState, PresentationStatus, PresentationStatusEmphasis,
     PresentationStatusMotion, PresentationStatusSymbol, PresentationTime, PresentationUpdate,

@@ -71,7 +71,7 @@ Select focused subsets with `--workloads NAME,...`, `--resolution WIDTHxHEIGHT`
 | `lyrics`             | Settled Synchronized Lyric Composition and adjacent Natural Cue Handoffs         |
 | `lyric-transitions`  | Entry and exit of Synchronized Lyric Composition, with an Intentional Blank      |
 | `replacements`       | Now Playing Transitions and replacements interrupted 100 ms apart                |
-| `activity`           | Starting activity, Idle, inactivity dimming/repositioning, and return to Playing |
+| `activity`           | Starting activity, Idle, inactivity dimming, foreground pixel-shift, and return to Playing |
 | `static`             | Static Fixture Mode                                                              |
 | `reduced-animation`  | Lyric, Now Playing, and Presentation Status changes with reduced animation       |
 | `fresh-content`      | Unique artwork paths/revisions first published inside measurement                |

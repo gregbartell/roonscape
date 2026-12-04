@@ -82,7 +82,7 @@ useful comparisons for affected behavior.
 
 | Inspect | Compare against the design |
 | --- | --- |
-| Composition and responsive bounds | Compare ordinary and ultrawide captures for rail alignment, negative space, and clipping of artwork, metadata, shadows, and diagnostics. Check [composition and hierarchy](../design/presentation.md#composition-and-hierarchy) and the [inactivity movement envelope](../design/presentation.md#motion-and-inactivity). |
+| Composition and responsive bounds | Compare ordinary and ultrawide captures for rail alignment, negative space, and clipping of artwork, metadata, shadows, and diagnostics. Check [composition and hierarchy](../design/presentation.md#composition-and-hierarchy) and the [foreground pixel-shift envelope](../design/presentation.md#motion-and-inactivity). |
 | Metadata hierarchy and fitting | Compare short, long, extreme, punctuation-heavy, and missing-field metadata using [composition and hierarchy](../design/presentation.md#composition-and-hierarchy) and [typography](../design/presentation.md#typography). Look for orphan lines, crowding, incorrect font tiers, and ellipsis. |
 | Synchronized lyrics | Compare Lyric Reel capacity and repeated cues, cue lengths, Intentional Blanks, missing artwork, and long mastheads against the [Synchronized Lyric Composition](../design/presentation.md#synchronized-lyric-composition). |
 | Artwork fit and decoration | Compare square, non-square, missing, and unusable artwork against [artwork and palette](../design/presentation.md#artwork-and-palette). Inspect visible image bounds, border, shadow, plate alignment, and transparent reservation space without movement of the information rail. |
@@ -105,10 +105,11 @@ dynamic Fixture Mode (`npm run fixture`) and use Left/Right to compare against
   confirm diagnostics follow the presentation without displacing it.
 - Observe Starting and indeterminate activity with platform animations enabled
   and disabled against the design's timing and geometry.
-- Shorten inactivity grace period and reposition cadence locally to check every
-  offset position for Paused, Idle, and unavailable states (including shadow
-  and diagnostics containment) while confirming Playing and Starting stay
-  unchanged. Keep production defaults untouched.
+- Shorten the inactivity grace period and pixel-shift cadence locally. Check
+  that the background stays full-bleed and all foreground elements, including
+  the shadow and diagnostics, stay within the viewport as they shift. Continue
+  through playback and availability changes to check that the path continues
+  and Playing and Starting stay at full opacity. Keep production defaults.
 
 For repeatable 20-fps motion captures, list maintained examples with
 `npm run capture:lyrics -- --list-examples` (see

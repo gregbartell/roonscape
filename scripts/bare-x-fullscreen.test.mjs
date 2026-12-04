@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -94,6 +94,71 @@ test("determinate progress renders cleanly in headless Fixture Mode", async () =
 
 test("Live Mode fills its sole display without a window manager", async () => {
   await assertRendererGeometry({}, "display");
+});
+
+test("a settled Disconnected presentation wakes for foreground pixel-shift ticks", async () => {
+  await withBareXRenderer(
+    {
+      environment: {
+        ROONSCAPE_CAPTURE_VIEWPORT: "1280x720",
+        ROONSCAPE_FIXTURE_AUTO_CLOSE_MS: "4500",
+      },
+      setup: async ({ taskDirectory, configurationPath }) => {
+        const evidence = path.join(taskDirectory, "shift.jsonl");
+        const configuration = JSON.parse(
+          await readFile(configurationPath, "utf8"),
+        );
+        configuration.oledProtection.pixelShiftCadenceSeconds = 1;
+        await writeFile(
+          path.join(taskDirectory, "display.json"),
+          JSON.stringify(configuration),
+        );
+        return {
+          environment: { ROONSCAPE_ANIMATION_EVIDENCE: evidence },
+          context: { evidence },
+        };
+      },
+    },
+    async ({ renderer, evidence }) => {
+      const [exitCode, signal] = await waitForProcessExit(renderer, {
+        timeoutMilliseconds: 15_000,
+      });
+      assert.equal(signal, null);
+      assert.equal(exitCode, 0);
+      const records = (await readFile(evidence, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const paints = records
+        .filter(({ source }) => source === "composition-painted")
+        .map(({ frameTimeMicros, values }) => {
+          const accent = values.sprites.find(
+            ({ geometry }) =>
+              geometry.kind === 0 &&
+              geometry.bounds.width <= 8 &&
+              geometry.bounds.height > 100,
+          );
+          assert.ok(
+            accent,
+            "the Full-field Presentation accent must be visible",
+          );
+          return { x: accent.geometry.bounds.x, frameTimeMicros };
+        });
+      const steps = paints.filter(
+        ({ x }, index) => index === 0 || x !== paints[index - 1].x,
+      );
+      assert.ok(steps.length >= 3, "the foreground must shift before dimming");
+      const firstStep = steps[1];
+      const lastStep = steps.at(-1);
+      assert.ok(lastStep.frameTimeMicros - firstStep.frameTimeMicros > 650_000);
+      assert.ok(
+        paints.filter(
+          ({ frameTimeMicros }) => frameTimeMicros >= firstStep.frameTimeMicros,
+        ).length < 16,
+        "the Renderer must settle between foreground pixel-shift ticks",
+      );
+    },
+  );
 });
 
 test("fullscreen startup reveals Disconnected only after its layout settles", async () => {
@@ -233,7 +298,10 @@ async function withBareXRenderer(
   let renderer;
 
   try {
-    session = await setup?.({ taskDirectory });
+    session = await setup?.({
+      taskDirectory,
+      configurationPath: nativeSession.configurationPath,
+    });
     const environment = {
       ...nativeSession.environment,
       DISPLAY: display,
