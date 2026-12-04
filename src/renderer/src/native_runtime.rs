@@ -224,8 +224,16 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     window.timer(50, 4);
     std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
         let worker = scope.spawn(move || {
+            let prepare_at_scale = |scale| {
+                PresentationPreparation::new(
+                    uploader,
+                    typography,
+                    scale,
+                    oled_protection.dark_palette_only(),
+                )
+            };
             let mut scale = 1.0;
-            let mut preparation = match PresentationPreparation::new(uploader, typography, scale) {
+            let mut preparation = match prepare_at_scale(scale) {
                 Ok(preparation) => preparation,
                 Err(error) => {
                     let _ = reply_send.send(Reply {
@@ -263,8 +271,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                 crate::content_evidence::record(||serde_json::json!({"event":"preparation-started","token":request.token,"revision":request.revision}));
                 let result = (|| {
                     if scale != request.key.scale {
-                        preparation =
-                            PresentationPreparation::new(uploader, typography, request.key.scale)?;
+                        preparation = prepare_at_scale(request.key.scale)?;
                         scale = request.key.scale;
                     }
                     let mut prepared = preparation.prepare(

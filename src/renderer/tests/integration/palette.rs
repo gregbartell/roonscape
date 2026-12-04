@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use roonscape_renderer::{PresentationPalette, Rgb};
+use roonscape_renderer::{PalettePreference, PresentationPalette, Rgb};
 use tempfile::{TempDir, tempdir};
 
 const BLACK: Rgb = Rgb {
@@ -710,6 +710,41 @@ fn allows_light_artwork_to_own_a_light_presentation() {
         oklab_distance(palette.artwork_field, palette.metadata_field) >= 0.04,
         "light artwork should retain visibly differentiated presentation fields",
     );
+}
+
+#[test]
+fn dark_only_retains_artwork_hues_and_readable_lyric_hierarchy() {
+    let directory = tempdir().unwrap();
+    let artwork = synthetic_artwork(&directory, "high-key.svg", "#f4e7c5", "#e59a73");
+    let duplicate = directory.path().join("duplicate.svg");
+    fs::copy(&artwork, &duplicate).unwrap();
+    let image = gdk_pixbuf::Pixbuf::from_file(artwork).unwrap();
+    let duplicate = gdk_pixbuf::Pixbuf::from_file(duplicate).unwrap();
+
+    let balanced =
+        PresentationPalette::from_pixbuf_with_preference(&image, PalettePreference::Balanced)
+            .unwrap();
+    assert_eq!(balanced, PresentationPalette::from_pixbuf(&image).unwrap());
+    assert!(balanced.background.contrast_ratio(BLACK) >= 7.0);
+
+    let dark =
+        PresentationPalette::from_pixbuf_with_preference(&image, PalettePreference::DarkOnly)
+            .unwrap();
+    assert_eq!(
+        dark,
+        PresentationPalette::from_pixbuf_with_preference(&duplicate, PalettePreference::DarkOnly)
+            .unwrap()
+    );
+    let sources = [hex_rgb("#f4e7c5"), hex_rgb("#e59a73")];
+    for field in [dark.background, dark.artwork_field, dark.metadata_field] {
+        assert!(WHITE.contrast_ratio(field) >= 7.0);
+        assert_artwork_family("dark field", field, &sources);
+    }
+    assert_readable_roles("dark-only high-key artwork", dark);
+    assert!(dark.primary_text.contrast_ratio(dark.secondary_text) >= 2.0);
+    assert!(oklch(dark.artwork_field).chroma >= 0.01);
+    assert!(oklch(dark.accent).chroma >= 0.05);
+    assert_artwork_family("dark accent", dark.accent, &sources);
 }
 
 #[test]

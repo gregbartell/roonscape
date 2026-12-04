@@ -53,7 +53,7 @@ pub use metadata::{
     MetadataDensity, MetadataGroupPlan, MetadataLayout, MetadataLineLayout, MetadataLinePlan,
     MetadataTypography, metadata_layout,
 };
-pub use palette::{PaletteError, PresentationPalette, Rgb};
+pub use palette::{PaletteError, PalettePreference, PresentationPalette, Rgb};
 pub use pixbuf_pixels::pixbuf_rgba;
 pub use presentation::{
     FullFieldPresentation, INACTIVE_HORIZONTAL_BOUND, INACTIVE_VERTICAL_BOUND, InactivityTransform,

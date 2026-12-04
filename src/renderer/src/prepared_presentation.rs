@@ -7,9 +7,9 @@ use gtk::cairo;
 use roonscape_renderer::{
     ArtworkDimensions, ArtworkLayout, ArtworkReference, FullFieldLayout, FullFieldPresentation,
     IdentityRowLayout, NowPlayingGradientLookup, NowPlayingLayout, NowPlayingPresentation,
-    Presentation, PresentationIdentity, PresentationPalette, PresentationStatusDecoration,
-    PresentationStatusLayout, PresentationStatusSymbol, TypographySelection, Viewport,
-    metadata_layout, resolve_presentation_with_palette,
+    PalettePreference, Presentation, PresentationIdentity, PresentationPalette,
+    PresentationStatusDecoration, PresentationStatusLayout, PresentationStatusSymbol,
+    TypographySelection, Viewport, metadata_layout, resolve_presentation_with_palette,
 };
 
 use crate::qt_window::{Color, Graphic, GraphicGeometry, Rect, Texture, Uploader};
@@ -370,6 +370,7 @@ pub(crate) struct PresentationPreparation<'window> {
     text: TextPreparation<'window>,
     noise: Texture<'window>,
     scale: f64,
+    palette_preference: PalettePreference,
     recent: VecDeque<PreparedPresentation<'window>>,
     gradients: VecDeque<PreparedGradient<'window>>,
     statuses: RefCell<VecDeque<(String, PreparedStatus<'window>)>>,
@@ -381,12 +382,18 @@ impl<'window> PresentationPreparation<'window> {
         uploader: Uploader<'window>,
         typography: TypographySelection,
         scale: f64,
+        dark_palette_only: bool,
     ) -> Result<Self, String> {
         Ok(Self {
             uploader,
             text: TextPreparation::new(typography, uploader, scale),
             noise: uploader.noise(NowPlayingGradientLookup::noise())?,
             scale,
+            palette_preference: if dark_palette_only {
+                PalettePreference::DarkOnly
+            } else {
+                PalettePreference::Balanced
+            },
             recent: VecDeque::new(),
             gradients: VecDeque::new(),
             statuses: RefCell::new(VecDeque::new()),
@@ -573,7 +580,9 @@ impl<'window> PresentationPreparation<'window> {
                 size.height_px as i32,
                 stride as i32,
             );
-            let palette = PresentationPalette::from_pixbuf(&pixbuf).map_err(|e| e.to_string())?;
+            let palette =
+                PresentationPalette::from_pixbuf_with_preference(&pixbuf, self.palette_preference)
+                    .map_err(|e| e.to_string())?;
             let texture = pending.finish()?;
             return Ok(PreparedArtwork {
                 palette,
@@ -587,7 +596,11 @@ impl<'window> PresentationPreparation<'window> {
         let rgba = roonscape_renderer::pixbuf_rgba(&image);
         let viewport = Viewport::new(image.width() as u32, image.height() as u32);
         Ok(PreparedArtwork {
-            palette: PresentationPalette::from_pixbuf(&image).map_err(|e| e.to_string())?,
+            palette: PresentationPalette::from_pixbuf_with_preference(
+                &image,
+                self.palette_preference,
+            )
+            .map_err(|e| e.to_string())?,
             texture: self
                 .uploader
                 .rgba(viewport.width_px, viewport.height_px, &rgba)?,

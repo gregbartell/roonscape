@@ -233,6 +233,12 @@ enum PaletteTone {
 }
 
 #[derive(Clone, Copy)]
+pub enum PalettePreference {
+    Balanced,
+    DarkOnly,
+}
+
+#[derive(Clone, Copy)]
 struct ToneProfile {
     primary_lightness: f64,
     secondary_lightness: f64,
@@ -532,11 +538,18 @@ impl PresentationPalette {
     /// Derive the palette from already decoded pixels, using the same sample
     /// size and resampling as file-backed artwork.
     pub fn from_pixbuf(pixbuf: &Pixbuf) -> Result<Self, PaletteError> {
-        let sample = sample_artwork(pixbuf).ok_or(PaletteError::NoVisiblePixels)?;
-        Self::from_sample(&sample)
+        Self::from_pixbuf_with_preference(pixbuf, PalettePreference::Balanced)
     }
 
-    fn from_sample(pixbuf: &Pixbuf) -> Result<Self, PaletteError> {
+    pub fn from_pixbuf_with_preference(
+        pixbuf: &Pixbuf,
+        preference: PalettePreference,
+    ) -> Result<Self, PaletteError> {
+        let sample = sample_artwork(pixbuf).ok_or(PaletteError::NoVisiblePixels)?;
+        Self::from_sample(&sample, preference)
+    }
+
+    fn from_sample(pixbuf: &Pixbuf, preference: PalettePreference) -> Result<Self, PaletteError> {
         let swatches = swatches(pixbuf);
         let families = color_families(&swatches);
         let total = families.iter().map(|family| family.count).sum::<u32>();
@@ -544,8 +557,6 @@ impl PresentationPalette {
             return Err(PaletteError::NoVisiblePixels);
         }
         // Bound the search by substantial families, not by individual pixels.
-        // Both tones compete for every field source; mean luminance never
-        // preselects a presentation or excludes a light/dark alternative.
         let mut sources: Vec<_> = families.iter().collect();
         sources.sort_by_key(|family| std::cmp::Reverse(family.count));
         let chromatic_total = families
@@ -594,22 +605,24 @@ impl PresentationPalette {
             field_sources.push(sources[0]);
         }
         let lightness = ArtworkLightness::from_families(&families, total);
+        let tones: &[PaletteTone] = match preference {
+            PalettePreference::Balanced => &[PaletteTone::Dark, PaletteTone::Light],
+            PalettePreference::DarkOnly => &[PaletteTone::Dark],
+        };
         let candidate = field_sources
             .iter()
             .take(12)
             .flat_map(|source| {
-                [PaletteTone::Dark, PaletteTone::Light]
-                    .into_iter()
-                    .filter_map(|tone| {
-                        composition_candidate(
-                            source,
-                            tone,
-                            &field_sources,
-                            &families,
-                            total,
-                            &lightness,
-                        )
-                    })
+                tones.iter().copied().filter_map(|tone| {
+                    composition_candidate(
+                        source,
+                        tone,
+                        &field_sources,
+                        &families,
+                        total,
+                        &lightness,
+                    )
+                })
             })
             .max_by(|first, second| first.score.total_cmp(&second.score))
             .expect("sampled artwork supports a restrained dark composition");
@@ -812,8 +825,8 @@ fn composition_candidate(
 
 // The saturated sRGB corners give a hue-relative lightness reference: a
 // pale blue can retain its family in a deeper field, whereas darkening yellow
-// into brown changes its character. This guides tone ranking only; every
-// generated hue still comes from artwork, and both tones remain candidates.
+// into brown changes its character. This guides tone ranking while preserving
+// artwork-derived hues.
 fn chromatic_lightness(hue: f64) -> f64 {
     let corners = [
         Rgb::new(255, 0, 0),

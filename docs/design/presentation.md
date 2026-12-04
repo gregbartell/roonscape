@@ -237,14 +237,18 @@ effects are part of the presentation.
 
 Usable artwork supplies the color basis for the complete presentation,
 including its background, artwork field, metadata field, text, accent,
-progress, and diagnostics roles. Both dark and light results are valid when
-the selected roles remain readable. Presentations without usable artwork use
-a fixed navy, coral, and cream palette with the same role hierarchy. Its
-foreground shades support the same active-cue distinction and supporting-text
-restraint as artwork-derived palettes.
+progress, and diagnostics roles. By default, the Renderer considers both dark
+and light palettes. Set `oledProtection.darkPaletteOnly` to `true` in Display
+Configuration to restrict selection to dark candidates while retaining
+artwork-derived hues, the foreground contrast hierarchy, and the accent print
+plate. The setting defaults to `false`. Presentations without usable artwork
+use the fixed navy, coral, and cream palette in either mode. Its foreground
+shades support the same active-cue distinction and supporting-text restraint
+as artwork-derived palettes.
 
-Selected role colors are deterministic from the artwork. Replaying a track or
-playing another track with identical artwork produces the same role colors.
+Selected role colors are deterministic for a given artwork and palette
+preference. With the same preference, replaying a track or playing another
+track with identical artwork produces the same role colors.
 Track metadata, playback history, and cue text do not alter the selected
 palette. Cues acquire the stable active and context colors as their roles
 change through the existing handoff.

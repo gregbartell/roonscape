@@ -30,12 +30,24 @@ use native_view::NativeView;
 use prepared_presentation::{PreparedContent, PresentationPreparation};
 use qt_window::{Scene, SpriteKind, Window};
 use roonscape_renderer::{
-    NowPlayingTitleFace, Presentation, PresentationStatusSymbol, Viewport, parse_snapshot,
+    NowPlayingTitleFace, Presentation, PresentationPalette, PresentationStatusSymbol, Rgb,
+    TypographySelection, Viewport, load_oled_protection_configuration, parse_snapshot,
     presentation_from_snapshot, register_packaged_fallback_fonts, select_capture_typography,
 };
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
+
+const BLACK: Rgb = Rgb {
+    red: 0,
+    green: 0,
+    blue: 0,
+};
+const WHITE: Rgb = Rgb {
+    red: 255,
+    green: 255,
+    blue: 255,
+};
 
 fn fixture(name: &str) -> Presentation {
     let source = std::fs::read_to_string(
@@ -1165,6 +1177,9 @@ fn artwork_palettes(preparation: &mut PresentationPreparation<'_>, repository: &
             .prepare(&presentation, Viewport::new(1280, 720), repository, true)
             .unwrap()
             .palette;
+        if name == "light-artwork" {
+            assert!(actual.background.contrast_ratio(BLACK) >= 7.0);
+        }
         for (actual, expected) in [
             (actual.background, expected.background),
             (actual.artwork_field, expected.artwork_field),
@@ -1182,6 +1197,41 @@ fn artwork_palettes(preparation: &mut PresentationPreparation<'_>, repository: &
                 "{name}: decoded artwork changed palette role from {expected:?} to {actual:?}"
             );
         }
+    }
+}
+
+fn dark_only_artwork_palette(window: &Window, typography: TypographySelection, repository: &Path) {
+    let configuration = load_oled_protection_configuration(
+        &repository.join("src/shared/fixtures/display-configuration-oled-protection.json"),
+    )
+    .unwrap();
+    let mut preparation = PresentationPreparation::new(
+        window.uploader(),
+        typography,
+        1.0,
+        configuration.dark_palette_only(),
+    )
+    .unwrap();
+    let viewport = Viewport::new(1280, 720);
+    let prepared = preparation
+        .prepare(&fixture("light-artwork"), viewport, repository, true)
+        .unwrap();
+    assert!(prepared.artwork.is_some());
+    let palette = prepared.palette;
+    for field in [
+        palette.background,
+        palette.artwork_field,
+        palette.metadata_field,
+    ] {
+        assert!(field.contrast_ratio(WHITE) >= 7.0);
+        assert!(palette.primary_text.contrast_ratio(field) >= 7.0);
+        assert!(palette.secondary_text.contrast_ratio(field) >= 3.5);
+    }
+    for name in ["missing-artwork", "stopped"] {
+        let prepared = preparation
+            .prepare(&fixture(name), viewport, repository, true)
+            .unwrap();
+        assert_eq!(prepared.palette, PresentationPalette::fallback(), "{name}");
     }
 }
 
@@ -2046,7 +2096,9 @@ fn main() {
         .collect::<HashSet<_>>();
     let typography = select_capture_typography(&families, NowPlayingTitleFace::Fallback).unwrap();
     let window = Window::new(Viewport::new(1280, 720), false).unwrap();
-    let mut preparation = PresentationPreparation::new(window.uploader(), typography, 1.0).unwrap();
+    dark_only_artwork_palette(&window, typography, repository);
+    let mut preparation =
+        PresentationPreparation::new(window.uploader(), typography, 1.0, false).unwrap();
     decoded_artwork(repository);
     repeated_replacements_evict_old_prepared_artwork(&mut preparation, repository);
     arriving_artwork_is_prepared_once_and_keyed_by_revision(&mut preparation, repository);
