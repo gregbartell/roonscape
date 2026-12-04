@@ -130,16 +130,16 @@ playback or availability condition, such as Playing, Paused, Idle, or
 Disconnected.
 _Avoid_: Screen name, eyebrow
 
-**Primary Position**:
-The fixed vertical position where the first line of the active cue lands in
-the Lyric Reel, with any remaining lines extending below it.
-_Avoid_: Center of the active cue
-
 **Previous Cue**:
 The nearest nonblank timed cue preceding the current cue in the lyric
 timeline. It provides destination-relative context and is not a history of
 what the viewer actually saw.
 _Avoid_: Last-played lyric, displayed-cue history
+
+**Primary Position**:
+The fixed vertical position where the first line of the active cue lands in
+the Lyric Reel, with any remaining lines extending below it.
+_Avoid_: Center of the active cue
 
 **Provisional Timing**:
 A short-lived viewer-facing estimate that preserves determinate timing while

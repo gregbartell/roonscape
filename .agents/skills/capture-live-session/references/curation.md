@@ -105,7 +105,7 @@ node .agents/skills/capture-live-session/scripts/live-capture-session.mjs publis
 ```
 
 The helper creates a collision-safe dated directory directly beneath
-`/var/tmp/codex/roonscape`, extracts ordered full-resolution review images,
+`/var/tmp/roonscape` (or `ROONSCAPE_SCRATCH_DIR`), extracts ordered full-resolution review images,
 writes the README timeline, and builds a five-column overview containing every
 selected frame. Images and the overview use `.jpg` by default, or `.png` when
 the session was recorded with `--lossless`; the README identifies the mode.

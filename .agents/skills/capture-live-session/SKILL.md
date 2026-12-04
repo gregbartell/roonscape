@@ -1,6 +1,7 @@
 ---
 name: capture-live-session
 description: Capture and curate a time-ordered visual chronology from RoonScape Live Mode.
+disable-model-invocation: true
 ---
 
 # Capture a Live Session

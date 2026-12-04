@@ -1,44 +1,43 @@
-## Agent skills
+# RoonScape
 
-### Issue tracker
+## Domain docs
 
-Issues and specs are tracked as GitHub issues. See `docs/agents/issue-tracker.md`.
+Single-context repository: read [`GLOSSARY.md`](GLOSSARY.md) (there is no
+`GLOSSARY-MAP.md`) and relevant decisions in [`docs/adr/`](docs/adr/). Use the
+glossary's canonical terms in code, tests, docs, and explanations, and surface
+conflicts with existing ADRs explicitly. When actively resolving vocabulary gaps
+or recording domain decisions, use `domain-modeling`; create or edit domain docs
+only when resolved terms or decisions exist.
 
-### Triage labels
+## Issue tracker and triage
 
-Triage state uses the default canonical label vocabulary. See `docs/agents/triage-labels.md`.
+When creating, reading, or triaging GitHub issues or PRs, read
+[`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) for `gh`
+conventions, PR triage scope, and canonical triage labels.
 
-### Domain docs
+## Worktree setup
 
-For domain context, read
-[`CONTEXT.md`](CONTEXT.md) and relevant decisions in [`docs/adr/`](docs/adr/).
-Use the glossary's canonical terms in code, tests, docs, and explanations.
-Surface conflicts with existing ADRs explicitly. Use `domain-modeling` when
-resolving vocabulary gaps or recording domain decisions; create domain docs
-only when there are resolved terms or decisions to record.
+Before preparing a worktree, running `dev:prepare`/`dev:diagnose`, or
+diagnosing missing tools, fonts, or sandbox execution failures, read
+[`docs/agents/worktree-setup.md`](docs/agents/worktree-setup.md).
 
-### Development preparation
+## Verification
 
-Before preparing a worktree or diagnosing verification prerequisites, read
-the [preparation section](docs/development.md#prepare-an-existing-worktree).
-For missing tools, fonts, or execution permissions, read the relevant parts of
-[host provisioning](docs/development.md#provision-the-development-host-explicitly).
-
-### Verification
-
-Before choosing focused checks or final verification, read
+Before choosing focused checks, running final verification, or finishing
+performance-affecting Renderer work, read
 [Choose checks](docs/agents/verification.md#choose-checks). Follow its pointers
-to execution and presentation review only when applicable to the task.
+to execution, presentation review, resource comparison, or physical acceptance
+only when applicable to the task.
 
-### Durable repository content
+## Durable repository content
 
 Keep committed code, tests, and documentation focused on the current product.
-Do not retain completed implementation specs, disposable prototypes, one-off
+Do not commit completed implementation specs, disposable prototypes, one-off
 verification narratives, or historical benchmark results. Never commit
-references to particular personal or development hosts; use reserved example
-hostnames and addresses in examples and tests. Preserve protocol knowledge with
-explicit confidence and limits, rather than the chronology of its collection.
+references to personal or development hosts; use reserved example hostnames and
+addresses in examples and tests. Preserve protocol knowledge with explicit
+confidence levels and limits rather than collection chronology.
 
 RoonScape has no backwards-compatibility requirement. Maintain only the current
 configuration contract; do not add legacy accommodations, migration-only
-behavior, or tests specifying how obsolete configurations or options behave.
+behavior, or tests for obsolete options or configurations.

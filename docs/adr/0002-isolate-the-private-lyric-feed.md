@@ -1,6 +1,6 @@
 # Isolate the private Lyric Feed
 
-The RoonScape Bridge may open a second connection to the exact Roon Core paired
+The RoonScape Bridge may open a second connection to the exact Roon Server paired
 with its ordinary connection, using Roon's JavaScript implementation and the
 first-party `com.roonlabs.display_zone` identity solely to observe private
 `LyricsChanged` continuations. This narrow exception to ADR 0001 is accepted

@@ -32,9 +32,10 @@ Use this checklist after the release version has been approved.
    `release-artifacts`, which contains only the archive and checksum for
    publication.
 
-3. Review the changes and the two files under `release/`, then commit the
-   release. The expected files are `roonscape-linux-x64.tar.gz` and
-   `roonscape-linux-x64.tar.gz.sha256`.
+3. Verify the two local artifacts under `release/` (`roonscape-linux-x64.tar.gz`
+   and `roonscape-linux-x64.tar.gz.sha256`; `release/` is gitignored and rebuilt
+   by GitHub Actions), then review and commit the tracked version and lockfile
+   changes.
 4. Create a tag whose name is exactly `v` followed by the package version. For
    version `1.0.0`, use:
 

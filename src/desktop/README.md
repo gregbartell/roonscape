@@ -17,4 +17,4 @@ The icon is derived from the approved
 
 See [development](../../docs/development.md#desktop-launcher) for local
 installation and [getting started](../../docs/getting-started.md#add-an-application-menu-entry)
-for installation from a future packaged archive.
+for installation from a packaged release archive.

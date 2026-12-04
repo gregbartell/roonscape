@@ -43,13 +43,6 @@ the updated Display Configuration and exits; start it normally when you are
 ready to return to the presentation. Restart an already running RoonScape
 session to apply the new choices; setup does not change it live.
 
-Display Configuration stores the lyrics choice as the required boolean
-`lyricsEnabled` in `display.json`, alongside `trackedOutputId`,
-`trackedOutputName`, and optional `inactivity` settings. An omitted or
-non-boolean value is invalid and requires setup again. A new configuration
-defaults to lyrics enabled. Fixture Mode always retains its predefined
-Fixture Scenarios regardless of this Live Mode preference.
-
 ## Add an application-menu entry
 
 After completing setup, run this from the extracted RoonScape directory:
