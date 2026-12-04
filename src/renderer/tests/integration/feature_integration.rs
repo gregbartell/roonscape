@@ -3,7 +3,7 @@ use crate::support;
 use std::time::{Duration, UNIX_EPOCH};
 
 use roonscape_renderer::{
-    InactivityConfiguration, InactivityTransform, Presentation, PresentationBehavior,
+    InactivityTransform, OledProtectionConfiguration, Presentation, PresentationBehavior,
     PresentationState, PresentationTime, PresentationTransition, PresentationUpdate,
     parse_snapshot,
 };
@@ -55,9 +55,15 @@ fn static_fixture_behavior_uses_reduced_animation_reference_states() {
     );
 }
 
-fn inactivity_configuration() -> InactivityConfiguration {
-    InactivityConfiguration::new(Duration::from_millis(100), 0.3, Duration::from_millis(100))
-        .expect("integration inactivity configuration should be valid")
+fn oled_protection() -> OledProtectionConfiguration {
+    OledProtectionConfiguration::new(
+        Duration::from_millis(100),
+        0.3,
+        Duration::from_millis(100),
+        None,
+        false,
+    )
+    .expect("integration inactivity configuration should be valid")
 }
 
 fn snapshot(fixture_name: &str, revision: u64) -> roonscape_renderer::PresentationSnapshot {
@@ -70,10 +76,10 @@ fn snapshot(fixture_name: &str, revision: u64) -> roonscape_renderer::Presentati
 #[test]
 fn playback_updates_in_place_and_a_new_composition_crossfades_from_its_latest_revision() {
     let playing = snapshot("playing.json", 7);
-    let mut state = PresentationState::new_with_inactivity(
+    let mut state = PresentationState::new_with_oled_protection(
         playing,
         presentation_time(0),
-        inactivity_configuration(),
+        oled_protection(),
     )
     .expect("Playing should initialize the presentation state");
     let initial = state
@@ -142,10 +148,10 @@ fn playback_updates_in_place_and_a_new_composition_crossfades_from_its_latest_re
 #[test]
 fn local_disconnect_transitions_and_reconnect_keeps_resources_bounded() {
     let playing = snapshot("playing.json", 7);
-    let mut state = PresentationState::new_with_inactivity(
+    let mut state = PresentationState::new_with_oled_protection(
         playing,
         presentation_time(0),
-        inactivity_configuration(),
+        oled_protection(),
     )
     .expect("Playing should initialize the presentation state");
     let initial = state

@@ -1,0 +1,12 @@
+{
+  "trackedOutputId": "output-speaker-system",
+  "trackedOutputName": "Speaker System",
+  "oledProtection": {
+    "inactivityGracePeriodSeconds": 240,
+    "inactivityDimmedOpacity": 0.3,
+    "pixelShiftCadenceSeconds": 45,
+    "layoutFlipDwellSeconds": 1200,
+    "darkPaletteOnly": true
+  },
+  "lyricsEnabled": true
+}

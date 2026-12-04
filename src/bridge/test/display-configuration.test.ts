@@ -41,11 +41,11 @@ test("persists Display Configuration in a private dedicated file", async () => {
   });
 });
 
-test("loads Display Configuration with default inactivity", async () => {
+test("loads Display Configuration with OLED protection omitted", async () => {
   const store = new FileDisplayConfigurationStore(
     path.join(
       repositoryRoot,
-      "src/shared/fixtures/display-configuration-default-inactivity.json",
+      "src/shared/fixtures/display-configuration-default-oled-protection.json",
     ),
   );
 
@@ -56,23 +56,25 @@ test("loads Display Configuration with default inactivity", async () => {
   });
 });
 
-test("persists inactivity calibration with Tracked Output selection", async () => {
+test("persists all OLED protection settings with layout mirroring disabled", async () => {
   await withTaskDirectory(async (taskDirectory) => {
-    const configurationFile = path.join(taskDirectory, "display.json");
-    const store = new FileDisplayConfigurationStore(configurationFile);
+    const store = new FileDisplayConfigurationStore(
+      path.join(taskDirectory, "display.json"),
+    );
     const configuration = {
       trackedOutputId: "output-speaker-system",
       trackedOutputName: "Speaker System",
-      lyricsEnabled: true,
-      inactivity: {
-        gracePeriodSeconds: 240,
-        dimmedOpacity: 0.3,
-        repositionCadenceSeconds: 45,
+      lyricsEnabled: false,
+      oledProtection: {
+        inactivityGracePeriodSeconds: 240,
+        inactivityDimmedOpacity: 0.3,
+        pixelShiftCadenceSeconds: 45,
+        layoutFlipDwellSeconds: null,
+        darkPaletteOnly: true,
       },
     };
 
     store.save(configuration);
-
     assert.deepEqual(store.load(), configuration);
   });
 });
@@ -95,11 +97,11 @@ test("rejects invalid Display Configuration before creating a file", async () =>
   });
 });
 
-test("loads shared inactivity Display Configuration", () => {
+test("loads all OLED settings from the shared Display Configuration fixture", () => {
   const store = new FileDisplayConfigurationStore(
     path.join(
       repositoryRoot,
-      "src/shared/fixtures/display-configuration-inactivity.json",
+      "src/shared/fixtures/display-configuration-oled-protection.json",
     ),
   );
 
@@ -107,10 +109,12 @@ test("loads shared inactivity Display Configuration", () => {
     trackedOutputId: "output-speaker-system",
     trackedOutputName: "Speaker System",
     lyricsEnabled: true,
-    inactivity: {
-      gracePeriodSeconds: 240,
-      dimmedOpacity: 0.3,
-      repositionCadenceSeconds: 45,
+    oledProtection: {
+      inactivityGracePeriodSeconds: 240,
+      inactivityDimmedOpacity: 0.3,
+      pixelShiftCadenceSeconds: 45,
+      layoutFlipDwellSeconds: 1200,
+      darkPaletteOnly: true,
     },
   });
 });
@@ -138,40 +142,74 @@ test("treats malformed or invalid Display Configuration as unavailable", async (
         trackedOutputName: "Speaker System",
         lyricsEnabled: true,
       }),
-      JSON.stringify({
-        trackedOutputId: "output-1",
-        trackedOutputName: "Speaker System",
-        lyricsEnabled: true,
-        inactivity: {
-          gracePeriodSeconds: 0,
-          dimmedOpacity: 0.3,
-          repositionCadenceSeconds: 45,
-        },
-      }),
-      JSON.stringify({
-        trackedOutputId: "output-1",
-        trackedOutputName: "Speaker System",
-        lyricsEnabled: true,
-        inactivity: {
-          gracePeriodSeconds: 240,
-          dimmedOpacity: 1,
-          repositionCadenceSeconds: 45,
-        },
-      }),
-      JSON.stringify({
-        trackedOutputId: "output-1",
-        trackedOutputName: "Speaker System",
-        lyricsEnabled: true,
-        inactivity: {
-          gracePeriodSeconds: 240,
-          dimmedOpacity: 1.1,
-          repositionCadenceSeconds: 45,
-        },
-      }),
     ]) {
       await writeFile(configurationFile, contents);
       assert.equal(store.load(), null);
     }
+  });
+});
+
+test("rejects unknown OLED settings and invalid values before replacing a saved file", async () => {
+  await withTaskDirectory(async (taskDirectory) => {
+    const configurationFile = path.join(taskDirectory, "display.json");
+    const store = new FileDisplayConfigurationStore(configurationFile);
+    const configuration = {
+      trackedOutputId: "output-speaker-system",
+      trackedOutputName: "Speaker System",
+      lyricsEnabled: false,
+      oledProtection: {
+        inactivityGracePeriodSeconds: 240,
+        inactivityDimmedOpacity: 0.3,
+        pixelShiftCadenceSeconds: 45,
+        layoutFlipDwellSeconds: 1200,
+        darkPaletteOnly: true,
+      },
+    };
+    store.save(configuration);
+
+    for (const overrides of [
+      { inactivityGracePeriodSeconds: 0 },
+      { inactivityGracePeriodSeconds: Number.MAX_SAFE_INTEGER + 1 },
+      { inactivityDimmedOpacity: 0 },
+      { inactivityDimmedOpacity: 1 },
+      { inactivityDimmedOpacity: Number.NaN },
+      { inactivityDimmedOpacity: Number.POSITIVE_INFINITY },
+      { pixelShiftCadenceSeconds: -1 },
+      { pixelShiftCadenceSeconds: 1.5 },
+      { layoutFlipDwellSeconds: 0 },
+      { layoutFlipDwellSeconds: 1.5 },
+      { darkPaletteOnly: 1 },
+      { unknownSetting: true },
+    ]) {
+      const invalid = {
+        ...configuration,
+        oledProtection: { ...configuration.oledProtection, ...overrides },
+      };
+      assert.throws(
+        () => store.save(invalid as typeof configuration),
+        /Display Configuration is invalid/,
+        JSON.stringify(overrides),
+      );
+      assert.deepEqual(store.load(), configuration);
+    }
+
+    await writeFile(
+      configurationFile,
+      JSON.stringify({
+        ...configuration,
+        oledProtection: { darkPaletteOnly: true },
+      }),
+    );
+    assert.equal(store.load(), null);
+
+    await writeFile(
+      configurationFile,
+      JSON.stringify({
+        ...configuration,
+        unknownSetting: true,
+      }),
+    );
+    assert.equal(store.load(), null);
   });
 });
 

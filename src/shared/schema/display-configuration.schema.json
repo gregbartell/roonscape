@@ -16,29 +16,44 @@
       "maxLength": 256
     },
     "lyricsEnabled": { "type": "boolean" },
-    "inactivity": {
+    "oledProtection": {
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "gracePeriodSeconds",
-        "dimmedOpacity",
-        "repositionCadenceSeconds"
+        "inactivityGracePeriodSeconds",
+        "inactivityDimmedOpacity",
+        "pixelShiftCadenceSeconds",
+        "layoutFlipDwellSeconds",
+        "darkPaletteOnly"
       ],
       "properties": {
-        "gracePeriodSeconds": {
+        "inactivityGracePeriodSeconds": {
           "type": "integer",
           "exclusiveMinimum": 0,
-          "maximum": 9007199254740991
+          "maximum": 9007199254740991,
+          "default": 300
         },
-        "dimmedOpacity": {
+        "inactivityDimmedOpacity": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "exclusiveMaximum": 1
+          "exclusiveMaximum": 1,
+          "default": 0.35
         },
-        "repositionCadenceSeconds": {
+        "pixelShiftCadenceSeconds": {
           "type": "integer",
           "exclusiveMinimum": 0,
-          "maximum": 9007199254740991
+          "maximum": 9007199254740991,
+          "default": 60
+        },
+        "layoutFlipDwellSeconds": {
+          "type": ["integer", "null"],
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "default": 900
+        },
+        "darkPaletteOnly": {
+          "type": "boolean",
+          "default": false
         }
       }
     }

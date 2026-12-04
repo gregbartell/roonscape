@@ -11,7 +11,7 @@ use crate::contract::{
     Availability, NowPlaying, Playback, PresentationSnapshot, SynchronizedLyrics, TimingPosition,
     TrackedOutput, TrackedZone,
 };
-use crate::display_configuration::InactivityConfiguration;
+use crate::display_configuration::OledProtectionConfiguration;
 
 pub const INACTIVE_HORIZONTAL_BOUND: i32 = 18;
 pub const INACTIVE_VERTICAL_BOUND: i32 = 12;
@@ -283,7 +283,7 @@ pub struct PresentationState {
     snapshot: PresentationSnapshot,
     timing: TimingContinuity,
     now_playing_generation: u64,
-    inactivity_configuration: InactivityConfiguration,
+    oled_protection: OledProtectionConfiguration,
     inactivity_condition: Option<InactivityCondition>,
     inactivity_anchored_at: Duration,
     behavior: PresentationBehavior,
@@ -573,30 +573,33 @@ impl PresentationTime {
 
 impl PresentationState {
     pub fn disconnected() -> Self {
-        Self::disconnected_with_inactivity(Duration::ZERO, InactivityConfiguration::default())
+        Self::disconnected_with_oled_protection(
+            Duration::ZERO,
+            OledProtectionConfiguration::default(),
+        )
     }
 
-    pub fn disconnected_with_inactivity(
+    pub fn disconnected_with_oled_protection(
         anchored_at: Duration,
-        inactivity_configuration: InactivityConfiguration,
+        oled_protection: OledProtectionConfiguration,
     ) -> Self {
         Self::disconnected_with_behavior(
             anchored_at,
-            inactivity_configuration,
+            oled_protection,
             PresentationBehavior::Dynamic,
         )
     }
 
     pub fn disconnected_with_behavior(
         anchored_at: Duration,
-        inactivity_configuration: InactivityConfiguration,
+        oled_protection: OledProtectionConfiguration,
         behavior: PresentationBehavior,
     ) -> Self {
         Self {
             snapshot: disconnected_snapshot(0),
             timing: TimingContinuity::discarded(),
             now_playing_generation: 0,
-            inactivity_configuration,
+            oled_protection,
             inactivity_condition: Some(InactivityCondition::Unavailable(
                 Availability::Disconnected,
             )),
@@ -609,18 +612,22 @@ impl PresentationState {
         snapshot: PresentationSnapshot,
         anchored_at: PresentationTime,
     ) -> Result<Self, PresentationError> {
-        Self::new_with_inactivity(snapshot, anchored_at, InactivityConfiguration::default())
+        Self::new_with_oled_protection(
+            snapshot,
+            anchored_at,
+            OledProtectionConfiguration::default(),
+        )
     }
 
-    pub fn new_with_inactivity(
+    pub fn new_with_oled_protection(
         snapshot: PresentationSnapshot,
         anchored_at: PresentationTime,
-        inactivity_configuration: InactivityConfiguration,
+        oled_protection: OledProtectionConfiguration,
     ) -> Result<Self, PresentationError> {
         Self::new_with_behavior(
             snapshot,
             anchored_at,
-            inactivity_configuration,
+            oled_protection,
             PresentationBehavior::Dynamic,
         )
     }
@@ -628,7 +635,7 @@ impl PresentationState {
     pub fn new_with_behavior(
         snapshot: PresentationSnapshot,
         anchored_at: PresentationTime,
-        inactivity_configuration: InactivityConfiguration,
+        oled_protection: OledProtectionConfiguration,
         behavior: PresentationBehavior,
     ) -> Result<Self, PresentationError> {
         presentation_from_snapshot(&snapshot)?;
@@ -638,7 +645,7 @@ impl PresentationState {
             snapshot,
             timing,
             now_playing_generation: 0,
-            inactivity_configuration,
+            oled_protection,
             inactivity_condition,
             inactivity_anchored_at: anchored_at.monotonic,
             behavior,
@@ -781,21 +788,18 @@ impl PresentationState {
             return InactivityTransform::default();
         };
         let inactive_for = now.saturating_sub(self.inactivity_anchored_at);
-        if inactive_for < self.inactivity_configuration.grace_period() {
+        if inactive_for < self.oled_protection.inactivity_grace_period() {
             return InactivityTransform::default();
         }
 
         let repositioning_for =
-            inactive_for.saturating_sub(self.inactivity_configuration.grace_period());
+            inactive_for.saturating_sub(self.oled_protection.inactivity_grace_period());
         let position_index = (repositioning_for.as_nanos()
-            / self
-                .inactivity_configuration
-                .reposition_cadence()
-                .as_nanos())
+            / self.oled_protection.pixel_shift_cadence().as_nanos())
             % (INACTIVE_POSITIONS.len() as u128);
 
         InactivityTransform {
-            opacity: self.inactivity_configuration.dimmed_opacity(),
+            opacity: self.oled_protection.inactivity_dimmed_opacity(),
             offset: INACTIVE_POSITIONS[position_index as usize],
         }
     }

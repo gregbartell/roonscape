@@ -1,7 +1,8 @@
 import type { DiscoverableTrackedOutput } from "./display-configuration-command.js";
-import type {
-  DisplayConfiguration,
-  InactivityConfiguration,
+import {
+  defaultOledProtection,
+  type DisplayConfiguration,
+  type OledProtectionConfiguration,
 } from "./display-configuration.js";
 import type { RoonServerHost } from "./roon-server-host.js";
 
@@ -30,12 +31,6 @@ export interface SetupDependencies {
   writeOutput(line: string): void;
   writeError(line: string): void;
 }
-
-const defaultInactivity = {
-  gracePeriodSeconds: 300,
-  dimmedOpacity: 0.35,
-  repositionCadenceSeconds: 60,
-} as const;
 
 export async function runSetup(
   configurationFile: string,
@@ -85,49 +80,53 @@ export async function runSetup(
     dependencies,
     "Show synchronized lyrics (y/n):",
     (existingConfiguration?.lyricsEnabled ?? true) ? "y" : "n",
-    (value) => {
-      const answer = value.trim().toLowerCase();
-      return answer === "y" ? true : answer === "n" ? false : null;
-    },
+    parseYesOrNo,
     "Enter y for yes or n for no.",
     signal,
   );
 
-  const inactivity = existingConfiguration?.inactivity ?? defaultInactivity;
+  const oledProtection =
+    existingConfiguration?.oledProtection ?? defaultOledProtection;
   dependencies.writeOutput(
     existingConfiguration === null
       ? "OLED protection defaults:"
       : "OLED protection settings:",
   );
   dependencies.writeOutput(
-    `  Dim after ${formatDuration(inactivity.gracePeriodSeconds)}`,
+    `  Dim after ${formatDuration(oledProtection.inactivityGracePeriodSeconds)}`,
   );
   dependencies.writeOutput(
-    `  Use ${formatPercentage(inactivity.dimmedOpacity)} percent dimmed opacity`,
+    `  Use ${formatPercentage(oledProtection.inactivityDimmedOpacity)} percent dimmed opacity`,
   );
   dependencies.writeOutput(
-    `  Reposition every ${formatDuration(inactivity.repositionCadenceSeconds)}`,
+    `  Pixel shift every ${formatDuration(oledProtection.pixelShiftCadenceSeconds)}`,
+  );
+  dependencies.writeOutput(
+    oledProtection.layoutFlipDwellSeconds === null
+      ? "  Layout mirroring: off"
+      : `  Layout mirroring dwell: ${formatDuration(oledProtection.layoutFlipDwellSeconds)}`,
+  );
+  dependencies.writeOutput(
+    `  Dark palette only: ${oledProtection.darkPaletteOnly ? "yes" : "no"}`,
   );
   dependencies.writeOutput(
     existingConfiguration === null
       ? "Press Enter to accept all defaults, or C to customize."
       : "Press Enter to keep these settings, or C to customize.",
   );
-  const inactivityChoice = await readAllowedSetupKey(
+  const oledChoice = await readAllowedSetupKey(
     dependencies,
     ["enter", "customize"],
     signal,
   );
-  const completedInactivity =
-    inactivityChoice === "customize"
-      ? await customizeInactivity(inactivity, dependencies, signal)
-      : inactivity;
-
   dependencies.saveConfiguration(configurationFile, {
     trackedOutputId: selected.trackedOutputId,
     trackedOutputName: selected.trackedOutputName,
     lyricsEnabled,
-    inactivity: completedInactivity,
+    oledProtection:
+      oledChoice === "customize"
+        ? await customizeOledProtection(oledProtection, dependencies, signal)
+        : oledProtection,
   });
   dependencies.writeOutput(`Display Configuration saved: ${configurationFile}`);
 }
@@ -248,45 +247,74 @@ function formatDuration(seconds: number): string {
 }
 
 function formatPercentage(opacity: number): string {
-  return String(Number((opacity * 100).toPrecision(15)));
+  const percentage = opacity * 100;
+  const rounded = Number(percentage.toPrecision(15));
+  return String(rounded < 100 ? rounded : percentage);
 }
 
-async function customizeInactivity(
-  inactivity: InactivityConfiguration,
+async function customizeOledProtection(
+  settings: OledProtectionConfiguration,
   dependencies: SetupDependencies,
   signal: AbortSignal,
-): Promise<InactivityConfiguration> {
-  const gracePeriodSeconds = await readValidatedSetupValue(
+): Promise<OledProtectionConfiguration> {
+  const inactivityGracePeriodSeconds = await readValidatedSetupValue(
     dependencies,
-    "Grace period in minutes:",
-    String(inactivity.gracePeriodSeconds / 60),
-    parseMinutesAsSeconds,
-    "Grace period must be a positive number of minutes.",
+    "Inactivity grace period in seconds:",
+    String(settings.inactivityGracePeriodSeconds),
+    parsePositiveWholeNumber,
+    "Inactivity grace period must be a positive whole number of seconds.",
     signal,
   );
 
-  const dimmedOpacity = await readValidatedSetupValue(
+  const initialOpacity = formatPercentage(settings.inactivityDimmedOpacity);
+  const inactivityDimmedOpacity = await readValidatedSetupValue(
     dependencies,
     "Dimmed opacity in percent:",
-    formatPercentage(inactivity.dimmedOpacity),
-    parsePercentageAsOpacity,
+    initialOpacity,
+    (value) =>
+      value.trim() === initialOpacity
+        ? settings.inactivityDimmedOpacity
+        : parsePercentageAsOpacity(value),
     "Dimmed opacity must be greater than 0 and less than 100 percent.",
     signal,
   );
 
-  const repositionCadenceSeconds = await readValidatedSetupValue(
+  const pixelShiftCadenceSeconds = await readValidatedSetupValue(
     dependencies,
-    "Reposition cadence in seconds:",
-    String(inactivity.repositionCadenceSeconds),
+    "Pixel-shift cadence in seconds:",
+    String(settings.pixelShiftCadenceSeconds),
     parsePositiveWholeNumber,
-    "Reposition cadence must be a positive whole number of seconds.",
+    "Pixel-shift cadence must be a positive whole number of seconds.",
+    signal,
+  );
+
+  const dwell = await readValidatedSetupValue(
+    dependencies,
+    "Layout mirroring dwell in seconds (or off):",
+    String(settings.layoutFlipDwellSeconds ?? "off"),
+    (value) =>
+      value.trim().toLowerCase() === "off"
+        ? "off"
+        : parsePositiveWholeNumber(value),
+    "Layout mirroring dwell must be a positive whole number of seconds or off.",
+    signal,
+  );
+
+  const darkPaletteOnly = await readValidatedSetupValue(
+    dependencies,
+    "Dark palette only (y/n):",
+    settings.darkPaletteOnly ? "y" : "n",
+    parseYesOrNo,
+    "Enter y for yes or n for no.",
     signal,
   );
 
   return {
-    gracePeriodSeconds,
-    dimmedOpacity,
-    repositionCadenceSeconds,
+    inactivityGracePeriodSeconds,
+    inactivityDimmedOpacity,
+    pixelShiftCadenceSeconds,
+    layoutFlipDwellSeconds: dwell === "off" ? null : dwell,
+    darkPaletteOnly,
   };
 }
 
@@ -312,21 +340,16 @@ async function readValidatedSetupValue<T>(
   }
 }
 
-function parseMinutesAsSeconds(value: string): number | null {
-  const seconds = Number(value) * 60;
-  return value.trim() !== "" && Number.isSafeInteger(seconds) && seconds > 0
-    ? seconds
-    : null;
+function parseYesOrNo(value: string): boolean | null {
+  const answer = value.trim().toLowerCase();
+  if (answer === "y") return true;
+  if (answer === "n") return false;
+  return null;
 }
 
 function parsePercentageAsOpacity(value: string): number | null {
-  const percentage = Number(value);
-  return value.trim() !== "" &&
-    Number.isFinite(percentage) &&
-    percentage > 0 &&
-    percentage < 100
-    ? percentage / 100
-    : null;
+  const opacity = Number(value) / 100;
+  return opacity > 0 && opacity < 1 ? opacity : null;
 }
 
 function parsePositiveWholeNumber(value: string): number | null {

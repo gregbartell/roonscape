@@ -23,9 +23,22 @@ presentation. When disabled, RoonScape does not open the optional Lyric Feed
 connection; ordinary playback observation continues.
 
 RoonScape next shows its OLED protection defaults. Press Enter to accept them,
-or press C and answer the prompts to customize when dimming begins, the dimmed
-opacity, and how often the presentation repositions. After saving the Display
-Configuration, RoonScape continues directly into the presentation.
+or press C to customize all five settings. Enter durations in whole seconds and
+dimmed opacity as a percentage. Enter `off` to save a disabled layout mirroring
+preference. After saving the Display Configuration, RoonScape continues directly
+into the presentation.
+
+| `oledProtection` setting | Default |
+| --- | --- |
+| `inactivityGracePeriodSeconds` | 300 seconds before inactivity dimming |
+| `inactivityDimmedOpacity` | `0.35` (35 percent) |
+| `pixelShiftCadenceSeconds` | 60 seconds between shifts |
+| `layoutFlipDwellSeconds` | 900 seconds of dwell (`off` saves `null`) |
+| `darkPaletteOnly` | `false` |
+
+If the `oledProtection` block is omitted, RoonScape uses every default. The
+Renderer applies the first three settings to inactivity dimming and
+repositioning, and loads the saved layout mirroring and dark-palette preferences.
 
 ## Change setup choices later
 
@@ -42,6 +55,24 @@ Complete the choices; Ctrl-C cancels without saving any changes. RoonScape saves
 the updated Display Configuration and exits; start it normally when you are
 ready to return to the presentation. Restart an already running RoonScape
 session to apply the new choices; setup does not change it live.
+
+## Inspect or set OLED protection from a source checkout
+
+Run `npm run configure -- oled-protection` to see the effective settings. Set
+all five by passing the grace period, dimmed opacity, pixel-shift cadence,
+layout mirroring dwell, and dark-palette preference in that order:
+
+```sh
+npm run configure -- oled-protection
+npm run configure -- oled-protection 240 0.3 45 1200 true
+npm run configure -- oled-protection 240 0.3 45 off false
+```
+
+Use positive whole seconds for durations, a dimmed opacity greater than `0`
+and less than `1`, and `true` or `false` for the dark-palette preference. The
+command updates OLED protection for the existing Tracked Output and preserves
+the other Display Configuration choices. Run setup first if no Tracked Output
+is configured.
 
 ## Add an application-menu entry
 

@@ -95,7 +95,10 @@ export async function compare(options) {
         : "private Xvfb, Qt xcb, LIBGL_ALWAYS_SOFTWARE=1, unit scale",
       locale: "C.UTF-8",
       maximumPublicationLatenessMs: 50,
-      inactivity: { gracePeriodSeconds: 1, repositionCadenceSeconds: 2 },
+      oledProtection: {
+        inactivityGracePeriodSeconds: 1,
+        pixelShiftCadenceSeconds: 2,
+      },
       instrumentation: {
         name: "external /proc process sampler",
         requestedIntervalMs: report.profile.intervalMs,

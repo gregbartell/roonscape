@@ -569,16 +569,18 @@ test("publishes the saved Tracked Output identity only when that output is unava
 });
 
 test("refreshes the persisted Tracked Output name when renamed", () => {
-  const inactivity = {
-    gracePeriodSeconds: 240,
-    dimmedOpacity: 0.3,
-    repositionCadenceSeconds: 45,
+  const oledProtection = {
+    inactivityGracePeriodSeconds: 240,
+    inactivityDimmedOpacity: 0.3,
+    pixelShiftCadenceSeconds: 45,
+    layoutFlipDwellSeconds: 1200,
+    darkPaletteOnly: true,
   };
   const boundary = createRoonBoundary({
     trackedOutputId: "output-speaker-system",
     trackedOutputName: "Speaker System",
     lyricsEnabled: true,
-    inactivity,
+    oledProtection,
   });
 
   boundary.extensionOptions().core_paired(boundary.core());
@@ -618,7 +620,7 @@ test("refreshes the persisted Tracked Output name when renamed", () => {
       trackedOutputId: "output-speaker-system",
       trackedOutputName: "Main Speakers",
       lyricsEnabled: true,
-      inactivity,
+      oledProtection,
     },
   ]);
 });

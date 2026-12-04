@@ -93,10 +93,12 @@ export async function createNativeSession({
         trackedOutputId: "native-verification",
         trackedOutputName: "Speaker System",
         lyricsEnabled: true,
-        inactivity: {
-          gracePeriodSeconds: 3600,
-          dimmedOpacity: 0.35,
-          repositionCadenceSeconds: 60,
+        oledProtection: {
+          inactivityGracePeriodSeconds: 3600,
+          inactivityDimmedOpacity: 0.35,
+          pixelShiftCadenceSeconds: 60,
+          layoutFlipDwellSeconds: 900,
+          darkPaletteOnly: false,
         },
       }),
       { mode: 0o600 },

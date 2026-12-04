@@ -54,7 +54,7 @@ struct Reply<'window> {
 
 pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let configuration_file = crate::configuration_file_from_arguments()?;
-    let inactivity = crate::host_inactivity_configuration(&configuration_file);
+    let oled_protection = crate::host_oled_protection_configuration(&configuration_file);
     let configuration = crate::renderer_configuration_from_environment()?;
     let diagnostics = roonscape_renderer::DiagnosticsConfiguration::from_environment()?
         .enabled()
@@ -85,7 +85,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             PresentationState::new_with_behavior(
                 selection.into_snapshot(),
                 PresentationTime::new(clock.elapsed(), SystemTime::now()),
-                inactivity,
+                oled_protection,
                 configuration.behavior,
             )?,
         ),
@@ -93,7 +93,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             None,
             PresentationState::disconnected_with_behavior(
                 clock.elapsed(),
-                inactivity,
+                oled_protection,
                 configuration.behavior,
             ),
         ),

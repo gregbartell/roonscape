@@ -30,8 +30,8 @@ pub use diagnostics::{
     current_process_memory_bytes,
 };
 pub use display_configuration::{
-    DisplayConfigurationError, InactivityConfiguration, display_configuration_file_path,
-    inactivity_configuration_from_display_configuration, load_inactivity_configuration,
+    DisplayConfigurationError, OledProtectionConfiguration, display_configuration_file_path,
+    load_oled_protection_configuration, oled_protection_from_display_configuration,
 };
 pub use fixture_navigation::FixtureNavigation;
 pub use frame_pacing::FramePacing;

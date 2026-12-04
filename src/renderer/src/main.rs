@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use roonscape_renderer::{
-    InactivityConfiguration, NowPlayingTitleFace, PresentationBehavior, Viewport,
-    display_configuration_file_path, load_inactivity_configuration,
+    NowPlayingTitleFace, OledProtectionConfiguration, PresentationBehavior, Viewport,
+    display_configuration_file_path, load_oled_protection_configuration,
 };
 
 #[derive(Clone, Copy)]
@@ -146,13 +146,13 @@ fn configuration_file_from_arguments() -> Result<PathBuf, Box<dyn Error>> {
     }
 }
 
-fn host_inactivity_configuration(configuration_file: &Path) -> InactivityConfiguration {
-    let configuration = load_inactivity_configuration(configuration_file);
+fn host_oled_protection_configuration(configuration_file: &Path) -> OledProtectionConfiguration {
+    let configuration = load_oled_protection_configuration(configuration_file);
     match configuration {
         Ok(configuration) => configuration,
         Err(error) => {
-            eprintln!("RoonScape Renderer: {error}; using default OLED inactivity calibration");
-            InactivityConfiguration::default()
+            eprintln!("RoonScape Renderer: {error}. Using default OLED protection settings.");
+            OledProtectionConfiguration::default()
         }
     }
 }

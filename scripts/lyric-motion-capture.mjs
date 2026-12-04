@@ -2230,23 +2230,8 @@ async function runNativeLyricMotionCapture(
   const sessionDirectory = await mkdtemp(path.join(root, "task.lyric-motion."));
   const runtimeDirectory = path.join(sessionDirectory, "runtime");
   const socketPath = path.join(runtimeDirectory, "roonscape.sock");
-  const configurationPath = path.join(runtimeDirectory, "display.json");
   const videoPath = path.join(sessionDirectory, "capture.mkv");
   await mkdir(runtimeDirectory, { mode: 0o700 });
-  await writeFile(
-    configurationPath,
-    `${JSON.stringify({
-      trackedOutputId: "lyric-motion-capture",
-      trackedOutputName: "Speaker System",
-      lyricsEnabled: true,
-      inactivity: {
-        gracePeriodSeconds: 3600,
-        dimmedOpacity: 0.35,
-        repositionCadenceSeconds: 60,
-      },
-    })}\n`,
-    { mode: 0o600 },
-  );
 
   const firstFixture = [...fixtures.values()].find((fixture) =>
     fixture.lyrics?.cues.some((cue) => cue.text.trim().length > 0),
@@ -2302,7 +2287,7 @@ async function runNativeLyricMotionCapture(
     );
     renderer = startMonitoredProcess(
       rendererExecutable,
-      ["--config", configurationPath],
+      ["--config", nativeSession.configurationPath],
       { cwd: repositoryRoot, environment: rendererEnvironment },
     );
     await renderer.spawned;

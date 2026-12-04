@@ -3,7 +3,7 @@ use crate::support;
 use std::time::{Duration, UNIX_EPOCH};
 
 use roonscape_renderer::{
-    InactivityConfiguration, InactivityTransform, LayoutOffset, LyricCue, NowPlaying, Playback,
+    InactivityTransform, LayoutOffset, LyricCue, NowPlaying, OledProtectionConfiguration, Playback,
     Presentation, PresentationIdentity, PresentationState, PresentationTime, PresentationUpdate,
     SynchronizedLyrics, Timing, TimingPosition, classify_presentation_update, parse_snapshot,
     presentation_from_snapshot,
@@ -433,9 +433,15 @@ fn short_blanks_and_returning_lyrics_activate_at_their_timestamps() {
     }
 }
 
-fn inactivity_configuration() -> InactivityConfiguration {
-    InactivityConfiguration::new(Duration::from_secs(5), 0.3, Duration::from_secs(2))
-        .expect("test inactivity configuration should be valid")
+fn oled_protection() -> OledProtectionConfiguration {
+    OledProtectionConfiguration::new(
+        Duration::from_secs(5),
+        0.3,
+        Duration::from_secs(2),
+        None,
+        false,
+    )
+    .expect("test inactivity configuration should be valid")
 }
 
 fn assert_full_field_identity(
@@ -676,7 +682,7 @@ fn static_fixture_state_freezes_source_progress_and_inactivity() {
     let state = PresentationState::new_with_behavior(
         snapshot,
         presentation_time(10, PLAYING_SAMPLED_AT + 60),
-        inactivity_configuration(),
+        oled_protection(),
         roonscape_renderer::PresentationBehavior::StaticFixture,
     )
     .expect("static Playing should anchor a presentation");
@@ -698,7 +704,7 @@ fn static_fixture_state_freezes_source_progress_and_inactivity() {
     let paused_state = PresentationState::new_with_behavior(
         paused,
         presentation_time(10, PLAYING_SAMPLED_AT),
-        inactivity_configuration(),
+        oled_protection(),
         roonscape_renderer::PresentationBehavior::StaticFixture,
     )
     .expect("static Paused should anchor a presentation");
@@ -1265,10 +1271,10 @@ fn inactive_conditions_remain_fully_legible_until_the_grace_period_ends() {
     ] {
         let snapshot = parse_snapshot(&support::fixture(fixture_name))
             .expect("inactive fixture should be valid");
-        let state = PresentationState::new_with_inactivity(
+        let state = PresentationState::new_with_oled_protection(
             snapshot,
             presentation_time(10, PLAYING_SAMPLED_AT),
-            inactivity_configuration(),
+            oled_protection(),
         )
         .expect("inactive fixture should anchor a presentation");
 
@@ -1304,10 +1310,10 @@ fn loading_and_playing_stay_active_with_now_playing_or_missing_content() {
     ] {
         let snapshot = parse_snapshot(&support::fixture(fixture_name))
             .expect("active fixture should be valid");
-        let state = PresentationState::new_with_inactivity(
+        let state = PresentationState::new_with_oled_protection(
             snapshot,
             presentation_time(0, PLAYING_SAMPLED_AT),
-            inactivity_configuration(),
+            oled_protection(),
         )
         .expect("active fixture should anchor a presentation");
 
@@ -1326,10 +1332,10 @@ fn loading_and_playing_stay_active_with_now_playing_or_missing_content() {
 fn repeatedly_repositions_inactive_content_within_now_playing_bounds() {
     let snapshot =
         parse_snapshot(&support::fixture("paused.json")).expect("Paused fixture should be valid");
-    let state = PresentationState::new_with_inactivity(
+    let state = PresentationState::new_with_oled_protection(
         snapshot,
         presentation_time(0, PLAYING_SAMPLED_AT),
-        inactivity_configuration(),
+        oled_protection(),
     )
     .expect("Paused fixture should anchor a presentation");
 
@@ -1359,10 +1365,10 @@ fn repeatedly_repositions_inactive_content_within_now_playing_bounds() {
 fn changing_inactive_condition_restarts_the_grace_period() {
     let paused =
         parse_snapshot(&support::fixture("paused.json")).expect("Paused fixture should be valid");
-    let mut state = PresentationState::new_with_inactivity(
+    let mut state = PresentationState::new_with_oled_protection(
         paused,
         presentation_time(0, PLAYING_SAMPLED_AT),
-        inactivity_configuration(),
+        oled_protection(),
     )
     .expect("Paused fixture should anchor a presentation");
     assert_eq!(
@@ -1412,16 +1418,16 @@ fn fixture_selection_restarts_inactivity_without_changing_live_mode_updates() {
     let mut fixture_paused =
         parse_snapshot(&support::fixture("paused.json")).expect("Paused fixture should be valid");
     fixture_paused.revision += 1;
-    let mut live = PresentationState::new_with_inactivity(
+    let mut live = PresentationState::new_with_oled_protection(
         paused,
         presentation_time(0, PLAYING_SAMPLED_AT),
-        inactivity_configuration(),
+        oled_protection(),
     )
     .expect("Live Mode Paused state should be presentable");
-    let mut fixture = PresentationState::new_with_inactivity(
+    let mut fixture = PresentationState::new_with_oled_protection(
         parse_snapshot(&support::fixture("paused.json")).expect("Paused fixture should be valid"),
         presentation_time(0, PLAYING_SAMPLED_AT),
-        inactivity_configuration(),
+        oled_protection(),
     )
     .expect("Fixture Mode Paused state should be presentable");
 
@@ -1459,10 +1465,10 @@ fn fixture_selection_restarts_inactivity_without_changing_live_mode_updates() {
 fn playing_cancels_a_stale_inactivity_deadline_before_it_fires() {
     let paused =
         parse_snapshot(&support::fixture("paused.json")).expect("Paused fixture should be valid");
-    let mut state = PresentationState::new_with_inactivity(
+    let mut state = PresentationState::new_with_oled_protection(
         paused,
         presentation_time(0, PLAYING_SAMPLED_AT),
-        inactivity_configuration(),
+        oled_protection(),
     )
     .expect("Paused fixture should anchor a presentation");
     let playing =
@@ -1485,10 +1491,10 @@ fn playing_cancels_a_stale_inactivity_deadline_before_it_fires() {
 fn playing_immediately_restores_luminance_position_and_advancing_progress() {
     let paused =
         parse_snapshot(&support::fixture("paused.json")).expect("Paused fixture should be valid");
-    let mut state = PresentationState::new_with_inactivity(
+    let mut state = PresentationState::new_with_oled_protection(
         paused,
         presentation_time(0, PLAYING_SAMPLED_AT),
-        inactivity_configuration(),
+        oled_protection(),
     )
     .expect("Paused fixture should anchor a presentation");
     assert_ne!(

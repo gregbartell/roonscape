@@ -21,15 +21,13 @@ static DISPLAY_CONFIGURATION_VALIDATOR: LazyLock<Validator> = LazyLock::new(|| {
         .expect("embedded Display Configuration schema should compile")
 });
 
-const DEFAULT_GRACE_PERIOD: Duration = Duration::from_secs(300);
-const DEFAULT_DIMMED_OPACITY: f64 = 0.35;
-const DEFAULT_REPOSITION_CADENCE: Duration = Duration::from_secs(60);
-
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct InactivityConfiguration {
-    grace_period: Duration,
-    dimmed_opacity: f64,
-    reposition_cadence: Duration,
+pub struct OledProtectionConfiguration {
+    inactivity_grace_period: Duration,
+    inactivity_dimmed_opacity: f64,
+    pixel_shift_cadence: Duration,
+    layout_flip_dwell: Option<Duration>,
+    dark_palette_only: bool,
 }
 
 #[derive(Debug)]
@@ -43,73 +41,82 @@ pub enum DisplayConfigurationError {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DisplayConfigurationFile {
-    #[serde(rename = "trackedOutputId")]
-    _tracked_output_id: String,
-    #[serde(rename = "trackedOutputName")]
-    _tracked_output_name: String,
-    #[serde(rename = "lyricsEnabled")]
-    _lyrics_enabled: bool,
-    inactivity: Option<InactivityConfigurationFile>,
+struct OledProtectionConfigurationFile {
+    inactivity_grace_period_seconds: f64,
+    inactivity_dimmed_opacity: f64,
+    pixel_shift_cadence_seconds: f64,
+    layout_flip_dwell_seconds: Option<f64>,
+    dark_palette_only: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct InactivityConfigurationFile {
-    grace_period_seconds: u64,
-    dimmed_opacity: f64,
-    reposition_cadence_seconds: u64,
-}
-
-impl Default for InactivityConfiguration {
+impl Default for OledProtectionConfiguration {
     fn default() -> Self {
         Self {
-            grace_period: DEFAULT_GRACE_PERIOD,
-            dimmed_opacity: DEFAULT_DIMMED_OPACITY,
-            reposition_cadence: DEFAULT_REPOSITION_CADENCE,
+            inactivity_grace_period: Duration::from_secs(300),
+            inactivity_dimmed_opacity: 0.35,
+            pixel_shift_cadence: Duration::from_secs(60),
+            layout_flip_dwell: Some(Duration::from_secs(900)),
+            dark_palette_only: false,
         }
     }
 }
 
-impl InactivityConfiguration {
+impl OledProtectionConfiguration {
     pub fn new(
-        grace_period: Duration,
-        dimmed_opacity: f64,
-        reposition_cadence: Duration,
+        inactivity_grace_period: Duration,
+        inactivity_dimmed_opacity: f64,
+        pixel_shift_cadence: Duration,
+        layout_flip_dwell: Option<Duration>,
+        dark_palette_only: bool,
     ) -> Result<Self, DisplayConfigurationError> {
-        if grace_period.is_zero() {
+        if inactivity_grace_period.is_zero() {
             return Err(DisplayConfigurationError::Invalid(
                 "inactivity grace period must be greater than zero",
             ));
         }
-        if !dimmed_opacity.is_finite() || !(0.0 < dimmed_opacity && dimmed_opacity < 1.0) {
+        if !(0.0 < inactivity_dimmed_opacity && inactivity_dimmed_opacity < 1.0) {
             return Err(DisplayConfigurationError::Invalid(
                 "dimmed opacity must be greater than zero and less than one",
             ));
         }
-        if reposition_cadence.is_zero() {
+        if pixel_shift_cadence.is_zero() {
             return Err(DisplayConfigurationError::Invalid(
-                "reposition cadence must be greater than zero",
+                "pixel-shift cadence must be greater than zero",
+            ));
+        }
+        if layout_flip_dwell == Some(Duration::ZERO) {
+            return Err(DisplayConfigurationError::Invalid(
+                "layout mirroring dwell must be greater than zero when enabled",
             ));
         }
 
         Ok(Self {
-            grace_period,
-            dimmed_opacity,
-            reposition_cadence,
+            inactivity_grace_period,
+            inactivity_dimmed_opacity,
+            pixel_shift_cadence,
+            layout_flip_dwell,
+            dark_palette_only,
         })
     }
 
-    pub fn grace_period(self) -> Duration {
-        self.grace_period
+    pub fn inactivity_grace_period(self) -> Duration {
+        self.inactivity_grace_period
     }
 
-    pub fn dimmed_opacity(self) -> f64 {
-        self.dimmed_opacity
+    pub fn inactivity_dimmed_opacity(self) -> f64 {
+        self.inactivity_dimmed_opacity
     }
 
-    pub fn reposition_cadence(self) -> Duration {
-        self.reposition_cadence
+    pub fn pixel_shift_cadence(self) -> Duration {
+        self.pixel_shift_cadence
+    }
+
+    pub fn layout_flip_dwell(self) -> Option<Duration> {
+        self.layout_flip_dwell
+    }
+
+    pub fn dark_palette_only(self) -> bool {
+        self.dark_palette_only
     }
 }
 
@@ -140,34 +147,38 @@ impl Error for DisplayConfigurationError {
     }
 }
 
-pub fn inactivity_configuration_from_display_configuration(
+pub fn oled_protection_from_display_configuration(
     contents: &str,
-) -> Result<InactivityConfiguration, DisplayConfigurationError> {
+) -> Result<OledProtectionConfiguration, DisplayConfigurationError> {
     let candidate: Value =
         serde_json::from_str(contents).map_err(DisplayConfigurationError::Json)?;
     DISPLAY_CONFIGURATION_VALIDATOR
         .validate(&candidate)
         .map_err(|error| DisplayConfigurationError::Schema(error.to_string()))?;
-    let configuration: DisplayConfigurationFile =
-        serde_json::from_value(candidate).map_err(DisplayConfigurationError::Json)?;
-    let Some(inactivity) = configuration.inactivity else {
-        return Ok(InactivityConfiguration::default());
+    let Some(settings) = candidate.get("oledProtection") else {
+        return Ok(OledProtectionConfiguration::default());
     };
+    let settings = OledProtectionConfigurationFile::deserialize(settings)
+        .map_err(DisplayConfigurationError::Json)?;
 
-    InactivityConfiguration::new(
-        Duration::from_secs(inactivity.grace_period_seconds),
-        inactivity.dimmed_opacity,
-        Duration::from_secs(inactivity.reposition_cadence_seconds),
+    OledProtectionConfiguration::new(
+        Duration::from_secs(settings.inactivity_grace_period_seconds as u64),
+        settings.inactivity_dimmed_opacity,
+        Duration::from_secs(settings.pixel_shift_cadence_seconds as u64),
+        settings
+            .layout_flip_dwell_seconds
+            .map(|seconds| Duration::from_secs(seconds as u64)),
+        settings.dark_palette_only,
     )
 }
 
-pub fn load_inactivity_configuration(
+pub fn load_oled_protection_configuration(
     configuration_file: &Path,
-) -> Result<InactivityConfiguration, DisplayConfigurationError> {
+) -> Result<OledProtectionConfiguration, DisplayConfigurationError> {
     match fs::read_to_string(configuration_file) {
-        Ok(contents) => inactivity_configuration_from_display_configuration(&contents),
+        Ok(contents) => oled_protection_from_display_configuration(&contents),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(InactivityConfiguration::default())
+            Ok(OledProtectionConfiguration::default())
         }
         Err(error) => Err(DisplayConfigurationError::Io(error)),
     }

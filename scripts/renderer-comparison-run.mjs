@@ -74,8 +74,8 @@ export async function measureRenderer(
     const configuration = JSON.parse(
       await readFile(session.configurationPath, "utf8"),
     );
-    configuration.inactivity.gracePeriodSeconds = 1;
-    configuration.inactivity.repositionCadenceSeconds = 2;
+    configuration.oledProtection.inactivityGracePeriodSeconds = 1;
+    configuration.oledProtection.pixelShiftCadenceSeconds = 2;
     await writeFile(session.configurationPath, JSON.stringify(configuration));
     const gtk = path.join(session.environment.XDG_CONFIG_HOME, "gtk-4.0");
     await mkdir(gtk);

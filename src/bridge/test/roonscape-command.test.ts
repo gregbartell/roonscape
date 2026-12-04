@@ -220,10 +220,12 @@ test("Roon Server Host remains absent from Display Configuration", async () => {
     trackedOutputId: "output-studio",
     trackedOutputName: "Studio DAC",
     lyricsEnabled: true,
-    inactivity: {
-      gracePeriodSeconds: 300,
-      dimmedOpacity: 0.35,
-      repositionCadenceSeconds: 60,
+    oledProtection: {
+      inactivityGracePeriodSeconds: 300,
+      inactivityDimmedOpacity: 0.35,
+      pixelShiftCadenceSeconds: 60,
+      layoutFlipDwellSeconds: 900,
+      darkPaletteOnly: false,
     },
   });
 });
@@ -397,16 +399,20 @@ test("first-time setup saves OLED defaults and continues into the presentation",
   assert.match(output.join("\n"), /5 minutes/);
   assert.match(output.join("\n"), /35 percent/);
   assert.match(output.join("\n"), /1 minute/);
+  assert.match(output.join("\n"), /Layout mirroring dwell: 15 minutes/);
+  assert.match(output.join("\n"), /Dark palette only: no/);
   assert.match(output.join("\n"), /Ctrl-C.*cancel without saving/);
   assert.doesNotMatch(output.join("\n"), /Retry|Quit|Press Q/);
   assert.deepEqual(savedConfiguration, {
     trackedOutputId: "output-speaker-system",
     trackedOutputName: "Speaker System",
     lyricsEnabled: true,
-    inactivity: {
-      gracePeriodSeconds: 300,
-      dimmedOpacity: 0.35,
-      repositionCadenceSeconds: 60,
+    oledProtection: {
+      inactivityGracePeriodSeconds: 300,
+      inactivityDimmedOpacity: 0.35,
+      pixelShiftCadenceSeconds: 60,
+      layoutFlipDwellSeconds: 900,
+      darkPaletteOnly: false,
     },
   });
   assert.deepEqual(events, [
@@ -424,10 +430,12 @@ test("--setup preserves the saved choices and exits without launching", async ()
     trackedOutputId: "output-study",
     trackedOutputName: "USB DAC",
     lyricsEnabled: false,
-    inactivity: {
-      gracePeriodSeconds: 240,
-      dimmedOpacity: 0.3,
-      repositionCadenceSeconds: 45,
+    oledProtection: {
+      inactivityGracePeriodSeconds: 240,
+      inactivityDimmedOpacity: 0.3,
+      pixelShiftCadenceSeconds: 45,
+      layoutFlipDwellSeconds: 1200,
+      darkPaletteOnly: true,
     },
   };
   let saved: typeof savedConfiguration | undefined;
@@ -470,6 +478,8 @@ test("--setup preserves the saved choices and exits without launching", async ()
   assert.match(output.join("\n"), /4 minutes/);
   assert.match(output.join("\n"), /30 percent/);
   assert.match(output.join("\n"), /45 seconds/);
+  assert.match(output.join("\n"), /Layout mirroring dwell: 20 minutes/);
+  assert.match(output.join("\n"), /Dark palette only: yes/);
   assert.deepEqual(saved, savedConfiguration);
 });
 
@@ -533,7 +543,19 @@ test("--setup refuses to wait for input without an interactive terminal", async 
 test("--setup prefills OLED values and corrects invalid custom entries", async () => {
   const errors: string[] = [];
   const prompts: Array<{ prompt: string; initialValue: string }> = [];
-  const answers = ["y", "0", "6.5", "100", "25", "1.5", "90"];
+  const answers = [
+    "y",
+    "0",
+    "390",
+    "100",
+    "25",
+    "1.5",
+    "90",
+    "-1",
+    "off",
+    "maybe",
+    "n",
+  ];
   let savedConfiguration:
     | Parameters<RoonScapeCommandDependencies["saveConfiguration"]>[1]
     | undefined;
@@ -545,10 +567,12 @@ test("--setup prefills OLED values and corrects invalid custom entries", async (
         trackedOutputId: "output-study",
         trackedOutputName: "Speaker System",
         lyricsEnabled: true,
-        inactivity: {
-          gracePeriodSeconds: 240,
-          dimmedOpacity: 0.3,
-          repositionCadenceSeconds: 45,
+        oledProtection: {
+          inactivityGracePeriodSeconds: 240,
+          inactivityDimmedOpacity: 0.3,
+          pixelShiftCadenceSeconds: 45,
+          layoutFlipDwellSeconds: 1200,
+          darkPaletteOnly: true,
         },
       }),
       configurationFileExists: () => true,
@@ -578,24 +602,47 @@ test("--setup prefills OLED values and corrects invalid custom entries", async (
   assert.equal(result, 0);
   assert.deepEqual(prompts, [
     { prompt: "Show synchronized lyrics (y/n):", initialValue: "y" },
-    { prompt: "Grace period in minutes:", initialValue: "4" },
-    { prompt: "Grace period in minutes:", initialValue: "4" },
+    { prompt: "Inactivity grace period in seconds:", initialValue: "240" },
+    { prompt: "Inactivity grace period in seconds:", initialValue: "240" },
     { prompt: "Dimmed opacity in percent:", initialValue: "30" },
     { prompt: "Dimmed opacity in percent:", initialValue: "30" },
-    { prompt: "Reposition cadence in seconds:", initialValue: "45" },
-    { prompt: "Reposition cadence in seconds:", initialValue: "45" },
+    { prompt: "Pixel-shift cadence in seconds:", initialValue: "45" },
+    { prompt: "Pixel-shift cadence in seconds:", initialValue: "45" },
+    {
+      prompt: "Layout mirroring dwell in seconds (or off):",
+      initialValue: "1200",
+    },
+    {
+      prompt: "Layout mirroring dwell in seconds (or off):",
+      initialValue: "1200",
+    },
+    { prompt: "Dark palette only (y/n):", initialValue: "y" },
+    { prompt: "Dark palette only (y/n):", initialValue: "y" },
   ]);
-  assert.match(errors.join("\n"), /positive number of minutes/);
+  assert.match(
+    errors.join("\n"),
+    /Inactivity grace period must be a positive whole number/,
+  );
   assert.match(errors.join("\n"), /less than 100 percent/);
-  assert.match(errors.join("\n"), /positive whole number of seconds/);
+  assert.match(
+    errors.join("\n"),
+    /Pixel-shift cadence must be a positive whole number/,
+  );
+  assert.match(
+    errors.join("\n"),
+    /Layout mirroring dwell must be a positive whole number of seconds or off/,
+  );
+  assert.match(errors.join("\n"), /Enter y for yes or n for no/);
   assert.deepEqual(savedConfiguration, {
     trackedOutputId: "output-study",
     trackedOutputName: "USB DAC",
     lyricsEnabled: true,
-    inactivity: {
-      gracePeriodSeconds: 390,
-      dimmedOpacity: 0.25,
-      repositionCadenceSeconds: 90,
+    oledProtection: {
+      inactivityGracePeriodSeconds: 390,
+      inactivityDimmedOpacity: 0.25,
+      pixelShiftCadenceSeconds: 90,
+      layoutFlipDwellSeconds: null,
+      darkPaletteOnly: false,
     },
   });
 });
@@ -611,10 +658,12 @@ test("--setup presents saved opacity in familiar percentage units", async () => 
         trackedOutputId: "output-study",
         trackedOutputName: "Speaker System",
         lyricsEnabled: true,
-        inactivity: {
-          gracePeriodSeconds: 240,
-          dimmedOpacity: 0.29,
-          repositionCadenceSeconds: 45,
+        oledProtection: {
+          inactivityGracePeriodSeconds: 240,
+          inactivityDimmedOpacity: 0.29,
+          pixelShiftCadenceSeconds: 45,
+          layoutFlipDwellSeconds: 1200,
+          darkPaletteOnly: true,
         },
       }),
       configurationFileExists: () => true,
@@ -648,7 +697,7 @@ test("--setup --config changes only the Tracked Output with a private atomic rep
     await mkdir(path.dirname(configurationFile), { recursive: true });
     await writeFile(
       configurationFile,
-      '{"trackedOutputId":"output-speaker-system","lyricsEnabled":true,"trackedOutputName":"Speaker System","inactivity":{"gracePeriodSeconds":240,"dimmedOpacity":0.3,"repositionCadenceSeconds":45}}\n',
+      '{"trackedOutputId":"output-speaker-system","lyricsEnabled":true,"trackedOutputName":"Speaker System","oledProtection":{"inactivityGracePeriodSeconds":240,"inactivityDimmedOpacity":0.3,"pixelShiftCadenceSeconds":45,"layoutFlipDwellSeconds":1200,"darkPaletteOnly":true}}\n',
       { mode: 0o644 },
     );
     const configurationStore = new FileDisplayConfigurationStore(
@@ -693,10 +742,12 @@ test("--setup --config changes only the Tracked Output with a private atomic rep
       trackedOutputId: "output-study",
       trackedOutputName: "USB DAC",
       lyricsEnabled: true,
-      inactivity: {
-        gracePeriodSeconds: 240,
-        dimmedOpacity: 0.3,
-        repositionCadenceSeconds: 45,
+      oledProtection: {
+        inactivityGracePeriodSeconds: 240,
+        inactivityDimmedOpacity: 0.3,
+        pixelShiftCadenceSeconds: 45,
+        layoutFlipDwellSeconds: 1200,
+        darkPaletteOnly: true,
       },
     });
     assert.match(await readFile(configurationFile, "utf8"), /output-study/);
@@ -715,10 +766,12 @@ for (const cancelAt of ["lyrics", "OLED"]) {
   "trackedOutputId": "output-study",
   "trackedOutputName": "USB DAC",
   "lyricsEnabled": false,
-  "inactivity": {
-    "gracePeriodSeconds": 240,
-    "dimmedOpacity": 0.3,
-    "repositionCadenceSeconds": 45
+  "oledProtection": {
+    "inactivityGracePeriodSeconds": 240,
+    "inactivityDimmedOpacity": 0.3,
+    "pixelShiftCadenceSeconds": 45,
+    "layoutFlipDwellSeconds": 1200,
+    "darkPaletteOnly": true
   }
 }
 `;
@@ -763,7 +816,7 @@ test("failed reconfiguration leaves the Display Configuration byte-for-byte inta
   await withTaskDirectory(async (taskDirectory) => {
     const configurationFile = path.join(taskDirectory, "config/display.json");
     const original =
-      '{"trackedOutputId":"output-study","lyricsEnabled":true,"trackedOutputName":"Speaker System","inactivity":{"gracePeriodSeconds":240,"dimmedOpacity":0.3,"repositionCadenceSeconds":45}}\n';
+      '{"trackedOutputId":"output-study","lyricsEnabled":true,"trackedOutputName":"Speaker System","oledProtection":{"inactivityGracePeriodSeconds":240,"inactivityDimmedOpacity":0.3,"pixelShiftCadenceSeconds":45,"layoutFlipDwellSeconds":1200,"darkPaletteOnly":true}}\n';
     await mkdir(path.dirname(configurationFile), { recursive: true });
     await writeFile(configurationFile, original, { mode: 0o600 });
     const configurationStore = new FileDisplayConfigurationStore(

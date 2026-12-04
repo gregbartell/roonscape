@@ -11,14 +11,24 @@ export interface DisplayConfiguration {
   trackedOutputId: string;
   trackedOutputName: string;
   lyricsEnabled: boolean;
-  inactivity?: InactivityConfiguration;
+  oledProtection?: OledProtectionConfiguration;
 }
 
-export interface InactivityConfiguration {
-  gracePeriodSeconds: number;
-  dimmedOpacity: number;
-  repositionCadenceSeconds: number;
+export interface OledProtectionConfiguration {
+  inactivityGracePeriodSeconds: number;
+  inactivityDimmedOpacity: number;
+  pixelShiftCadenceSeconds: number;
+  layoutFlipDwellSeconds: number | null;
+  darkPaletteOnly: boolean;
 }
+
+export const defaultOledProtection: Readonly<OledProtectionConfiguration> = {
+  inactivityGracePeriodSeconds: 300,
+  inactivityDimmedOpacity: 0.35,
+  pixelShiftCadenceSeconds: 60,
+  layoutFlipDwellSeconds: 900,
+  darkPaletteOnly: false,
+};
 
 export interface DisplayConfigurationStore {
   load(): DisplayConfiguration | null;
@@ -81,7 +91,7 @@ export function displayConfigurationFilePath(
   return path.join(configRoot, "roonscape", "display.json");
 }
 
-function isDisplayConfiguration(
+export function isDisplayConfiguration(
   candidate: unknown,
 ): candidate is DisplayConfiguration {
   return displayConfigurationValidator(candidate);
