@@ -45,13 +45,6 @@ test("requires exactly one compatible Presentation Capture selector", () => {
   const invalidRequests = [
     [[], /a Presentation Capture selector is required/],
     [["--output", "captures"], /a Presentation Capture selector is required/],
-    [["--list"], /--list was removed; use --list-scenarios/],
-    [["--only", "playing"], /--only was removed; use --scenario/],
-    [["--viewport", "1280x720"], /--viewport was removed; use --resolution/],
-    [
-      ["--settle-ms", "0"],
-      /Presentation Captures now wait for painted-frame readiness/,
-    ],
     [
       ["--list-scenarios", "--overwrite"],
       /--list-scenarios cannot be combined with capture options/,

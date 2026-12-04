@@ -25,8 +25,6 @@ export function parsePresentationCaptureRequest(arguments_) {
         rejectDuplicateOption(parsed.artwork !== undefined, argument);
         parsed.artwork = requiredValue(arguments_, ++index, argument);
         break;
-      case "--list":
-        throw new Error("--list was removed; use --list-scenarios");
       case "--list-scenarios":
         rejectDuplicateOption(parsed.listScenarios, argument);
         parsed.listScenarios = true;
@@ -52,14 +50,6 @@ export function parsePresentationCaptureRequest(arguments_) {
         rejectDuplicateOption(parsed.overwrite, argument);
         parsed.overwrite = true;
         break;
-      case "--only":
-        throw new Error("--only was removed; use --scenario");
-      case "--viewport":
-        throw new Error("--viewport was removed; use --resolution");
-      case "--settle-ms":
-        throw new Error(
-          "--settle-ms was removed; Presentation Captures now wait for painted-frame readiness",
-        );
       default:
         throw new Error(`unknown capture option: ${argument}`);
     }

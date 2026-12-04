@@ -81,6 +81,15 @@ async function fixture(t) {
   };
 }
 
+test("compare-renderer prints usage and build source hint on --help", async () => {
+  const { stdout } = await execute(process.execPath, [
+    path.join(root, "scripts/compare-renderer.mjs"),
+    "--help",
+  ]);
+  assert.match(stdout, /build:PATH/);
+  assert.match(stdout, /Workloads:/);
+});
+
 test("compares isolated optimized sources and preserves a dirty candidate", async (t) => {
   const f = await fixture(t);
   await writeFile(path.join(f.source, "uncommitted.txt"), "candidate change");

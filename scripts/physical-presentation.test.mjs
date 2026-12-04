@@ -149,6 +149,15 @@ import { execFile } from "node:child_process";
 import { createScratchDirectory } from "./scratch-root.mjs";
 const execute = promisify(execFile);
 
+test("physical command prints usage on --help", async () => {
+  const { stdout } = await execute(process.execPath, [
+    "scripts/accept-presentation.mjs",
+    "--help",
+  ]);
+  assert.match(stdout, /--physical-output/);
+  assert.match(stdout, /build:PATH/);
+});
+
 test("physical command retains an unavailable capability report before building sources", async (t) => {
   const scratch = await createScratchDirectory("task.");
   t.after(() => rm(scratch, { recursive: true, force: true }));

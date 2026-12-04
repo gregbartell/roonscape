@@ -1,5 +1,13 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { coverage, profiles } from "./renderer-comparison-workloads.mjs";
+
+export const compareUsage =
+  "Usage: npm run compare:renderer -- --baseline SOURCE --candidate SOURCE [OPTIONS]\n" +
+  "Sources: ref:REVISION | worktree:PATH | build:PATH\n" +
+  `Profiles: ${Object.keys(profiles).join(", ")} (default: default)\n` +
+  `Workloads: ${coverage.join(", ")}\n` +
+  "Options: --profile NAME --workloads LIST --output DIR --resolution WIDTHxHEIGHT --repeats 1..20 --warmup-seconds 0.1..60 --measurement-seconds 0.2..300\n";
 
 export function options(arguments_) {
   const values = {};
@@ -26,7 +34,7 @@ export function options(arguments_) {
   }
   if (!values["--baseline"] || !values["--candidate"])
     throw new Error(
-      "--baseline and --candidate are required (ref:REVISION or worktree:PATH)",
+      "--baseline and --candidate are required (ref:REVISION, worktree:PATH, or build:PATH)",
     );
   const profile = values["--profile"] ?? "default";
   if (!["default", "thorough", "smoke"].includes(profile))
@@ -70,15 +78,20 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  let selected;
-  try {
-    selected = options(process.argv.slice(2));
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 2;
-  }
-  if (selected) {
-    const { compare } = await import("./renderer-comparison.mjs");
-    process.exitCode = await compare(selected);
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === "--help") {
+    process.stdout.write(compareUsage);
+  } else {
+    let selected;
+    try {
+      selected = options(args);
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 2;
+    }
+    if (selected) {
+      const { compare } = await import("./renderer-comparison.mjs");
+      process.exitCode = await compare(selected);
+    }
   }
 }

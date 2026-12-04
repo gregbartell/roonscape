@@ -1731,9 +1731,15 @@ const examples = {
   },
 };
 
+export function listLyricMotionExamples() {
+  return Object.keys(examples);
+}
+
 export function parseLyricMotionCaptureRequest(arguments_) {
   const request = {
     example: "reel-lift-tour",
+    help: false,
+    listExamples: false,
     output: undefined,
     reducedAnimation: false,
     lossless: false,
@@ -1747,6 +1753,12 @@ export function parseLyricMotionCaptureRequest(arguments_) {
     }
     seen.add(option);
     switch (option) {
+      case "--help":
+        request.help = true;
+        break;
+      case "--list-examples":
+        request.listExamples = true;
+        break;
       case "--example":
         request.example = requiredValue(arguments_, ++index, option);
         break;
@@ -1767,6 +1779,12 @@ export function parseLyricMotionCaptureRequest(arguments_) {
       default:
         throw new Error(`unknown lyric motion capture option: ${option}`);
     }
+  }
+  if (request.help && arguments_.length !== 1) {
+    throw new Error("--help cannot be combined with capture options");
+  }
+  if (request.listExamples && arguments_.length !== 1) {
+    throw new Error("--list-examples cannot be combined with capture options");
   }
   if (!(request.example in examples)) {
     throw new Error(`unknown lyric motion example: ${request.example}`);

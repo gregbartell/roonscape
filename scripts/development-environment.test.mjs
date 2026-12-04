@@ -175,7 +175,6 @@ function environment(context) {
     "git",
     "Xvfb",
     "dbus-daemon",
-    "xvfb-run",
     "xauth",
     "xwininfo",
     "xprop",

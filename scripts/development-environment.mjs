@@ -73,12 +73,10 @@ try {
     const result = probe(name, ["--version"]);
     if (!result.ok) required.push(result.failure);
   }
-  for (const name of ["xvfb-run", "xauth"]) {
-    if (!findExecutable(name, environment))
-      required.push(
-        `${name} is unavailable. Provision the development host; see docs/development.md.`,
-      );
-  }
+  if (!findExecutable("xauth", environment))
+    required.push(
+      "xauth is unavailable. Provision the development host; see docs/development.md.",
+    );
   required.push(
     ...nativeTestFailures(environment).map(
       (failure) =>

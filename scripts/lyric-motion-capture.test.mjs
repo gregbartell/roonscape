@@ -22,6 +22,7 @@ import {
   executeLyricMotionCapturePlan,
   expectedLyricPaintAtSeconds,
   firstRecordedInputMilliseconds,
+  listLyricMotionExamples,
   lyricMotionReviewViewports,
   parseLyricMotionCaptureRequest,
   recordingElapsedSeconds,
@@ -70,6 +71,8 @@ test("plans the maintained Reel Lift tour", () => {
 
   assert.deepEqual(request, {
     example: "reel-lift-tour",
+    help: false,
+    listExamples: false,
     output: "captures/lyrics",
     reducedAnimation: false,
     lossless: false,
@@ -114,11 +117,48 @@ test("plans the maintained Reel Lift tour", () => {
 test("capture request defaults to the smallest maintained viewport", () => {
   assert.deepEqual(parseLyricMotionCaptureRequest([]), {
     example: "reel-lift-tour",
+    help: false,
+    listExamples: false,
     output: undefined,
     reducedAnimation: false,
     lossless: false,
     resolution: { width: 1280, height: 720 },
   });
+});
+
+test("lists maintained lyric motion examples and prints help without capturing", async () => {
+  const listed = listLyricMotionExamples();
+  assert.ok(listed.includes("reel-lift-tour"));
+  assert.ok(listed.includes("progress-continuity"));
+  assert.ok(listed.includes("paused-handoff"));
+  assert.equal(
+    parseLyricMotionCaptureRequest(["--list-examples"]).listExamples,
+    true,
+  );
+  assert.equal(parseLyricMotionCaptureRequest(["--help"]).help, true);
+  assert.throws(
+    () =>
+      parseLyricMotionCaptureRequest([
+        "--list-examples",
+        "--example",
+        "reel-lift-tour",
+      ]),
+    /--list-examples cannot be combined/,
+  );
+  assert.throws(
+    () => parseLyricMotionCaptureRequest(["--help", "--lossless"]),
+    /--help cannot be combined/,
+  );
+  const { stdout: listOut } = await executeFile(process.execPath, [
+    "scripts/capture-lyrics.mjs",
+    "--list-examples",
+  ]);
+  assert.deepEqual(listOut.trim().split("\n"), listed);
+  const { stdout: helpOut } = await executeFile(process.execPath, [
+    "scripts/capture-lyrics.mjs",
+    "--help",
+  ]);
+  assert.match(helpOut, /--list-examples/);
 });
 
 test("maintains the complete peer viewport review matrix", () => {
