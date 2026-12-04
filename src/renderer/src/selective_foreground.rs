@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    Presentation, PresentationPalette, PresentationStatus, PresentationStatusEmphasis,
+    IdentityNames, Presentation, PresentationPalette, PresentationStatus,
+    PresentationStatusEmphasis,
 };
 
 use crate::qt_window::{Color, Field, Rect, Scene, Sprite};
@@ -157,6 +158,19 @@ impl<'window> SelectiveForeground<'window> {
         for state in &mut self.fields {
             state.reflow = Reflow::Retained;
         }
+    }
+
+    pub fn displayed_identity(&self) -> Option<IdentityNames<&str>> {
+        let name = |field| {
+            self.fields.iter().find_map(|state| match &state.displayed {
+                FieldValue::Text(Some(name)) if state.field == field => Some(name.as_str()),
+                _ => None,
+            })
+        };
+        Some(IdentityNames {
+            tracked_output: name(Field::Output)?,
+            tracked_zone: name(Field::Zone)?,
+        })
     }
 
     /// The supplied scene contains only prepared content. A departure may finish

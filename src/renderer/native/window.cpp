@@ -308,6 +308,7 @@ struct RsWindow {
     std::unique_ptr<QGuiApplication> application;
     std::unique_ptr<Window> window;
     std::unique_ptr<Animation> animation;
+    QTimer *renderWake = nullptr;
     SceneItem *item = nullptr;
     std::shared_ptr<UploadWorker> worker;
     std::shared_ptr<Scene> pending, current;
@@ -341,6 +342,10 @@ struct RsWindow {
         application->setDesktopFileName("io.roonscape.Renderer");
         worker = std::make_shared<UploadWorker>(QOpenGLContext::globalShareContext());
         window = std::make_unique<Window>(callbacks);
+        renderWake = new QTimer(window.get());
+        renderWake->setSingleShot(true);
+        renderWake->setTimerType(Qt::PreciseTimer);
+        QObject::connect(renderWake,&QTimer::timeout,window.get(),[this] { window->update(); });
         window->setTitle("RoonScape");
         window->setColor(Qt::black);
         window->resize(int(width),int(height));
@@ -612,6 +617,12 @@ void rs_window_render_animate(RsWindow *window,bool active) {
     window->animationWanted.store(active,std::memory_order_release);
     // A later GUI request can supersede this queued render-thread request.
     QMetaObject::invokeMethod(window->window.get(),[window] { rs_window_apply_animation(window); },Qt::QueuedConnection);
+}
+void rs_window_render_wake_after(RsWindow *window,int32_t milliseconds) {
+    QMetaObject::invokeMethod(window->window.get(),[window,milliseconds] {
+        if (milliseconds < 0) window->renderWake->stop();
+        else window->renderWake->start(milliseconds);
+    },Qt::QueuedConnection);
 }
 void rs_window_timer(RsWindow *window,uint32_t milliseconds,int32_t event) {
     auto *timer=new QTimer(window->window.get());

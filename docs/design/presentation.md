@@ -410,6 +410,23 @@ keeping every position inside the available field. Playing and Starting remain
 at full opacity and their normal position. This OLED-safe behavior is a
 product capability configured through Display Configuration.
 
+The Now Playing identity row holds at full opacity for 10 seconds, then fades
+to zero over one second. The hold starts when Now Playing first appears after
+Renderer startup, when it returns after Disconnected, Output unavailable, or
+Pairing required, or when the displayed Tracked Output or Tracked Zone name
+changes. Each trigger starts a fresh hold at full row opacity. Brief outages
+count even if Now Playing returns before the unavailable presentation appears.
+Routine Now Playing Transitions with the same names, playback state changes,
+seeks, and Lyric Composition Transitions leave the hold or fade on its schedule.
+
+The unified footer reserves the identity row's height at every opacity, keeping
+progress, indeterminate activity, and the Lyric Reel's lower fade boundary in
+place. Reduced animation hides the row in one step at the end of the hold.
+The Renderer wakes at the hold deadline and requests continuous frames for the
+row only during its fade. Static Fixture Mode keeps the row at full opacity.
+Full-field Presentations keep their applicable identities visible, subject to
+inactivity dimming.
+
 Only the complete Starting ring rotates, using a 1.8-second linear revolution;
 all other Presentation Status symbols remain static. The indeterminate
 activity waveform is separate from Presentation Status and scales its bars
@@ -435,8 +452,9 @@ transitions while keeping timing and progress live.
 A Now Playing Transition enters Now Playing from a Full-field Presentation or
 replaces a track. Between Now Playing presentations, compare the displayed Title,
 Artist, Album, Presentation Status, Output, and Zone independently against actual
-incoming values. Retain unchanged text, identity labels, and separators at full
-visibility. Missing incoming values clear the corresponding outgoing content.
+incoming values. Retain unchanged text, identity labels, and separators through
+the transition. The identity row shares its own visibility across tracks.
+Missing incoming values clear the corresponding outgoing content.
 Fade only changed text out over 225 ms, replace it while invisible, and reveal
 it over 225 ms together with changed artwork and its background. Fields changing
 together share these phases. Identical artwork remains continuously visible.

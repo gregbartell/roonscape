@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    NowPlayingLayout, Presentation, PresentationActivity, PresentationPalette, PresentationStatus,
+    Availability, IdentityRowVisibility, NowPlayingIdentityRow, NowPlayingLayout, Presentation,
+    PresentationActivity, PresentationBehavior, PresentationPalette, PresentationStatus,
     PresentationStatusSymbol, ReplacementFade,
 };
 
 use crate::lyric_motion::LyricMotion;
 use crate::prepared_presentation::{PreparedContent, PreparedPresentation};
-use crate::qt_window::{Graphic, Scene};
+use crate::qt_window::{Field, Graphic, Scene};
 use crate::scene::{self, Foreground};
 
 #[path = "selective_foreground.rs"]
@@ -179,6 +180,8 @@ pub(crate) struct NativeView<'window> {
     prepared: PreparedPresentation<'window>,
     latest: Presentation,
     fields: SelectiveForeground<'window>,
+    identity_row: NowPlayingIdentityRow,
+    identity_visibility: IdentityRowVisibility,
     pending_activity: Option<
         Option<(
             crate::text_preparation::PreparedText<'window>,
@@ -200,7 +203,19 @@ pub(crate) struct NativeView<'window> {
 }
 
 impl<'window> NativeView<'window> {
-    pub fn new(prepared: PreparedPresentation<'window>, revision: u64) -> Self {
+    pub fn new(
+        prepared: PreparedPresentation<'window>,
+        revision: u64,
+        behavior: PresentationBehavior,
+    ) -> Self {
+        Self::with_identity_row(prepared, revision, NowPlayingIdentityRow::new(behavior))
+    }
+
+    fn with_identity_row(
+        prepared: PreparedPresentation<'window>,
+        revision: u64,
+        identity_row: NowPlayingIdentityRow,
+    ) -> Self {
         let lyrics = match &prepared.presentation {
             Presentation::NowPlaying(value) => value.lyrics.as_deref(),
             _ => None,
@@ -208,6 +223,8 @@ impl<'window> NativeView<'window> {
         Self {
             latest: prepared.presentation.clone(),
             fields: SelectiveForeground::new(&prepared.presentation),
+            identity_row,
+            identity_visibility: IdentityRowVisibility::Visible,
             pending_activity: None,
             graphics: Graphics::Single(Box::new(prepared.clone())),
             status: ReplacementFade::new(status(&prepared.presentation)),
@@ -270,7 +287,7 @@ impl<'window> NativeView<'window> {
             &self.graphics.current().presentation,
             &prepared.presentation,
         );
-        let mut incoming = Self::new(prepared, revision);
+        let mut incoming = Self::with_identity_row(prepared, revision, self.identity_row.clone());
         if selective {
             incoming.progress = std::mem::take(&mut self.progress);
             incoming.persistent_progress = true;
@@ -378,6 +395,10 @@ impl<'window> NativeView<'window> {
     pub fn update(&mut self, presentation: &Presentation, revision: u64) {
         self.latest = presentation.clone();
         self.revision = revision;
+    }
+
+    pub fn observe_availability(&mut self, availability: Availability) {
+        self.identity_row.observe_availability(availability);
     }
 
     pub fn render(&mut self, now: Duration, animated: bool) -> Scene<'window> {
@@ -515,10 +536,40 @@ impl<'window> NativeView<'window> {
                 lyrics: Some(&lyric_frame),
             },
         );
-        if matches!(presentation, Presentation::NowPlaying(_)) {
-            let palette = self.palette(now);
-            self.fields
-                .apply(&mut scene, &presentation, now, animated, palette);
+        match &presentation {
+            Presentation::NowPlaying(_) => {
+                let palette = self.palette(now);
+                self.fields
+                    .apply(&mut scene, &presentation, now, animated, palette);
+                let displayed_names = if self.departure.is_none() {
+                    self.fields.displayed_identity()
+                } else {
+                    None
+                };
+                self.identity_visibility =
+                    self.identity_row
+                        .visibility_at(now, animated, displayed_names);
+                let opacity = self.identity_visibility.opacity();
+                if opacity < 1.0 {
+                    for sprite in &mut scene.sprites {
+                        if matches!(
+                            sprite.field,
+                            Some(
+                                Field::OutputLabel
+                                    | Field::Output
+                                    | Field::ZoneLabel
+                                    | Field::Zone
+                                    | Field::Separator
+                            )
+                        ) {
+                            sprite.geometry.color.alpha *= opacity;
+                        }
+                    }
+                }
+            }
+            Presentation::FullField(_) => {
+                self.identity_visibility = IdentityRowVisibility::Visible;
+            }
         }
         if let Some(text) = &self.prepared.diagnostics {
             scene::diagnostics(&mut scene, text, self.palette(now), self.prepared.viewport);
@@ -538,7 +589,10 @@ impl<'window> NativeView<'window> {
     }
 
     pub fn active(&self, now: Duration) -> bool {
-        self.departure.is_some()
+        matches!(
+            self.identity_visibility,
+            IdentityRowVisibility::Fading { .. }
+        ) || self.departure.is_some()
             || self.reveal.is_some()
             || self.graphics.active()
             || self.fields.active()
@@ -546,6 +600,13 @@ impl<'window> NativeView<'window> {
             || self.timing.is_active()
             || self.progress.active(now)
             || self.lyrics.is_active_at(now)
+    }
+
+    pub fn identity_wakeup(&self) -> Option<Duration> {
+        match self.identity_visibility {
+            IdentityRowVisibility::Held { until } => Some(until),
+            _ => None,
+        }
     }
 
     pub fn lyrics_ready(&self, presentation: &Presentation) -> bool {

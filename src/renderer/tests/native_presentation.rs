@@ -27,12 +27,13 @@ mod text_preparation;
 
 use gtk::prelude::*;
 use native_view::NativeView;
-use prepared_presentation::{PreparedContent, PresentationPreparation};
+use prepared_presentation::{PreparedContent, PreparedPresentation, PresentationPreparation};
 use qt_window::{Scene, SpriteKind, Window};
 use roonscape_renderer::{
-    NowPlayingTitleFace, Presentation, PresentationPalette, PresentationStatusSymbol, Rgb,
-    TypographySelection, Viewport, load_oled_protection_configuration, parse_snapshot,
-    presentation_from_snapshot, register_packaged_fallback_fonts, select_capture_typography,
+    NowPlayingTitleFace, Presentation, PresentationBehavior, PresentationPalette,
+    PresentationStatusSymbol, Rgb, TypographySelection, Viewport,
+    load_oled_protection_configuration, parse_snapshot, presentation_from_snapshot,
+    register_packaged_fallback_fonts, select_capture_typography,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -55,6 +56,9 @@ fn fixture(name: &str) -> Presentation {
     )
     .unwrap();
     presentation_from_snapshot(&parse_snapshot(&source).unwrap()).unwrap()
+}
+fn dynamic_view(prepared: PreparedPresentation<'_>, revision: u64) -> NativeView<'_> {
+    NativeView::new(prepared, revision, PresentationBehavior::Dynamic)
 }
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
@@ -85,7 +89,7 @@ fn transitions(preparation: &mut PresentationPreparation<'_>, repository: &Path)
     let prepared = preparation
         .prepare(&playing, viewport, repository, true)
         .unwrap();
-    let mut view = NativeView::new(prepared, 1);
+    let mut view = dynamic_view(prepared, 1);
     close(progress_alpha(&view.render(ms(0), true)), 1.0);
     view.begin_departure(&fixture("disconnected"), ms(10), true);
     // Invisible destinations inherit the original departure deadline.
@@ -219,7 +223,7 @@ fn lyrics(preparation: &mut PresentationPreparation<'_>, repository: &Path) {
         reel.cues.contains_key(&101),
         "blank runs must not consume the prepared context budget"
     );
-    let mut view = NativeView::new(prepared, 1);
+    let mut view = dynamic_view(prepared, 1);
     assert!(view.lyrics_ready(&presentation));
     let mut destination = presentation.clone();
     if let Presentation::NowPlaying(value) = &mut destination {
@@ -852,7 +856,7 @@ fn compatible_content(preparation: &mut PresentationPreparation<'_>, repository:
     let prepared = preparation
         .prepare(&playing, viewport, repository, true)
         .unwrap();
-    let mut view = NativeView::new(prepared, 1);
+    let mut view = dynamic_view(prepared, 1);
     view.render(ms(0), true);
     let incoming = fixture("playing");
     let prepared = preparation
@@ -1076,7 +1080,7 @@ fn palette_surfaces(preparation: &mut PresentationPreparation<'_>, repository: &
                 )
             })
             .collect::<Vec<_>>();
-        let mut view = NativeView::new(prepared.clone(), 1);
+        let mut view = dynamic_view(prepared.clone(), 1);
         let scene = view.render(ms(0), false);
         for (identity, expected) in metadata {
             let sprite = scene
@@ -1249,7 +1253,7 @@ fn disabling_animation_settles_active_graphics(
         .prepare(&light, viewport, repository, true)
         .unwrap();
     let destination = next.artwork.as_ref().unwrap().identity();
-    let mut view = NativeView::new(first, 1);
+    let mut view = dynamic_view(first, 1);
     view.install(next.clone(), ms(0), true);
     view.update(&light, 2);
     assert!(view.render(ms(100), true).graphics.len() > 1);
@@ -1411,7 +1415,7 @@ fn retained_track_fields(preparation: &mut PresentationPreparation<'_>, reposito
         .prepare(&playing, viewport, repository, true)
         .unwrap();
     let identity_color = prepared.palette.identity_name_text();
-    let mut view = NativeView::new(prepared, 1);
+    let mut view = dynamic_view(prepared, 1);
     let initial = view.render(ms(0), true);
     let mut incoming = playing.clone();
     if let Presentation::NowPlaying(value) = &mut incoming {
@@ -1512,7 +1516,7 @@ fn interrupted_fields(preparation: &mut PresentationPreparation<'_>, repository:
     use qt_window::Field;
     let viewport = Viewport::new(1280, 720);
     let playing = fixture("playing");
-    let mut view = NativeView::new(
+    let mut view = dynamic_view(
         preparation
             .prepare(&playing, viewport, repository, true)
             .unwrap(),
@@ -1594,7 +1598,7 @@ fn departing_fields_follow_palette(
         .prepare(&playing, viewport, repository, true)
         .unwrap();
     let source_palette = first.palette;
-    let mut view = NativeView::new(first, 1);
+    let mut view = dynamic_view(first, 1);
     view.render(ms(0), true);
     let mut incoming = fixture("light-artwork");
     if let (Presentation::NowPlaying(value), Presentation::NowPlaying(old)) =
@@ -1648,7 +1652,7 @@ fn interrupted_full_field_boundaries(
     let viewport = Viewport::new(1280, 720);
     let full = fixture("disconnected");
     let playing = fixture("playing");
-    let mut view = NativeView::new(
+    let mut view = dynamic_view(
         preparation
             .prepare(&full, viewport, repository, true)
             .unwrap(),
@@ -1720,7 +1724,7 @@ fn delayed_reveal_uses_one_clock(preparation: &mut PresentationPreparation<'_>, 
     if let Presentation::NowPlaying(value) = &mut incoming {
         value.title = Some("New artwork and Title".into());
     }
-    let mut view = NativeView::new(
+    let mut view = dynamic_view(
         preparation
             .prepare(&playing, viewport, repository, true)
             .unwrap(),
@@ -1758,7 +1762,7 @@ fn partial_removal_preserves_field_spacing(
     use qt_window::Field;
     let viewport = Viewport::new(1280, 720);
     let playing = fixture("long-metadata");
-    let mut view = NativeView::new(
+    let mut view = dynamic_view(
         preparation
             .prepare(&playing, viewport, repository, true)
             .unwrap(),
@@ -1807,7 +1811,7 @@ fn identity_reflow_waits_for_invisible_replacement(
         value.tracked_output =
             "A very long physical output name filling its allocated width".into();
     }
-    let mut view = NativeView::new(
+    let mut view = dynamic_view(
         preparation
             .prepare(&playing, viewport, repository, true)
             .unwrap(),
@@ -1845,6 +1849,171 @@ fn identity_reflow_waits_for_invisible_replacement(
     }
 }
 
+fn identity_row_fades_without_moving_progress(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let mut view = dynamic_view(
+        preparation
+            .prepare(
+                &fixture("paused"),
+                Viewport::new(1280, 720),
+                repository,
+                true,
+            )
+            .unwrap(),
+        1,
+    );
+    let progress_top = |scene: &Scene<'_>| {
+        scene
+            .sprites
+            .iter()
+            .find(|sprite| sprite.geometry.kind == SpriteKind::Progress)
+            .unwrap()
+            .geometry
+            .bounds
+            .y
+    };
+    let first = view.render(ms(4_000), true);
+    let top = progress_top(&first);
+    for (time, opacity, wakeup, active) in [
+        (13_999, 1.0, Some(ms(14_000)), false),
+        (14_000, 1.0, None, true),
+        (14_250, 0.75, None, true),
+        (14_500, 0.5, None, true),
+        (14_750, 0.25, None, true),
+        (15_000, 0.0, None, false),
+        (16_000, 0.0, None, false),
+    ] {
+        let frame = view.render(ms(time), true);
+        close(progress_top(&frame), top);
+        assert_identity_alpha(&frame, opacity);
+        assert_eq!(view.identity_wakeup(), wakeup);
+        assert_eq!(view.active(ms(time)), active);
+    }
+}
+
+fn assert_identity_alpha(scene: &Scene<'_>, opacity: f32) {
+    use qt_window::Field;
+
+    for field in [
+        Field::OutputLabel,
+        Field::Output,
+        Field::Separator,
+        Field::ZoneLabel,
+        Field::Zone,
+    ] {
+        let sprite = scene
+            .sprites
+            .iter()
+            .find(|sprite| sprite.field == Some(field))
+            .unwrap();
+        close(sprite.geometry.color.alpha, opacity);
+    }
+}
+
+fn hidden_identity_stays_hidden_during_reduced_animation_departure(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let viewport = Viewport::new(1280, 720);
+    let paused = fixture("paused");
+    let mut view = dynamic_view(
+        preparation
+            .prepare(&paused, viewport, repository, true)
+            .unwrap(),
+        1,
+    );
+    view.render(ms(0), false);
+    assert_identity_alpha(&view.render(ms(10_000), false), 0.0);
+
+    let mut renamed = paused;
+    let Presentation::NowPlaying(value) = &mut renamed else {
+        panic!("Now Playing");
+    };
+    value.tracked_zone = "Living Room + Kitchen".into();
+    view.begin_departure(&renamed, ms(11_000), false);
+    assert_identity_alpha(&view.render(ms(11_000), false), 0.0);
+    assert_identity_alpha(&view.render(ms(13_000), false), 0.0);
+    view.replace(
+        preparation
+            .prepare(&renamed, viewport, repository, true)
+            .unwrap(),
+        &renamed,
+        2,
+        ms(13_500),
+        false,
+    );
+    assert_identity_alpha(&view.render(ms(13_500), false), 1.0);
+    assert_eq!(view.identity_wakeup(), Some(ms(23_500)));
+    assert_identity_alpha(&view.render(ms(23_500), false), 0.0);
+
+    view.begin_departure(&fixture("disconnected"), ms(24_000), false);
+    assert_identity_alpha(&view.render(ms(24_000), false), 0.0);
+}
+
+fn routine_now_playing_updates_do_not_reveal_the_identity_row(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let viewport = Viewport::new(1280, 720);
+    let paused = fixture("paused");
+    let mut view = dynamic_view(
+        preparation
+            .prepare(&paused, viewport, repository, true)
+            .unwrap(),
+        1,
+    );
+    view.render(ms(0), true);
+    let mut next = paused.clone();
+    let Presentation::NowPlaying(value) = &mut next else {
+        panic!("Now Playing");
+    };
+    value.title = Some("Next song".into());
+    view.begin_departure(&next, ms(10_100), true);
+    assert_identity_alpha(&view.render(ms(10_100), true), 0.9);
+    view.replace(
+        preparation
+            .prepare(&next, viewport, repository, true)
+            .unwrap(),
+        &next,
+        2,
+        ms(10_325),
+        true,
+    );
+    assert_identity_alpha(&view.render(ms(10_500), true), 0.5);
+    assert_identity_alpha(&view.render(ms(11_000), true), 0.0);
+
+    let mut playing = fixture("playing");
+    let Presentation::NowPlaying(value) = &mut playing else {
+        panic!("Now Playing");
+    };
+    value.title = Some("Next song".into());
+    value.playback_position_seconds = Some(50.0);
+    view.update(&playing, 3);
+    assert_identity_alpha(&view.render(ms(11_250), true), 0.0);
+
+    let lyrics = fixture("lyrics-reel-capacity");
+    let Presentation::NowPlaying(value) = &mut playing else {
+        panic!("Now Playing");
+    };
+    let Presentation::NowPlaying(lyrics) = lyrics else {
+        panic!("Now Playing");
+    };
+    value.lyrics = lyrics.lyrics;
+    value.lyrics_known = true;
+    view.install(
+        preparation
+            .prepare(&playing, viewport, repository, true)
+            .unwrap(),
+        ms(12_000),
+        true,
+    );
+    view.update(&playing, 4);
+    assert_identity_alpha(&view.render(ms(12_250), true), 0.0);
+    assert_identity_alpha(&view.render(ms(13_000), true), 0.0);
+}
+
 fn continuous_progress(preparation: &mut PresentationPreparation<'_>, repository: &Path) {
     let viewport = Viewport::new(1280, 720);
     let mut outgoing = fixture("playing");
@@ -1857,7 +2026,7 @@ fn continuous_progress(preparation: &mut PresentationPreparation<'_>, repository
         .prepare(&outgoing, viewport, repository, true)
         .unwrap();
     let old_palette = first.palette;
-    let mut view = NativeView::new(first, 1);
+    let mut view = dynamic_view(first, 1);
     view.render(ms(0), true);
     let mut incoming = fixture("light-artwork");
     if let Presentation::NowPlaying(value) = &mut incoming {
@@ -2125,6 +2294,9 @@ fn main() {
     delayed_reveal_uses_one_clock(&mut preparation, repository);
     partial_removal_preserves_field_spacing(&mut preparation, repository);
     identity_reflow_waits_for_invisible_replacement(&mut preparation, repository);
+    identity_row_fades_without_moving_progress(&mut preparation, repository);
+    hidden_identity_stays_hidden_during_reduced_animation_departure(&mut preparation, repository);
+    routine_now_playing_updates_do_not_reveal_the_identity_row(&mut preparation, repository);
     palette_surfaces(&mut preparation, repository);
     fitted_text(&text_preparation::TextPreparation::new(
         typography,

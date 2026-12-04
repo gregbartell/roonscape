@@ -5,6 +5,7 @@ mod display_configuration;
 mod fixture_navigation;
 mod frame_pacing;
 mod gradient;
+mod identity_row;
 mod ipc;
 mod keyboard;
 mod layout;
@@ -36,6 +37,7 @@ pub use display_configuration::{
 pub use fixture_navigation::FixtureNavigation;
 pub use frame_pacing::FramePacing;
 pub use gradient::{NowPlayingGradient, NowPlayingGradientCacheKey, NowPlayingGradientLookup};
+pub use identity_row::{IdentityNames, IdentityRowVisibility, NowPlayingIdentityRow};
 pub use ipc::{
     ConnectionState, SnapshotEvent, SnapshotReader, SnapshotSocketError, SnapshotSubscription,
     read_snapshot_from_socket,

@@ -283,6 +283,7 @@ unsafe extern "C" {
     fn rs_window_wake(window: *mut NativeWindow);
     fn rs_window_animate(window: *mut NativeWindow, active: bool);
     fn rs_window_render_animate(window: *mut NativeWindow, active: bool);
+    fn rs_window_render_wake_after(window: *mut NativeWindow, milliseconds: i32);
     fn rs_window_watch(window: *mut NativeWindow, fd: i32, event: i32);
     fn rs_window_size(window: *mut NativeWindow, width: *mut u32, height: *mut u32);
     fn rs_window_scale(window: *mut NativeWindow) -> f64;
@@ -586,6 +587,12 @@ impl RenderFrame {
     }
     pub fn animate(&self, active: bool) {
         unsafe { rs_window_render_animate(self.native.as_ptr(), active) };
+    }
+    pub fn wake_after(&self, delay: Option<std::time::Duration>) {
+        let milliseconds = delay.map_or(-1, |delay| {
+            delay.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32
+        });
+        unsafe { rs_window_render_wake_after(self.native.as_ptr(), milliseconds) };
     }
     pub fn quit(&self) {
         unsafe { rs_window_quit(self.native.as_ptr()) };

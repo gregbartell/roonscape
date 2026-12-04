@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gtk::prelude::*;
 use roonscape_renderer::{
-    CaptureControl, CaptureControlEvent, ConnectionState, FixtureNavigation, FramePacing,
-    InactivityLayout, PaintedFixtureSelection, Presentation, PresentationBehavior,
+    Availability, CaptureControl, CaptureControlEvent, ConnectionState, FixtureNavigation,
+    FramePacing, InactivityLayout, PaintedFixtureSelection, Presentation, PresentationBehavior,
     PresentationState, PresentationTime, PresentationUpdate, RendererAction, RendererKey,
     RendererKeyboard, SnapshotEvent, SnapshotSubscription, Viewport, classify_presentation_update,
     register_packaged_fallback_fonts, select_capture_typography, select_typography,
@@ -203,6 +203,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         dirty: true,
         motion: false,
         animating: false,
+        identity_wakeup: None,
         platform_animations: true,
         last_inactivity: initial.inactivity,
         first_paint,
@@ -372,6 +373,7 @@ struct Runtime<'window> {
     dirty: bool,
     motion: bool,
     animating: bool,
+    identity_wakeup: Option<Duration>,
     platform_animations: bool,
     last_inactivity: roonscape_renderer::InactivityTransform,
     first_paint: Option<UnixStream>,
@@ -572,13 +574,26 @@ impl Runtime<'_> {
                     animated,
                 ),
                 Some(view) => view.install(prepared, self.ready_at, animated),
-                None => self.view = Some(NativeView::new(prepared, selected.revision)),
+                None => {
+                    self.view = Some(NativeView::new(
+                        prepared,
+                        selected.revision,
+                        self.configuration.behavior,
+                    ));
+                }
             }
             self.generation = selected.generation;
         }
         if let Some(view) = &mut self.view {
             view.update(&resolved, selected.revision);
             let mut scene = view.render(now, animated);
+            let identity_wakeup = view.identity_wakeup();
+            if self.identity_wakeup != identity_wakeup {
+                self.identity_wakeup = identity_wakeup;
+                frame.wake_after(
+                    identity_wakeup.map(|deadline| deadline.saturating_sub(self.clock.elapsed())),
+                );
+            }
             let inactivity = selected.frame.inactivity;
             let layout = InactivityLayout::for_viewport(self.viewport, inactivity);
             for graphic in &mut scene.graphics {
@@ -672,6 +687,7 @@ impl Runtime<'_> {
                         diagnostics.observe_snapshot(&snapshot, &self.repository);
                     }
                     let time = PresentationTime::new(now, SystemTime::now());
+                    let availability = snapshot.availability;
                     let result = if self.navigation.is_some() {
                         self.state.update_for_fixture_selection(*snapshot, time)
                     } else {
@@ -679,6 +695,8 @@ impl Runtime<'_> {
                     };
                     if let Err(error) = result {
                         eprintln!("RoonScape Renderer: {error}");
+                    } else if let Some(view) = &mut self.view {
+                        view.observe_availability(availability);
                     }
                 }
                 SnapshotEvent::ConnectionChanged(connection) => {
@@ -687,6 +705,9 @@ impl Runtime<'_> {
                     }
                     if connection == ConnectionState::Disconnected {
                         self.state.disconnect(now);
+                        if let Some(view) = &mut self.view {
+                            view.observe_availability(Availability::Disconnected);
+                        }
                     }
                 }
                 SnapshotEvent::RevisionRejected { incoming, accepted } => eprintln!(
@@ -713,6 +734,9 @@ impl WindowEvents for Runtime<'_> {
 
     fn update(&mut self, window: &Window, now: i64, viewport: Viewport, rate: u32) {
         self.refresh = rate;
+        self.dirty |= self
+            .identity_wakeup
+            .is_some_and(|deadline| self.clock.elapsed() >= deadline);
         if let Some(diagnostics) = &mut self.diagnostics {
             diagnostics.observe_frame(Duration::from_micros(now.max(0) as u64));
         }

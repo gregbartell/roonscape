@@ -50,6 +50,7 @@ void rs_window_quit(RsWindow *);
 void rs_window_wake(RsWindow *);
 void rs_window_animate(RsWindow *, bool);
 void rs_window_render_animate(RsWindow *, bool);
+void rs_window_render_wake_after(RsWindow *, int32_t milliseconds);
 void rs_window_watch(RsWindow *, int fd, int32_t event);
 double rs_window_scale(RsWindow *);
 void rs_window_size(RsWindow *, uint32_t *, uint32_t *);

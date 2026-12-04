@@ -6,6 +6,7 @@ mod display_configuration;
 mod feature_integration;
 mod fixture_navigation;
 mod full_field_layout;
+mod identity_row;
 mod inactivity_layout;
 mod keyboard;
 mod metadata_layout;
