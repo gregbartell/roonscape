@@ -208,7 +208,7 @@ test("directed discovery is cancellable before opening a socket", async () => {
   );
 });
 
-test("a temporarily unresolvable Roon Server Host keeps waiting for cancellation", async () => {
+test("a temporarily unresolvable Roon Server keeps waiting for cancellation", async () => {
   const controller = new AbortController();
   const discovery = discoverRoonServer(
     unavailableRoonServerHost,
@@ -340,7 +340,7 @@ test("a lost directed Live Mode connection stays Disconnected without rediscover
         discard: async () => undefined,
         clear: async () => undefined,
       },
-      displayConfigurationStore: {
+      configurationStore: {
         load: () => ({
           trackedOutputId: "output-studio",
           trackedOutputName: "Speaker System",

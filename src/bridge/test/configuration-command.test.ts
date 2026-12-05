@@ -4,14 +4,14 @@ import path from "node:path";
 import test from "node:test";
 
 import {
-  runDisplayConfigurationCommand,
+  runConfigurationCommand,
   type DiscoverableTrackedOutput,
-} from "../src/display-configuration-command.js";
+} from "../src/configuration-command.js";
 import {
-  FileDisplayConfigurationStore,
-  type DisplayConfiguration,
-  type DisplayConfigurationStore,
-} from "../src/display-configuration.js";
+  FileConfigurationStore,
+  type Configuration,
+  type ConfigurationStore,
+} from "../src/configuration.js";
 import { withTaskDirectory } from "./support.js";
 
 test("lists discoverable Tracked Outputs with the IDs needed for host selection", async () => {
@@ -29,7 +29,7 @@ test("lists discoverable Tracked Outputs with the IDs needed for host selection"
     },
   ];
 
-  const exitCode = await runDisplayConfigurationCommand(["list"], {
+  const exitCode = await runConfigurationCommand(["list"], {
     configurationStore: unusedConfigurationStore(),
     discoverTrackedOutputs: async () => outputs,
     writeLine: (line) => lines.push(line),
@@ -37,23 +37,23 @@ test("lists discoverable Tracked Outputs with the IDs needed for host selection"
 
   assert.equal(exitCode, 0);
   assert.deepEqual(lines, [
-    "TRACKED OUTPUT ID\tTRACKED OUTPUT\tTRACKED ZONE",
+    "OUTPUT ID\tOUTPUT\tZONE",
     "output-speaker-system\tSpeaker System\tLiving Room",
     "output-kitchen\tKitchen Speaker\tKitchen",
   ]);
 });
 
 test("saves the selected Tracked Output name without changing Roon", async () => {
-  let saved: DisplayConfiguration | undefined;
+  let saved: Configuration | undefined;
   const lines: string[] = [];
-  const configurationStore: DisplayConfigurationStore = {
+  const configurationStore: ConfigurationStore = {
     load: () => null,
     save: (configuration) => {
       saved = configuration;
     },
   };
 
-  const exitCode = await runDisplayConfigurationCommand(
+  const exitCode = await runConfigurationCommand(
     ["select", "output-speaker-system"],
     {
       configurationStore,
@@ -74,7 +74,7 @@ test("saves the selected Tracked Output name without changing Roon", async () =>
     trackedOutputName: "Speaker System",
     lyricsEnabled: true,
   });
-  assert.deepEqual(lines, ["Selected Tracked Output: output-speaker-system"]);
+  assert.deepEqual(lines, ["Selected output: output-speaker-system"]);
 });
 
 test("preserves lyrics choice and OLED protection settings when changing the Tracked Output", async () => {
@@ -85,32 +85,29 @@ test("preserves lyrics choice and OLED protection settings when changing the Tra
     layoutFlipDwellSeconds: 1200,
     darkPaletteOnly: true,
   };
-  let saved: DisplayConfiguration | undefined;
+  let saved: Configuration | undefined;
 
-  const exitCode = await runDisplayConfigurationCommand(
-    ["select", "output-library"],
-    {
-      configurationStore: {
-        load: () => ({
-          trackedOutputId: "output-speaker-system",
-          trackedOutputName: "Speaker System",
-          lyricsEnabled: false,
-          oledProtection,
-        }),
-        save: (configuration) => {
-          saved = configuration;
-        },
+  const exitCode = await runConfigurationCommand(["select", "output-library"], {
+    configurationStore: {
+      load: () => ({
+        trackedOutputId: "output-speaker-system",
+        trackedOutputName: "Speaker System",
+        lyricsEnabled: false,
+        oledProtection,
+      }),
+      save: (configuration) => {
+        saved = configuration;
       },
-      discoverTrackedOutputs: async () => [
-        {
-          trackedOutputId: "output-library",
-          trackedOutputName: "Library Speaker",
-          trackedZoneName: "Library",
-        },
-      ],
-      writeLine: () => {},
     },
-  );
+    discoverTrackedOutputs: async () => [
+      {
+        trackedOutputId: "output-library",
+        trackedOutputName: "Library Speaker",
+        trackedZoneName: "Library",
+      },
+    ],
+    writeLine: () => {},
+  });
 
   assert.equal(exitCode, 0);
   assert.deepEqual(saved, {
@@ -121,11 +118,11 @@ test("preserves lyrics choice and OLED protection settings when changing the Tra
   });
 });
 
-test("rejects an unresolved Tracked Output without replacing Display Configuration", async () => {
+test("rejects an unresolved Tracked Output without replacing Configuration", async () => {
   let saved = false;
   const lines: string[] = [];
 
-  const exitCode = await runDisplayConfigurationCommand(
+  const exitCode = await runConfigurationCommand(
     ["select", "output-unavailable"],
     {
       configurationStore: {
@@ -145,14 +142,14 @@ test("rejects an unresolved Tracked Output without replacing Display Configurati
 
   assert.equal(exitCode, 1);
   assert.equal(saved, false);
-  assert.deepEqual(lines, ["Tracked Output not found: output-unavailable"]);
+  assert.deepEqual(lines, ["Output not found: output-unavailable"]);
 });
 
 test("configures all OLED protection settings without changing other choices", async () => {
-  let saved: DisplayConfiguration | undefined;
+  let saved: Configuration | undefined;
   const lines: string[] = [];
 
-  const exitCode = await runDisplayConfigurationCommand(
+  const exitCode = await runConfigurationCommand(
     ["oled-protection", "240", "0.3", "45", "off", "true"],
     {
       configurationStore: {
@@ -184,13 +181,13 @@ test("configures all OLED protection settings without changing other choices", a
     },
   });
   assert.deepEqual(lines, [
-    "OLED protection: dim after 240s, dimmed opacity 0.3, pixel shift every 45s, layout mirroring off, dark palette only true",
+    "OLED protection: dim after 240s, dimmed opacity 0.3, pixel shift every 45s, layout flip off, dark palette only true",
   ]);
 });
 
 test("inspects effective OLED protection defaults without a saved block or file", async () => {
   await withTaskDirectory(async (taskDirectory) => {
-    const configurationStore = new FileDisplayConfigurationStore(
+    const configurationStore = new FileConfigurationStore(
       path.join(taskDirectory, "display.json"),
     );
     const args = ["oled-protection"];
@@ -201,9 +198,9 @@ test("inspects effective OLED protection defaults without a saved block or file"
       writeLine: (line: string) => lines.push(line),
     };
     const summary =
-      "OLED protection: dim after 300s, dimmed opacity 0.35, pixel shift every 60s, layout mirroring dwell 900s, dark palette only false";
+      "OLED protection: dim after 300s, dimmed opacity 0.35, pixel shift every 60s, layout flip dwell 900s, dark palette only false";
 
-    assert.equal(await runDisplayConfigurationCommand(args, dependencies), 0);
+    assert.equal(await runConfigurationCommand(args, dependencies), 0);
     assert.deepEqual(lines, [summary]);
     assert.equal(configurationStore.load(), null);
 
@@ -212,17 +209,15 @@ test("inspects effective OLED protection defaults without a saved block or file"
       trackedOutputName: "Speaker System",
       lyricsEnabled: false,
     });
-    assert.equal(await runDisplayConfigurationCommand(args, dependencies), 0);
+    assert.equal(await runConfigurationCommand(args, dependencies), 0);
     assert.deepEqual(lines, [summary, summary]);
   });
 });
 
-test("rejects invalid OLED protection arguments without rewriting Display Configuration", async () => {
+test("rejects invalid OLED protection arguments without rewriting Configuration", async () => {
   await withTaskDirectory(async (taskDirectory) => {
     const configurationFile = path.join(taskDirectory, "display.json");
-    const configurationStore = new FileDisplayConfigurationStore(
-      configurationFile,
-    );
+    const configurationStore = new FileConfigurationStore(configurationFile);
     configurationStore.save({
       trackedOutputId: "output-speaker-system",
       trackedOutputName: "Speaker System",
@@ -240,7 +235,7 @@ test("rejects invalid OLED protection arguments without rewriting Display Config
     ]) {
       const lines: string[] = [];
       assert.equal(
-        await runDisplayConfigurationCommand(["oled-protection", ...operands], {
+        await runConfigurationCommand(["oled-protection", ...operands], {
           configurationStore,
           discoverTrackedOutputs: async () => [],
           writeLine: (line) => lines.push(line),
@@ -253,11 +248,11 @@ test("rejects invalid OLED protection arguments without rewriting Display Config
   });
 });
 
-function unusedConfigurationStore(): DisplayConfigurationStore {
+function unusedConfigurationStore(): ConfigurationStore {
   return {
     load: () => null,
     save: () => {
-      throw new Error("list must not change Display Configuration");
+      throw new Error("list must not change Configuration");
     },
   };
 }

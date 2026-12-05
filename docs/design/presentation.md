@@ -8,12 +8,12 @@ part of the supported presentation range.
 
 ## Composition and hierarchy
 
-Now Playing starts in `ArtworkLeft` orientation, with artwork on the left and
+The Now Playing Screen starts in `ArtworkLeft` layout, with artwork on the left and
 the information rail on the right. In `ArtworkRight`, the information rail
 starts at the left outer gutter and the artwork square ends at the right outer
-gutter. Both orientations use the same column gap and give the artwork and its
+gutter. Both sides of Layout Flip use the same column gap and give the artwork and its
 shadow room to read as an album sleeve. The information rail has three stable
-vertical regions with compact Presentation Status, a vertically centered
+vertical regions with a compact Status Indicator, a vertically centered
 Title/Artist/Album group, and a unified footer containing progress or
 indeterminate activity followed by the Output and Zone identity row.
 
@@ -26,17 +26,17 @@ Every information role begins on one strict left rail; no Title, credit,
 status, progress, timing, activity, or identity content overhangs the gutter,
 print plate, or artwork. On ultrawide displays only the Title, Artist, and Album
 group is capped to a width of approximately 72% of viewport height. That
-musical measure remains on the strict rail, while Presentation Status,
+musical measure remains on the strict rail, while Status Indicator,
 progress or activity, timing, and identities retain the complete utility
 width.
 The capped musical metadata measure stays left-aligned in `ArtworkRight`.
 
-Presentation Status begins at a fixed responsive inset below the imaginary
+Status Indicator begins at a fixed responsive inset below the imaginary
 square artwork field's top edge. The footer sits low in the rail but is
 optically raised from the square's bottom edge. These anchors use the reserved
 square and leave clearance for foreground pixel-shift within the viewport.
 They remain stable for square, non-square, missing, and unusable artwork. Available
-Full-field Presentations use independent status-and-copy geometry and a
+Status Screens use independent status-and-copy geometry and a
 bottom-right identity anchor.
 
 Title is the dominant text. Short single-line Titles use the calm preferred
@@ -62,25 +62,25 @@ Progress or activity uses the complete rail width within a reserved timing
 slot at the top of the unified footer. The slot fits the taller timing variant
 and retains its height when timing is absent. Status and timing availability
 changes leave unchanged artwork and metadata bounds and wrapping stable,
-including during crossfades and within the Synchronized Lyric Composition.
+including during crossfades and within the Lyrics Layout.
 The identity row follows at a responsive gap and contains two compact
 inline phrases separated by a small muted dot: `OUTPUT <Tracked Output>` and
 `ZONE <Tracked Zone>`. Each semibold uppercase label uses slight positive
 tracking and shares one baseline with its name. Labels and the separator retain muted ink;
 names use a 55% sRGB interpolation from the native palette’s muted ink toward
 its focal ink. This preserves artwork-derived hue and neutral restraint while
-giving names priority over labels in both compositions and Full-field
-Presentations. Other palette roles retain their colors. The two phrases receive bounded
+giving names priority over labels in both Now Playing layouts and Status
+Screens. Other palette roles retain their colors. The two phrases receive bounded
 shares of the row, so names ellipsize independently without moving the
-separator or footer. Presentation Status, timing, and activity copy derive
+separator or footer. Status Indicator, timing, and activity copy derive
 their sizes from viewport height while preserving readable floors. Identity
 size also respects a viewport-width ceiling so ordinary names remain complete
 on tall displays. At
-3840×2160, Artist is approximately 68 px, Album 56 px, Presentation Status
+3840×2160, Artist is approximately 68 px, Album 56 px, Status Indicator
 58 px, elapsed and remaining time and both activity lines 56 px, and identity
 names 52 px. Identity labels remain subordinate at approximately 46 px, while
-the muted separator scales to approximately 10 px. Full-field Presentation
-uses its own status and identity sizes, with television-scale caps aligned to
+the muted separator scales to approximately 10 px. Status Screens
+use their own status and identity sizes, with television-scale caps aligned to
 the same utility hierarchy.
 
 The composition uses the complete landscape field without letterboxing.
@@ -90,22 +90,22 @@ The peer acceptance set is exactly 1280×720, 1600×900, 1600×1200, 1920×1200,
 2560×1080, 3840×2160, and 3840×2400; all seven viewports carry equal design
 authority.
 
-## Synchronized lyric composition
+## Lyrics Layout
 
-When the Lyric Feed supplies a relevant timed cue, the Now Playing composition
+When the Lyric Feed supplies a relevant timed cue, the Now Playing Screen
 temporarily gives the current lyric the central role. The artwork remains the
 same persistent object but yields space: its square becomes the lesser of 68%
-of viewport height and 42% of viewport width. Presentation Status and the
+of viewport height and 42% of viewport width. Status Indicator and the
 unified footer retain their vertical anchors and travel with the information rail. A compact Title/Artist
 masthead replaces the ordinary Title/Artist/Album group; Album is omitted in
-this composition.
+this layout.
 
-The Synchronized Lyric Composition follows the active Now Playing orientation.
+The Lyrics Layout follows the active Layout Flip state.
 In `ArtworkRight`, the artwork's right edge and the rail's left edge stay
 anchored to their outer gutters as the artwork square interpolates between
 ordinary and compact sizes. The Lyric Reel and compact Title and Artist use
-the wider information rail in both orientations. The masthead uses the same
-typography and truncation rules in each orientation.
+the wider information rail on both sides. The masthead uses the same
+typography and truncation rules in each side.
 
 The active Cue is the room-scale focal point on the information rail. Its first
 line lands at the fixed viewport-specific Primary Position, independently of
@@ -132,15 +132,15 @@ lower boundary. During composition travel, the upper edge follows the masthead
 while the lower fade remains above all footer activity; parent clipping must
 not truncate the fade.
 
-A settled Intentional Blank packs available earlier and upcoming nonblank
+A settled Blank Cue packs available earlier and upcoming nonblank
 cues around an empty Primary Position, even after a tall cue, using the same
 bounds, surrounding emphasis, partial-cue clipping, and edge fades as the
-nonblank Lyric Reel. Intentional Blanks retain an empty row as earlier and
+nonblank Lyric Reel. Blank Cues retain an empty row as earlier and
 upcoming context, including throughout handoffs. Consecutive blanks share one
 row and retain that arrangement without
 repeated lifts or additional empty rows, including on direct seeks. Leading blanks
-are ignored and all-blank timelines retain ordinary Now Playing. Every Cue,
-including an Intentional Blank, activates at its source timestamp. Handoffs into and out of blanks finish at their source timestamps. Short
+are ignored and all-blank timelines retain the ordinary Now Playing Screen. Every Cue,
+including a Blank Cue, activates at its source timestamp. Handoffs into and out of blanks finish at their source timestamps. Short
 intervals shorten the handoff so each cue reaches its settled endpoint on time.
 
 Cues retain their complete text in every role, with no excerpts, rendered-line
@@ -170,7 +170,7 @@ they remain stable throughout composition transitions and cue handoffs.
 
 Same-identity lyric entry and exit animate persistent artwork and information
 rail geometry in place. Title and Artist words move and resize between their native ordinary and compact
-masthead positions over 580 ms, without duplicating artwork, Presentation Status,
+masthead positions over 580 ms, without duplicating artwork, Status Indicator,
 or footer. Word occurrences retain their identities as wrapping changes; native
 shaping and truncation determine visible text at both endpoints. Omitted words
 travel toward the corresponding ellipsis while fading, or emerge from it.
@@ -195,7 +195,7 @@ semantic color transfer together with stable fitted wrapping and glyph size,
 without a missing-focus interval. Outgoing cues remain visible while their
 geometry intersects the lyric area, including handoffs into and out of
 oversized cues. Handoffs follow playback position, beginning up to 483.6 ms
-before a nonblank cue or 343.2 ms before an Intentional Blank. Position and
+before a nonblank cue or 343.2 ms before a Blank Cue. Position and
 emphasis reach their destination at the cue's timestamp. A handoff starts no
 earlier than the preceding cue's timestamp, or track position zero for the
 first cue. Pausing freezes its phase; resuming continues from that position.
@@ -205,18 +205,18 @@ Reduced animation retains the current cue's settled state until the next
 timestamp.
 
 External seeks and timeline revisions install destination-relative cue state
-directly. When Authoritative Timing relocates playback, the first frame showing
+directly. When Reported Timing relocates playback, the first frame showing
 that position also shows its lyric destination: clear the entire old reel
-outside the Synchronized Lyric Composition, or install the destination's active
-cue, Intentional Blank, or preparation state immediately. Starting before the
+outside the Lyrics Layout, or install the destination's active
+cue, Blank Cue, or preparation state immediately. Starting before the
 timing reset does not itself clear lyrics.
 
-Boundary crossings retain the 580 ms Lyric Composition Transition and metadata
+Boundary crossings retain the 580 ms Lyrics Layout transition and metadata
 movement. After a seek or restart, the lyric area may briefly be empty
-while composition geometry settles; the old passage does not linger or fade.
+while layout geometry settles; the old passage does not linger or fade.
 Natural exit after the final lyric hold rolls the reel downward. Interrupted
-composition movement retargets from its current geometry. The platform's
-reduced-animation preference and deterministic Presentation Capture behavior
+layout movement retargets from its current geometry. The platform's
+reduced-animation preference and deterministic Fixture Screenshot behavior
 suppress motion while preserving the complete Lyric Reel.
 
 ## Artwork and palette
@@ -233,7 +233,7 @@ inventing an icon or label.
 
 One solid accent print plate sits behind the visible decorated artwork
 rectangle at a deliberately misregistered responsive down-and-right offset in
-both orientations. The outer gutters leave room for the plate and shadow
+both Layout Flip states. The outer gutters leave room for the plate and shadow
 throughout the foreground pixel-shift envelope. At 3840×2160 the offset is
 approximately 24 px right and 16 px down. Supplied
 non-square artwork receives a matching non-square plate centered on the same
@@ -249,7 +249,7 @@ effects are part of the presentation.
 Usable artwork supplies the color basis for the complete presentation,
 including its background, artwork field, metadata field, text, accent,
 progress, and diagnostics roles. By default, the Renderer considers both dark
-and light palettes. Set `oledProtection.darkPaletteOnly` to `true` in Display
+and light palettes. Set `oledProtection.darkPaletteOnly` to `true` in
 Configuration to restrict selection to dark candidates while retaining
 artwork-derived hues, the foreground contrast hierarchy, and the accent print
 plate. The setting defaults to `false`. Presentations without usable artwork
@@ -280,9 +280,9 @@ artwork keeps restrained fields, text, and accents without inventing hues or
 turning weak casts into vivid colors.
 
 For the same artwork, background colors, geometry, and intensity remain
-identical in ordinary Now Playing and the Synchronized Lyric Composition.
+identical in the ordinary Now Playing Screen and the Lyrics Layout.
 The background must support both the artwork and readable lyrics from the
-outset; entering or leaving the Synchronized Lyric Composition does not
+outset; entering or leaving the Lyrics Layout does not
 retune it.
 
 The artwork-derived gradient uses stable geometry across revisions: the
@@ -305,7 +305,7 @@ Immediate distinction between the active cue and its surrounding cues takes
 priority over broader foreground hierarchy. The active cue leads the
 foreground while surrounding cues remain comfortably readable from the
 listening position. Utility information recedes. Text, print plate,
-Presentation Status, progress, and identity roles may use separate colors
+Status Indicator, progress, and identity roles may use separate colors
 where sharing would compromise this composition.
 
 Contrast ratios guide color selection and remain open to visual calibration;
@@ -325,27 +325,27 @@ portions read clearly. Do not sacrifice the remaining track's visibility
 against the surrounding field solely to reach the preferred fill-to-track
 ratio. Judge text readability separately from progress visibility.
 
-Presentation Status uses an artwork-derived accent without assigning fixed
+Status Indicator uses an artwork-derived accent without assigning fixed
 hues to playback or availability conditions. Playing and Starting use its
 full form without a glow or halo; Paused uses a muted and desaturated form.
 The status accent need not equal the print plate, progress, or active-cue
 color and must respect the foreground hierarchy. The fixed no-art palette
 supplies the same roles when artwork is unavailable. Strong color emphasis
-serves the active cue, print plate, active Presentation Status, determinate
+serves the active cue, print plate, active Status Indicator, determinate
 progress fill, and indeterminate activity according to their roles.
 
-## Presentation Status
+## Status Indicator
 
-Now Playing uses a compact, circle-free Presentation Status. Every approved
+The Now Playing Screen uses a compact, circle-free Status Indicator. Every approved
 symbol occupies the same fixed cell beside a bold uppercase label, so the
 label begins at one stable position as playback changes. There is no border,
-filled circle, glow, halo, or secondary detail. Full-field Presentation uses a
+filled circle, glow, halo, or secondary detail. Status Screens use a
 circular status treatment. Playing, Paused, Starting, and Idle use a play
 triangle, pause bars, segmented ring with center point, and rounded square
-silhouettes. Pairing required uses interlocking chain links, Disconnected uses
+silhouettes. Awaiting Roon Authorization uses interlocking chain links, Disconnected uses
 crossed Wi-Fi arcs, and Output unavailable uses a speaker followed by an `X`.
 
-Presentation Status contains only its symbol and label. Elapsed time,
+Status Indicator contains only its symbol and label. Elapsed time,
 held-time copy, preparation copy, and other secondary detail do not appear in
 the status row; determinate time remains in the progress area.
 
@@ -360,15 +360,15 @@ track is approximately 6 px high, and the gap between progress or activity and
 identities is approximately 40 px; these values scale responsively across peer
 viewports.
 
-During the existing five-second timing grace, show supported Provisional Timing
-when it supplies determinate progress. Across Now Playing replacements, retain
+During the existing five-second timing grace, show supported Estimated Timing
+when it supplies determinate progress. Across Now Playing Screen replacements, retain
 an existing rail even when incoming duration or position is unavailable, retract
 its fill toward zero, and show only supported numerals. Never borrow the outgoing
 duration. Supported incoming timing appears immediately if it arrives during
 grace, and the fill travels to its supported fraction. Without an existing rail,
 leave unsupported timing quiet.
 Starting and Playing share this grace, so entering Playing does not restart it.
-When playback begins after Idle in the same Tracked Zone, seed Provisional
+When playback begins after Idle in the same Tracked Zone, seed Estimated
 Timing at zero if position is absent; expose it only when duration is known.
 Initial subscription, reconnection, and Tracked Zone changes do not seed zero.
 After grace expires, Playing without determinate timing uses the same footer
@@ -382,19 +382,19 @@ remains present, while missing artwork uses the quiet field.
 
 ## Typography
 
-Now Playing typography is selected by role. Title uses bold, upright Sitka
-Display with normal tracking when that family is installed on the RoonScape
-Host and packaged Libre Baskerville otherwise. Artist and Album use normal
-upright IBM Plex Sans, with semibold Artist and regular Album. Presentation
-Status, progress and activity copy, timing, and identities also use packaged
+Now Playing Screen typography is selected by role. Title uses bold, upright Sitka
+Display with normal tracking when that family is installed on the host machine
+and packaged Libre Baskerville otherwise. Artist and Album use normal
+upright IBM Plex Sans, with semibold Artist and regular Album. Status
+Indicator, progress and activity copy, timing, and identities also use packaged
 IBM Plex Sans, independently of Title-face availability.
 
-Now Playing Presentation Status, timing, and identities request IBM Plex's
+Now Playing Screen Status Indicator, timing, and identities request IBM Plex's
 `wdth=96` variation through Pango. When the active face does not expose that
 axis, Pango ignores the request and leaves the text at normal width; RoonScape
 never applies synthetic geometric compression.
 
-Full-field Presentation atomically selects Palatino Linotype with Segoe UI
+Status Screens atomically select Palatino Linotype with Segoe UI
 when both host-provided families are available, and packaged Libre Baskerville
 with IBM Plex Sans otherwise. Diagnostics uses the utility-family selection.
 The packaged faces require neither a network request nor a global
@@ -410,11 +410,11 @@ frozen between timing updates while Paused. Status and timing updates retain unc
 position in the current composition. Replacement text in the same space fades
 out completely before its replacement fades in; determinate timing appears
 immediately when available, then numeric progress advances in place.
-A transition to a Full-field Presentation retires outgoing text,
+A transition to a Status Screen retires outgoing text,
 crossfades the background with text absent, then fades replacement text in.
 Availability loss and disconnection retain that sequence. Now Playing
-Transitions follow the coordinated reveal below; Presentation Status changes
-and Lyric Composition Transitions retain their separate treatments.
+Transitions follow the coordinated reveal below; Status Indicator changes
+and Lyrics Layout transitions retain their separate treatments.
 
 Paused, Idle, and unavailable presentations dim to
 `oledProtection.inactivityDimmedOpacity` after
@@ -431,31 +431,31 @@ current offset and cadence. The artwork, border, shadow, print plate, and all
 foreground sprites move together within the layout's existing clearance.
 The gradient or solid background stays fixed and fills the entire viewport.
 
-The Renderer accumulates monotonic display time on the current Now Playing
-orientation, including Paused and Starting with content. Full-field
-Presentations pause the dwell clock, including when unavailable artwork
-leaves too little content for Now Playing. Once that time reaches
+The Renderer accumulates monotonic display time on the current Layout Flip
+side, including Paused and Starting with content. Status Screens
+pause the dwell clock, including when unavailable artwork
+leaves too little content for the Now Playing Screen. Once that time reaches
 `oledProtection.layoutFlipDwellSeconds` (900 seconds by default), the next
-Now Playing Transition swaps the orientation and resets the dwell. Compatible
-same-track updates, artwork refreshes, seeks, and Lyric Composition Transitions
-leave the orientation in place. A `null` dwell disables the swap. Full-field
-Presentations retain their centered layout, and Static Fixture Mode defaults
+Now Playing Transition triggers a Layout Flip and resets the dwell. Compatible
+same-track updates, artwork refreshes, seeks, and Lyrics Layout transitions
+leave the current side in place. A `null` dwell disables Layout Flip. Status
+Screens retain their centered layout, and Static Fixture Mode defaults
 to `ArtworkLeft`.
 
-The `OUTPUT · ZONE` identity row enters Now Playing fully visible, with the
-timing slot raised. This starts a fresh 10-second hold on the first Now Playing
-after Renderer startup or on entry from a painted Full-field Presentation,
+The `OUTPUT · ZONE` identity row enters the Now Playing Screen fully visible, with the
+timing slot raised. This starts a fresh 10-second hold on the first Now Playing Screen
+after Renderer startup or on entry from a painted Status Screen,
 including Idle and Starting without content. An unpainted Idle or Starting
 between tracks preserves the row's visibility and the timing slot's position.
-Brief outages also start a fresh hold, even when Now Playing returns before
-the unavailable presentation is painted.
+Brief outages also start a fresh hold, even when the Now Playing Screen returns before
+the unavailable screen is painted.
 
 At the end of the hold, the identity row fades out over 500 ms. The timing
 slot then slides down over 500 ms with cubic ease-in-out until its bottom
 occupies the raised optical baseline previously used by the identity row.
-The entire slot moves in both ordinary Now Playing and the Synchronized Lyric
-Composition. It carries the progress bar and elapsed and remaining timestamps,
-or the Presentation Activity waveform and copy. Ordinary Title, Artist, and
+The entire slot moves in both the ordinary Now Playing Screen and the Lyrics
+Layout. It carries the progress bar and elapsed and remaining timestamps,
+or the indeterminate activity waveform and copy. Ordinary Title, Artist, and
 Album keep their vertical positions and fitting. The Lyric Reel's lower clip
 and bottom fade follow the progress bar top with the same lyric margin so
 more upcoming cues can appear. The Primary Position and cue fitting stay fixed.
@@ -466,19 +466,19 @@ identity row fades in over 500 ms. The 10-second hold begins once both names
 are fully visible. A name change during hiding reverses the current fade or
 slide from its current position. Timing movement and visible identity text
 never overlap. Routine Now Playing Transitions with the same names, playback
-state changes, seeks, and Lyric Composition Transitions preserve the identity
+state changes, seeks, and Lyrics Layout transitions preserve the identity
 row and timing motion.
 
 The Renderer schedules a wakeup at the end of the hold and requests continuous
 frames for the footer only during a fade or slide. Reduced animation changes
 directly between the raised visible and lowered hidden positions. Static
 Fixture Mode keeps the identity row visible and the timing slot raised.
-Full-field Presentations keep their applicable identities visible, subject to
+Status Screens keep their applicable identities visible, subject to
 inactivity dimming.
 
 Only the complete Starting ring rotates, using a 1.8-second linear revolution;
-all other Presentation Status symbols remain static. The indeterminate
-activity waveform is separate from Presentation Status and scales its bars
+all other Status Indicator symbols remain static. The indeterminate
+activity waveform is separate from Status Indicator and scales its bars
 toward 28% on an approximately 1.1-second alternating ease-in-out cycle with
 staggered phases. The platform's reduced-animation preference leaves Starting
 and the waveform on stable, meaningful frames without removing the activity or
@@ -499,16 +499,16 @@ animated transitions while keeping timing, progress, and pixel-shift live.
 
 ### Now Playing Transitions and content updates
 
-A Now Playing Transition enters Now Playing from a Full-field Presentation or
-replaces a track. An orientation flip fades the entire outgoing foreground
+A Now Playing Transition enters the Now Playing Screen from a Status Screen or
+replaces a track. A Layout Flip fades the entire outgoing foreground
 over 225 ms, including the artwork, print plate, unchanged metadata,
-Presentation Status, progress rail, and any visible identity row. The layout
+Status Indicator, progress rail, and any visible identity row. The layout
 switches while the foreground is invisible. The incoming foreground and its
 mirrored gradient reveal together over 225 ms. Reduced animation applies the
-incoming orientation immediately.
+incoming Layout Flip immediately.
 
-For transitions that keep the orientation, compare the displayed Title,
-Artist, Album, Presentation Status, Output, and Zone independently against actual
+For transitions that keep the same Layout Flip side, compare the displayed Title,
+Artist, Album, Status Indicator, Output, and Zone independently against actual
 incoming values. Retain unchanged text, identity labels, and separators through
 the transition. The identity row shares its own visibility across tracks.
 Missing incoming values clear the corresponding outgoing content.
@@ -516,30 +516,30 @@ Fade only changed text out over 225 ms, replace it while invisible, and reveal
 it over 225 ms together with changed artwork and its background. Fields changing
 together share these phases. Identical artwork remains continuously visible.
 Incoming timing and lyric motion remain live throughout the reveal. When the
-orientation and lyric timeline stay the same, the Lyric Reel stays fully
+Layout Flip side and lyric timeline stay the same, the Lyric Reel stays fully
 visible through departure and reveal. If a compatible track's timeline is
 briefly unavailable during a group change, the displayed reel stays visible
 during lyric discovery grace and any in-flight Reel Lift finishes as playback
 advances. Different lyric timelines fade during track replacement and when
 lyric discovery supplies a different timeline.
-On entry from a Full-field Presentation, the identity row is visible from
-the first Now Playing frame, including when orientation flips. A replacement
+On entry from a Status Screen, the identity row is visible from
+the first Now Playing Screen frame, including on a Layout Flip. A replacement
 that interrupts this entry fades the identity row from its visible opacity.
 This early entry is an exception to the coordinated incoming reveal described in the
 [layered compositing decision](../adr/0004-use-layered-compositing-for-now-playing-transitions.md).
 
 Smoothly reposition retained text over the reveal when new wrapping, fitting, or
-composition geometry changes its bounds. Move incoming text bounds with it so
+layout geometry changes its bounds. Move incoming text bounds with it so
 fields remain separated throughout the reveal. Interpolate visible foreground colors
 with the artwork palette, including during interrupted reveals, so retained
 content never exposes an abrupt palette switch.
 
 The Renderer presents received content with fallbacks and adds no wait for
-missing content. The Bridge holds a pending Presentation Snapshot during artwork
+missing content. The Bridge holds a pending Playback Snapshot during artwork
 retrieval and publishes it with artwork on success or a fallback on failure.
 
 Measure artwork reveal delay from the point when the Renderer has both artwork
-data and its corresponding Presentation Snapshot to the first displayed frame
+data and its corresponding Playback Snapshot to the first displayed frame
 that reveals the artwork:
 
 - An artwork-only update reveals the artwork within 100 ms.
@@ -547,7 +547,7 @@ that reveals the artwork:
   most 100 ms of additional preparation delay before the coordinated reveal.
   Preparation may overlap departure; the incoming fade duration is separate.
 
-During preparation, lyrics, progress, Presentation Status, and ongoing animations
+During preparation, lyrics, progress, Status Indicator, and ongoing animations
 continue normally. Superseded artwork must not make its first appearance after
 a newer destination is selected.
 
@@ -565,13 +565,13 @@ Compatible updates to the current track change only the affected content.
 Crossfade artwork and its background palette together over 225 ms while text
 remains visible. Apply the same independent field comparison, invisible
 replacement, and smooth repositioning to partial metadata and identity updates.
-Unchanged Presentation Status, timing, and lyrics remain visible and live.
+Unchanged Status Indicator, timing, and lyrics remain visible and live.
 Use the same latest-destination interruption behavior for partial updates. When animations
 are disabled, apply the latest destination immediately.
 
 ### Continuous progress
 
-Between Now Playing presentations, retain the progress rail and outgoing timing
+Between Now Playing Screens, retain the progress rail and outgoing timing
 through the 225 ms departure. At the coordinated artwork/background reveal,
 switch elapsed and remaining numerals directly to supported incoming timing.
 Animate only the fill toward the incoming fraction, or zero when no fraction is
@@ -589,17 +589,17 @@ expected playback advancement with a 0.5-second tolerance. This includes paused
 seeks and indistinguishable repeats; a seek alone does not fade content or
 change the palette.
 
-This motion changes only visual fill geometry. Authoritative Timing, Provisional
+This motion changes only visual fill geometry. Reported Timing, Estimated
 Timing, timing numerals, and lyrics remain independent and adopt new timing
 immediately. Grace expiration and reset rules remain unchanged. Reduced animation
 applies the latest fill destination immediately while timing stays live.
-Full-field Presentation transitions and diagnostics retain their existing behavior.
+Status Screen transitions and diagnostics retain their existing behavior.
 
 ### Track continuity
 
-The current Presentation Snapshot contract has no stable track identifier.
+The current Playback Snapshot contract has no stable track identifier.
 Within a continuously available Tracked Zone, use the timing continuity rule
-for presentation updates too: Now Playing descriptions are compatible when no
+for presentation updates too: track metadata descriptions are compatible when no
 Title, Artist, or Album value known on both sides conflicts. Missing values
 are compatible; retain known values for subsequent continuity comparisons as
 metadata arrives. Artwork changes alone do not establish a new track, and
@@ -611,47 +611,47 @@ metadata may be indistinguishable. Accept these limits rather than introduce
 a second competing identity heuristic for presentation transitions; this rule
 infers continuity and does not establish track identity.
 
-## Full-field states
+## Status Screens
 
-States without a useful artwork-and-metadata composition use the entire field
+States without a useful artwork-and-metadata Now Playing Screen use the entire field
 for a concise editorial message with a vertical accent bar. The grammar is
-Presentation Status, then a heading with the viewer's takeaway or action, then
+Status Indicator, then a heading with the viewer's takeaway or action, then
 an explanation only when essential. Each heading and each present explanation
 occupies one complete line across the supported landscape range.
 
-| Condition                   | Presentation Status  | Heading                           | Explanation                                                                                             |
-| --------------------------- | -------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Idle                        | `IDLE`               | `Nothing is playing`              | none                                                                                                    |
-| Starting without content    | `STARTING`           | `Preparing playback`              | none                                                                                                    |
-| Awaiting Roon Authorization | `PAIRING REQUIRED`   | `Enable RoonScape`                | `In a Roon client, open Settings → Extensions and enable RoonScape.`                                    |
-| Disconnected                | `DISCONNECTED`       | `Waiting for Roon`                | `Check Roon Server and the network.`                                                                    |
-| Output unavailable          | `OUTPUT UNAVAILABLE` | `Check the selected output`       | `Open RoonScape setup to choose another Tracked Output, or make the selected output available in Roon.` |
-| Playing without content     | `PLAYING`            | `Now Playing details unavailable` | none                                                                                                    |
-| Paused without content      | `PAUSED`             | `Now Playing details unavailable` | none                                                                                                    |
+| Condition                   | Status Indicator         | Heading                           | Explanation                                                                                     |
+| --------------------------- | ------------------------ | --------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Idle                        | `IDLE`                   | `Nothing is playing`              | none                                                                                            |
+| Starting without content    | `STARTING`               | `Preparing playback`              | none                                                                                            |
+| Awaiting Roon Authorization | `AUTHORIZATION REQUIRED` | `Enable RoonScape`                | `In a Roon client, open Settings → Extensions and enable RoonScape.`                            |
+| Disconnected                | `DISCONNECTED`           | `Waiting for Roon`                | `Check Roon Server and the network.`                                                            |
+| Output unavailable          | `OUTPUT UNAVAILABLE`     | `Check the selected output`       | `Open RoonScape setup to choose another output, or make the selected output available in Roon.` |
+| Playing without content     | `PLAYING`                | `Now Playing details unavailable` | none                                                                                            |
+| Paused without content      | `PAUSED`                 | `Now Playing details unavailable` | none                                                                                            |
 
 Available states show the Tracked Output and current Tracked Zone at one
 stable bottom-right position, under the viewer-facing labels **Output** and
-**Zone**. This is the Full-field anchor; Now Playing places the row in its
-raised unified footer. Output unavailable uses the same Full-field anchor for
+**Zone**. This is the Status Screen anchor; the Now Playing Screen places the row in its
+raised unified footer. Output unavailable uses the same Status Screen anchor for
 the persisted Tracked Output name alone, without a separator or Zone phrase,
-because no current Tracked Zone is authoritative. Awaiting Roon
+because no current Tracked Zone is active. Awaiting Roon
 Authorization and disconnected omit both identities because neither recovery
 action depends on the configured output.
 
 The accent bar and copy form a centered composition that occupies 60% of the
-layout viewport. The accent is its stable left edge. Presentation Status, the
+layout viewport. The accent is its stable left edge. Status Indicator, the
 heading, and any explanation are left-aligned to one shared text edge after the
 responsive accent inset. The composition remains independent of the
 bottom-right identity row.
 
 The heading occupies a fixed-height slot whose center is the viewport's
-vertical midpoint. Presentation Status occupies one stable slot above it,
+vertical midpoint. Status Indicator occupies one stable slot above it,
 using the established responsive status-to-heading spacing. An optional
 explanation occupies a fixed slot below the heading using the established
 responsive heading-to-explanation spacing. The accent begins at the top of the
-Presentation Status slot and ends after the heading slot when no explanation
+Status Indicator slot and ends after the heading slot when no explanation
 is present. An explanation extends only the accent's bottom edge through its
-slot; it does not move Presentation Status, the heading, or identities.
+slot; it does not move Status Indicator, the heading, or identities.
 
 Each heading and explanation starts at its preferred responsive size and is
 fitted independently after allocation. Only a line that would otherwise
@@ -659,8 +659,8 @@ ellipsize shrinks, choosing the largest size that completes the current
 approved copy on one line. The fixed slots retain their preferred-typography
 geometry while fitted glyphs remain centered within them, so copy length and
 font fitting do not move any anchor. End ellipsis remains a defensive widget
-fallback, but no approved Full-field line is ellipsized. A change to approved
-Full-field copy requires renewed layout and visual fit review; this design does
+fallback, but no approved Status Screen line is ellipsized. A change to approved
+Status Screen copy requires renewed layout and visual fit review; this design does
 not establish a permanent minimum font size for future copy.
 
 Fixture Mode includes both Playing without content and Paused without content

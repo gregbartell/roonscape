@@ -7,16 +7,16 @@ use gtk::pango::{self, FontDescription, Layout};
 use gtk::prelude::FontMapExt;
 use roonscape_renderer::{
     ArtworkContent, ArtworkDecoration, ArtworkDimensions, ArtworkLayout, ArtworkReference,
-    NowPlayingFooterContent, NowPlayingLayout, NowPlayingOrientation, NowPlayingRole, Presentation,
-    PresentationStatusDecoration, parse_snapshot, presentation_from_snapshot,
+    LayoutFlip, NowPlayingFooterContent, NowPlayingLayout, NowPlayingRole, Presentation,
+    StatusIndicatorDecoration, parse_snapshot, presentation_from_snapshot,
     register_packaged_fallback_fonts, resolve_presentation,
 };
 
 #[test]
-fn artwork_right_keeps_its_outer_edge_during_lyric_composition_travel() {
+fn artwork_right_keeps_its_outer_edge_during_lyrics_layout_travel() {
     let artwork_left = now_playing("lyrics-long-masthead.json");
     let mut artwork_right = artwork_left.clone();
-    artwork_right.orientation = NowPlayingOrientation::ArtworkRight;
+    artwork_right.layout_flip = LayoutFlip::ArtworkRight;
     for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
         let layouts = [0.0, 0.5, 1.0].map(|progress| {
             let layout =
@@ -119,7 +119,7 @@ fn timing_and_status_variants_reserve_identical_composition_geometry() {
 }
 
 #[test]
-fn lyric_composition_yields_artwork_space_at_every_peer_viewport() {
+fn lyrics_layout_yields_artwork_space_at_every_peer_viewport() {
     for fixture_name in [
         "lyrics-one-line.json",
         "lyrics-two-line.json",
@@ -151,7 +151,7 @@ fn lyric_composition_yields_artwork_space_at_every_peer_viewport() {
             );
             assert_eq!(lyrics.footer_anchor, ordinary.footer_anchor);
             assert_eq!(
-                lyrics.presentation_status, ordinary.presentation_status,
+                lyrics.status_indicator, ordinary.status_indicator,
                 "status geometry should remain anchored: {fixture_name} at {viewport:?}"
             );
             assert!(lyrics.metadata_height_budget_px > 0);
@@ -160,7 +160,7 @@ fn lyric_composition_yields_artwork_space_at_every_peer_viewport() {
 }
 
 #[test]
-fn lyric_composition_geometry_interpolates_without_moving_stable_roles() {
+fn lyrics_layout_geometry_interpolates_without_moving_stable_roles() {
     let presentation = now_playing("lyrics-one-line.json");
     let viewport = roonscape_renderer::Viewport::new(1_280, 720);
     let mut ordinary_presentation = presentation.clone();
@@ -185,7 +185,7 @@ fn lyric_composition_geometry_interpolates_without_moving_stable_roles() {
         ordinary.information.utility_width_px < midpoint.information.utility_width_px
             && midpoint.information.utility_width_px < lyrics.information.utility_width_px
     );
-    assert_eq!(midpoint.presentation_status, ordinary.presentation_status);
+    assert_eq!(midpoint.status_indicator, ordinary.status_indicator);
     assert_eq!(midpoint.footer_anchor, ordinary.footer_anchor);
     assert_eq!(midpoint.footer_height_px, ordinary.footer_height_px);
 }
@@ -267,7 +267,7 @@ fn uses_each_representative_landscape_field_with_a_stable_metadata_hierarchy() {
         assert_eq!(
             layout.metadata_roles,
             vec![
-                NowPlayingRole::PresentationStatus,
+                NowPlayingRole::StatusIndicator,
                 NowPlayingRole::Title,
                 NowPlayingRole::Artist,
                 NowPlayingRole::Album,
@@ -280,7 +280,7 @@ fn uses_each_representative_landscape_field_with_a_stable_metadata_hierarchy() {
         assert!(layout.typography.title.minimum_px >= 36);
         assert!(layout.typography.artist.minimum_px >= 20);
         assert!(layout.typography.album.minimum_px >= 18);
-        assert!(layout.presentation_status.font_px >= 20);
+        assert!(layout.status_indicator.font_px >= 20);
         assert!(layout.typography.time_px >= 20);
         assert!(layout.typography.identity_px >= 20);
     }
@@ -368,26 +368,26 @@ fn uses_selected_responsive_status_and_utility_sizes() {
         let layout = NowPlayingLayout::for_viewport(viewport);
 
         assert_eq!(
-            layout.presentation_status.symbol_size_px, expected.symbol_px,
+            layout.status_indicator.symbol_size_px, expected.symbol_px,
             "{viewport:?}"
         );
         assert_eq!(
-            layout.presentation_status.decoration,
-            PresentationStatusDecoration::CircleFree,
+            layout.status_indicator.decoration,
+            StatusIndicatorDecoration::CircleFree,
             "Now Playing should use the compact circle-free treatment at {viewport:?}",
         );
         assert_eq!(
-            layout.presentation_status.symbol_gap_px,
+            layout.status_indicator.symbol_gap_px,
             ((expected.status_px as f64) * 0.42).round() as u32,
             "the glyph-to-label gap should remain approximately 0.42 em at {viewport:?}",
         );
         assert_eq!(
-            layout.presentation_status.letter_spacing_px,
+            layout.status_indicator.letter_spacing_px,
             ((expected.status_px as f64) * 0.105).round() as u32,
             "status tracking should remain approximately 0.105 em at {viewport:?}",
         );
         assert_eq!(
-            layout.presentation_status.font_px, expected.status_px,
+            layout.status_indicator.font_px, expected.status_px,
             "{viewport:?}"
         );
         assert_eq!(layout.typography.time_px, expected.time_px, "{viewport:?}");
@@ -662,8 +662,8 @@ fn centers_metadata_between_status_and_the_visually_raised_footer() {
         let layout = NowPlayingLayout::for_presentation(&presentation, viewport);
         let expected_top = layout
             .artwork_field_anchors
-            .presentation_status_top_viewport_y_px
-            + layout.presentation_status.symbol_size_px;
+            .status_indicator_top_viewport_y_px
+            + layout.status_indicator.symbol_size_px;
         let visual_footer_top = layout.footer_anchor.bottom_viewport_y_px - layout.footer_height_px;
 
         assert_eq!(layout.metadata_region_top_viewport_y_px, expected_top);
@@ -1000,7 +1000,7 @@ fn anchors_the_information_rail_and_footer_to_the_reserved_square_at_every_viewp
             assert_eq!(
                 (
                     anchors.artwork_top_viewport_y_px,
-                    anchors.presentation_status_top_viewport_y_px,
+                    anchors.status_indicator_top_viewport_y_px,
                     anchors.information_rail_bottom_viewport_y_px,
                     footer_anchor.bottom_viewport_y_px,
                     anchors.artwork_bottom_viewport_y_px,
@@ -1038,7 +1038,7 @@ fn converts_the_square_anchors_to_metadata_container_margins() {
         let artwork_bottom_clearance_px = viewport.height_px - anchors.artwork_bottom_viewport_y_px;
 
         assert_eq!(
-            anchors.presentation_status_margin_top_px(0),
+            anchors.status_indicator_margin_top_px(0),
             artwork_top_clearance_px + anchors.information_rail_inset_px,
             "the metadata container should preserve the status square inset at {viewport:?}",
         );

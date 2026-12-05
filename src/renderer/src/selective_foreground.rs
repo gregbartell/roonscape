@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    Presentation, PresentationPalette, PresentationStatus, PresentationStatusEmphasis,
+    Presentation, PresentationPalette, StatusIndicator, StatusIndicatorEmphasis,
 };
 
 use crate::qt_window::{Color, Field, Rect, Scene, Sprite};
@@ -11,7 +11,7 @@ use super::{PHASE, phase};
 #[derive(Clone, PartialEq)]
 enum FieldValue {
     Text(Option<String>),
-    Status(PresentationStatus),
+    Status(StatusIndicator),
     Furniture,
     Absent,
 }
@@ -258,7 +258,7 @@ impl<'window> SelectiveForeground<'window> {
                 Field::OutputLabel | Field::ZoneLabel | Field::Separator => palette.muted_text,
                 Field::Status => match &state.displayed {
                     FieldValue::Status(status)
-                        if status.emphasis == PresentationStatusEmphasis::MutedAccent =>
+                        if status.emphasis == StatusIndicatorEmphasis::MutedAccent =>
                     {
                         palette.status_muted_accent
                     }

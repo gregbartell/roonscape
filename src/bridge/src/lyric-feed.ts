@@ -1,7 +1,4 @@
-import type {
-  DiagnosticCapture,
-  DiagnosticSource,
-} from "./diagnostic-capture.js";
+import type { BridgeCapture, DiagnosticSource } from "./bridge-capture.js";
 import { createHash } from "node:crypto";
 
 import {
@@ -87,7 +84,7 @@ interface StartLyricFeedOptions {
   endpoint: LyricFeedEndpoint;
   expectedCoreId: string;
   connect: LyricFeedConnectionFactory;
-  diagnosticCapture?: DiagnosticCapture;
+  bridgeCapture?: BridgeCapture;
   onTimeline(
     timeline: SynchronizedLyrics | null,
     source?: DiagnosticSource,
@@ -100,7 +97,7 @@ export function startLyricFeed({
   expectedCoreId,
   connect,
   onTimeline,
-  diagnosticCapture,
+  bridgeCapture,
   scheduleReconnect = scheduleReconnectWithTimeout,
 }: StartLyricFeedOptions): LyricFeed {
   let tracked: TrackedNowPlaying | null = null;
@@ -124,7 +121,7 @@ export function startLyricFeed({
     pendingEventsByZone.set(event.zone_id, {
       event,
       nowPlayingIdentity,
-      source: diagnosticCapture?.input,
+      source: bridgeCapture?.input,
     });
     if (pendingEventsByZone.size > MAX_PENDING_ZONES) {
       const oldestZone = pendingEventsByZone.keys().next().value;
@@ -134,7 +131,7 @@ export function startLyricFeed({
     }
   };
 
-  const clear = (source = diagnosticCapture?.input): void => {
+  const clear = (source = bridgeCapture?.input): void => {
     observation = undefined;
     acceptedKey = null;
     acceptedTimeline = null;
@@ -147,7 +144,7 @@ export function startLyricFeed({
 
   const acceptEvent = (
     event: ValidPrivateLyricEvent,
-    source = diagnosticCapture?.input,
+    source = bridgeCapture?.input,
   ): void => {
     if (tracked === null || event.zone_id !== tracked.zoneId) {
       return;

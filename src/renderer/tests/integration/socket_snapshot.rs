@@ -7,8 +7,8 @@ use std::time::Duration;
 use crate::support;
 
 use roonscape_renderer::{
-    Availability, ConnectionState, Playback, SnapshotEvent, SnapshotReader, SnapshotSubscription,
-    read_snapshot_from_socket,
+    ConnectionState, Playback, RoonAvailability, SnapshotEvent, SnapshotReader,
+    SnapshotSubscription, read_snapshot_from_socket,
 };
 
 #[test]
@@ -41,26 +41,29 @@ fn reads_availability_transitions_from_one_local_socket_connection() {
     let runtime_directory = runtime_directory();
     let socket_path = runtime_directory.path().join("roonscape.sock");
     let listener = UnixListener::bind(&socket_path).expect("fixture socket should bind");
-    let pairing_required = compact_fixture("pairing-required.json");
+    let authorization_required = compact_fixture("authorization-required.json");
     let output_unavailable = compact_fixture("output-unavailable.json");
 
     let publisher = thread::spawn(move || {
         let (mut connection, _) = listener.accept().expect("renderer should connect");
         connection
-            .write_all(format!("{pairing_required}\n{output_unavailable}\n").as_bytes())
+            .write_all(format!("{authorization_required}\n{output_unavailable}\n").as_bytes())
             .expect("availability snapshots should be sent");
     });
 
     let mut reader = SnapshotReader::connect(&socket_path).expect("renderer should connect");
     let initial = reader
         .read_snapshot()
-        .expect("renderer should read pairing state");
+        .expect("renderer should read authorization-required state");
     let transition = reader
         .read_snapshot()
         .expect("renderer should read connected state");
 
-    assert_eq!(initial.availability, Availability::PairingRequired);
-    assert_eq!(transition.availability, Availability::OutputUnavailable);
+    assert_eq!(
+        initial.availability,
+        RoonAvailability::AuthorizationRequired
+    );
+    assert_eq!(transition.availability, RoonAvailability::OutputUnavailable);
     publisher.join().expect("fixture publisher should finish");
 }
 

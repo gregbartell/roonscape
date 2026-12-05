@@ -9,7 +9,7 @@ import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { loadSnapshot, type PresentationSnapshot } from "../src/snapshot.js";
+import { loadSnapshot, type PlaybackSnapshot } from "../src/snapshot.js";
 import { waitForFixtureReady } from "../src/fixture-readiness.js";
 import { withTaskDirectory } from "./support.js";
 
@@ -428,11 +428,11 @@ test(
         );
         assert.match(
           fixture.standardError(),
-          /Light artwork.*Invalid presentation snapshot/s,
+          /Light artwork.*Invalid playback snapshot/s,
         );
         await assert.rejects(
           fixture.ready,
-          /exited before becoming ready \(1\).*Light artwork.*Invalid presentation snapshot/s,
+          /exited before becoming ready \(1\).*Light artwork.*Invalid playback snapshot/s,
         );
         await assert.rejects(access(socketPath), { code: "ENOENT" });
       } finally {
@@ -576,13 +576,13 @@ function startOrdinaryFixture(
 async function readPublishedSnapshot(
   fixture: ReturnType<typeof startFixture>,
   socketPath: string,
-): Promise<PresentationSnapshot> {
+): Promise<PlaybackSnapshot> {
   await fixture.ready;
   const client = createConnection(socketPath);
   const lines = createInterface({ input: client });
   try {
     const [line] = (await once(lines, "line")) as [string];
-    return JSON.parse(line) as PresentationSnapshot;
+    return JSON.parse(line) as PlaybackSnapshot;
   } finally {
     client.destroy();
   }
@@ -598,10 +598,10 @@ async function publishedSnapshots(
   const snapshots = lines[Symbol.asyncIterator]();
 
   return {
-    read: async (): Promise<PresentationSnapshot> => {
+    read: async (): Promise<PlaybackSnapshot> => {
       const next = await snapshots.next();
       assert.equal(next.done, false);
-      return JSON.parse(next.value ?? "null") as PresentationSnapshot;
+      return JSON.parse(next.value ?? "null") as PlaybackSnapshot;
     },
     close: () => client.destroy(),
   };
@@ -629,8 +629,8 @@ async function sendNavigationIntents(
 }
 
 function assertSelectedSnapshot(
-  actual: PresentationSnapshot | undefined,
-  expected: PresentationSnapshot,
+  actual: PlaybackSnapshot | undefined,
+  expected: PlaybackSnapshot,
   revision: number,
 ): void {
   assert.ok(actual);

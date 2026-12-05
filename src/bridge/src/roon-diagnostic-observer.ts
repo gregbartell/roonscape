@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
 
 import { redactDiagnosticData } from "./diagnostic-redaction.js";
-import type { DiagnosticCapture } from "./diagnostic-capture.js";
+import type { BridgeCapture } from "./bridge-capture.js";
 import type { RoonConnectionOptions } from "./roon-bridge.js";
 
 interface DecodedMessage {
@@ -40,7 +40,7 @@ interface ObservedSdk {
  */
 export function observeRoonSdk(
   extension: ObservedSdk,
-  capture: DiagnosticCapture | undefined,
+  capture: BridgeCapture | undefined,
   role: "ordinary" | "lyricFeed",
 ): void {
   if (!capture) return;

@@ -13,7 +13,7 @@ import {
   startSnapshotPublisher,
   type SnapshotPublisher,
 } from "../src/fixture-publisher.js";
-import { loadSnapshot, type PresentationSnapshot } from "../src/snapshot.js";
+import { loadSnapshot, type PlaybackSnapshot } from "../src/snapshot.js";
 import { withTaskDirectory } from "./support.js";
 
 test("sends the current complete snapshot when a renderer connects", async () => {
@@ -137,7 +137,7 @@ test("re-anchors Playing at fixture launch before using the shared publisher", a
       const client = createConnection(socketPath);
       const lines = createInterface({ input: client });
       const [line] = (await once(lines, "line")) as [string];
-      const published = JSON.parse(line) as PresentationSnapshot;
+      const published = JSON.parse(line) as PlaybackSnapshot;
 
       assert.deepEqual(published.timing, {
         position: {
@@ -172,7 +172,7 @@ test("does not re-anchor Paused or Starting fixture timing", async () => {
         const client = createConnection(socketPath);
         const lines = createInterface({ input: client });
         const [line] = (await once(lines, "line")) as [string];
-        const published = JSON.parse(line) as PresentationSnapshot;
+        const published = JSON.parse(line) as PlaybackSnapshot;
 
         assert.deepEqual(published.timing, snapshot.timing);
         client.destroy();
@@ -184,22 +184,25 @@ test("does not re-anchor Paused or Starting fixture timing", async () => {
 });
 
 test("replaces the current snapshot without retaining event history", async () => {
-  const pairingRequired = await loadSnapshot(
-    "src/shared/fixtures/pairing-required.json",
+  const authorizationRequired = await loadSnapshot(
+    "src/shared/fixtures/authorization-required.json",
   );
   const disconnected = await loadSnapshot(
     "src/shared/fixtures/disconnected.json",
   );
 
-  await withPublisher(pairingRequired, async ({ publisher, socketPath }) => {
-    publisher.publish(disconnected);
-    const client = createConnection(socketPath);
-    const lines = createInterface({ input: client });
-    const [line] = (await once(lines, "line")) as [string];
+  await withPublisher(
+    authorizationRequired,
+    async ({ publisher, socketPath }) => {
+      publisher.publish(disconnected);
+      const client = createConnection(socketPath);
+      const lines = createInterface({ input: client });
+      const [line] = (await once(lines, "line")) as [string];
 
-    assert.deepEqual(JSON.parse(line), disconnected);
-    client.destroy();
-  });
+      assert.deepEqual(JSON.parse(line), disconnected);
+      client.destroy();
+    },
+  );
 });
 
 test("rejects a display string beyond its shared limit without replacing the current snapshot", async () => {
@@ -272,7 +275,7 @@ test(
         const freshLines = createInterface({ input: freshClient });
         const [freshLine] = (await once(freshLines, "line")) as [string];
         assert.equal(
-          (JSON.parse(freshLine) as PresentationSnapshot).revision,
+          (JSON.parse(freshLine) as PlaybackSnapshot).revision,
           finalRevision,
         );
         freshClient.destroy();
@@ -283,7 +286,7 @@ test(
           const next = await snapshots.next();
           assert.equal(next.done, false);
           observedRevisions.push(
-            (JSON.parse(next.value ?? "null") as PresentationSnapshot).revision,
+            (JSON.parse(next.value ?? "null") as PlaybackSnapshot).revision,
           );
         }
 
@@ -296,32 +299,35 @@ test(
 );
 
 test("sends availability transitions over the current renderer connection", async () => {
-  const pairingRequired = await loadSnapshot(
-    "src/shared/fixtures/pairing-required.json",
+  const authorizationRequired = await loadSnapshot(
+    "src/shared/fixtures/authorization-required.json",
   );
   const disconnected = await loadSnapshot(
     "src/shared/fixtures/disconnected.json",
   );
-  await withPublisher(pairingRequired, async ({ publisher, socketPath }) => {
-    const client = createConnection(socketPath);
-    const lines = createInterface({ input: client });
-    const snapshots = lines[Symbol.asyncIterator]();
+  await withPublisher(
+    authorizationRequired,
+    async ({ publisher, socketPath }) => {
+      const client = createConnection(socketPath);
+      const lines = createInterface({ input: client });
+      const snapshots = lines[Symbol.asyncIterator]();
 
-    try {
-      const initial = await snapshots.next();
-      publisher.publish(disconnected);
-      const transition = await snapshots.next();
+      try {
+        const initial = await snapshots.next();
+        publisher.publish(disconnected);
+        const transition = await snapshots.next();
 
-      assert.deepEqual(
-        [initial, transition].map(({ value }) =>
-          value === undefined ? undefined : JSON.parse(value),
-        ),
-        [pairingRequired, disconnected],
-      );
-    } finally {
-      client.destroy();
-    }
-  });
+        assert.deepEqual(
+          [initial, transition].map(({ value }) =>
+            value === undefined ? undefined : JSON.parse(value),
+          ),
+          [authorizationRequired, disconnected],
+        );
+      } finally {
+        client.destroy();
+      }
+    },
+  );
 });
 
 test("refuses a shared runtime directory without changing its permissions", async () => {
@@ -329,7 +335,7 @@ test("refuses a shared runtime directory without changing its permissions", asyn
     const sharedDirectory = path.join(taskDirectory, "shared");
     const socketPath = path.join(sharedDirectory, "roonscape.sock");
     const snapshot = await loadSnapshot(
-      "src/shared/fixtures/pairing-required.json",
+      "src/shared/fixtures/authorization-required.json",
     );
     await mkdir(sharedDirectory, { mode: 0o755 });
     let startError: unknown;
@@ -427,7 +433,7 @@ interface PublisherFixture {
 }
 
 async function withPublisher(
-  snapshot: PresentationSnapshot,
+  snapshot: PlaybackSnapshot,
   run: (fixture: PublisherFixture) => Promise<void>,
 ): Promise<void> {
   await withTaskDirectory(async (runtimeDirectory) => {
@@ -442,10 +448,10 @@ async function withPublisher(
 }
 
 function withTitle(
-  snapshot: PresentationSnapshot,
+  snapshot: PlaybackSnapshot,
   title: string,
   revision = snapshot.revision,
-): PresentationSnapshot {
+): PlaybackSnapshot {
   assert.ok(snapshot.nowPlaying);
   return {
     ...snapshot,
@@ -455,9 +461,9 @@ function withTitle(
 }
 
 function withSerializedBytes(
-  snapshot: PresentationSnapshot,
+  snapshot: PlaybackSnapshot,
   serializedBytes: number,
-): PresentationSnapshot {
+): PlaybackSnapshot {
   const base = {
     ...snapshot,
     artwork: { revision: snapshot.revision, path: "" },

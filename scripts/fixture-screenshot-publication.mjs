@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
-export async function publishPresentationCapture({
+export async function publishFixtureScreenshot({
   finalCapturePath,
   width,
   height,

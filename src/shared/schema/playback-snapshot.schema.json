@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://roonscape.local/schema/presentation-snapshot-v4.json",
-  "title": "RoonScape presentation snapshot",
+  "$id": "https://roonscape.local/schema/playback-snapshot-v4.json",
+  "title": "RoonScape Playback Snapshot",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,13 +22,13 @@
       "const": 4
     },
     "revision": {
-      "description": "Monotonic presentation revision. A publisher MUST increase it whenever the presentation changes and MUST NOT reuse a lower value during its lifetime.",
+      "description": "Monotonic snapshot revision. A publisher MUST increase it whenever the snapshot changes and MUST NOT reuse a lower value during its lifetime.",
       "type": "integer",
       "minimum": 0
     },
     "availability": {
       "enum": [
-        "pairingRequired",
+        "authorizationRequired",
         "disconnected",
         "outputUnavailable",
         "available"
@@ -197,7 +197,7 @@
       "if": {
         "properties": {
           "availability": {
-            "enum": ["pairingRequired", "disconnected"]
+            "enum": ["authorizationRequired", "disconnected"]
           }
         },
         "required": ["availability"]

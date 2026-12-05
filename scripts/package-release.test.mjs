@@ -79,8 +79,8 @@ test("controlled inputs produce a complete relocatable release", (context) => {
     "src/shared/fixtures/artwork/playing.jpg",
     "src/shared/fixtures/fixture-scenario-catalog.json",
     "src/shared/fixtures/playing.json",
-    "src/shared/schema/display-configuration.schema.json",
-    "src/shared/schema/presentation-snapshot.schema.json",
+    "src/shared/schema/configuration.schema.json",
+    "src/shared/schema/playback-snapshot.schema.json",
     "target/release/roonscape-renderer",
   ]);
   assert.throws(
@@ -151,7 +151,7 @@ test("assembly rejects missing or malformed prepared inputs", (context) => {
 
   assert.throws(
     () => assembleFixture(missingFixture),
-    /prepared RoonScape Bridge entry point is unavailable/,
+    /prepared Bridge entry point is unavailable/,
   );
 
   const malformedFixture = createPackagingFixture(context);
@@ -289,12 +289,9 @@ function createPackagingFixture(context) {
     "{}\n",
   );
   write(path.join(paths.shared, "fixtures/playing.json"), "{}\n");
+  write(path.join(paths.shared, "schema/configuration.schema.json"), "{}\n");
   write(
-    path.join(paths.shared, "schema/display-configuration.schema.json"),
-    "{}\n",
-  );
-  write(
-    path.join(paths.shared, "schema/presentation-snapshot.schema.json"),
+    path.join(paths.shared, "schema/playback-snapshot.schema.json"),
     "{}\n",
   );
   for (const font of [

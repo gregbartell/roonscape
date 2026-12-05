@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://roonscape.local/schema/display-configuration.json",
-  "title": "RoonScape Display Configuration",
+  "$id": "https://roonscape.local/schema/configuration.json",
+  "title": "RoonScape Configuration",
   "type": "object",
   "additionalProperties": false,
   "required": ["trackedOutputId", "trackedOutputName", "lyricsEnabled"],

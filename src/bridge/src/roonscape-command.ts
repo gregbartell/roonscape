@@ -2,10 +2,10 @@ import path from "node:path";
 
 import {
   defaultCaptureBudgetBytes,
-  type DiagnosticCaptureOptions,
-} from "./diagnostic-capture.js";
+  type BridgeCaptureOptions,
+} from "./bridge-capture.js";
 
-import type { DisplayConfiguration } from "./display-configuration.js";
+import type { Configuration } from "./configuration.js";
 import { runSetup, type SetupDependencies } from "./first-time-setup.js";
 import {
   parseRoonServerHost,
@@ -30,7 +30,7 @@ export interface OwnedRuntime {
 }
 
 export interface BridgeLaunchOptions {
-  diagnosticCapture?: DiagnosticCaptureOptions;
+  bridgeCapture?: BridgeCaptureOptions;
   authorizationFile: string;
   configurationFile: string;
   roonServerHost?: RoonServerHost;
@@ -47,7 +47,7 @@ export interface RoonScapeCommandDependencies extends SetupDependencies {
   readonly environment: NodeJS.ProcessEnv;
   readonly currentDirectory: string;
   standardConfigurationFile(): string;
-  loadConfiguration(configurationFile: string): DisplayConfiguration | null;
+  loadConfiguration(configurationFile: string): Configuration | null;
   terminalIsInteractive(): boolean;
   openRuntime(): Promise<OwnedRuntime>;
   launchBridge(options: BridgeLaunchOptions): RunningChild;
@@ -64,11 +64,11 @@ const usage = `Usage: roonscape [--setup] [--config PATH] [--roon-server HOST]
 
 Options:
   --setup        Reconfigure and exit without launching
-  --config PATH  Use this Display Configuration
+  --config PATH  Use this Configuration
   --roon-server HOST
-                 Discover this Roon Server Host directly
+                 Discover this Roon Server directly
   --capture-bridge DIRECTORY
-                 Retain private Bridge Diagnostic Capture JSONL (off by default)
+                 Retain private Bridge Capture JSONL (off by default)
   --capture-budget-mib INTEGER
                  Total capture retention in MiB (default 100); oldest files rotate
                  Capture failures are logged; playback continues, gaps are marked
@@ -110,7 +110,7 @@ export async function runRoonScapeCommand(
   }
   if (configuration === null && !dependencies.terminalIsInteractive()) {
     dependencies.writeError(
-      `Display Configuration is missing or invalid: ${configurationFile}. Run roonscape in an interactive terminal to complete setup, or supply a valid Display Configuration with --config PATH.`,
+      `Configuration is missing or invalid: ${configurationFile}. Run roonscape in an interactive terminal to complete setup, or supply a valid Configuration with --config PATH.`,
     );
     return 1;
   }
@@ -260,7 +260,7 @@ async function runConfiguredSession(
   configurationFile: string,
   dependencies: RoonScapeCommandDependencies,
   roonServerHost?: RoonServerHost,
-  diagnosticCapture?: DiagnosticCaptureOptions,
+  bridgeCapture?: BridgeCaptureOptions,
 ): Promise<number> {
   const runtime = await dependencies.openRuntime();
   let bridge: MonitoredChild | undefined;
@@ -279,7 +279,7 @@ async function runConfiguredSession(
     });
     bridge = monitorChild(
       dependencies.launchBridge({
-        ...(diagnosticCapture === undefined ? {} : { diagnosticCapture }),
+        ...(bridgeCapture === undefined ? {} : { bridgeCapture }),
         authorizationFile: dependencies.authorizationFile(),
         configurationFile,
         roonServerHost,

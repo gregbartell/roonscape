@@ -14,19 +14,19 @@ cd ~/roonscape
 
 RoonScape waits for Roon Authorization. In an official Roon client, open
 **Settings → Extensions** and enable RoonScape. When the available outputs
-appear in the terminal, use Up and Down to choose the Tracked Output that the
-RoonScape Host should present, then press Enter.
+appear in the terminal, use Up and Down to choose the output that this host
+should display, then press Enter.
 
 At **Show synchronized lyrics (y/n):**, press Enter to accept the prefilled
 `y`, or replace it with `n` to keep the ordinary artwork and metadata
-presentation. When disabled, RoonScape does not open the optional Lyric Feed
+Now Playing Screen. When disabled, RoonScape does not open the optional Lyric Feed
 connection; ordinary playback observation continues.
 
-RoonScape next shows its OLED protection defaults. Press Enter to accept them,
+RoonScape next shows its OLED Protection defaults. Press Enter to accept them,
 or press C to customize all five settings. Enter durations in whole seconds and
-dimmed opacity as a percentage. Enter `off` to save a disabled layout mirroring
-preference. After saving the Display Configuration, RoonScape continues directly
-into the presentation.
+dimmed opacity as a percentage. Enter `off` to save a disabled Layout Flip
+preference. After saving Configuration, RoonScape continues directly
+into the display.
 
 | `oledProtection` setting | Default |
 | --- | --- |
@@ -38,11 +38,11 @@ into the presentation.
 
 If the `oledProtection` block is omitted, RoonScape uses every default. The
 Renderer dims during inactivity and shifts the foreground in all live states,
-and loads the saved layout mirroring and dark-palette preferences.
+and loads the saved Layout Flip and dark-palette preferences.
 
 ## Change setup choices later
 
-To change the Tracked Output, synchronized lyrics, or OLED protection choices,
+To change the selected output, synchronized lyrics, or OLED Protection choices,
 open a terminal, return to the extracted release directory, and rerun setup:
 
 ```sh
@@ -52,15 +52,15 @@ cd ~/roonscape
 
 The prompts prefill your saved choices, including `y` or `n` for lyrics.
 Complete the choices; Ctrl-C cancels without saving any changes. RoonScape saves
-the updated Display Configuration and exits; start it normally when you are
-ready to return to the presentation. Restart an already running RoonScape
+the updated Configuration and exits; start it normally when you are
+ready to return to the display. Restart an already running RoonScape
 session to apply the new choices; setup does not change it live.
 
-## Inspect or set OLED protection from a source checkout
+## Inspect or set OLED Protection from a source checkout
 
 Run `npm run configure -- oled-protection` to see the effective settings. Set
 all five by passing the grace period, dimmed opacity, pixel-shift cadence,
-layout mirroring dwell, and dark-palette preference in that order:
+Layout Flip dwell, and dark-palette preference in that order:
 
 ```sh
 npm run configure -- oled-protection
@@ -70,9 +70,8 @@ npm run configure -- oled-protection 240 0.3 45 off false
 
 Use positive whole seconds for durations, a dimmed opacity greater than `0`
 and less than `1`, and `true` or `false` for the dark-palette preference. The
-command updates OLED protection for the existing Tracked Output and preserves
-the other Display Configuration choices. Run setup first if no Tracked Output
-is configured.
+command updates OLED Protection for the selected output and preserves
+the other Configuration choices. Run setup first if no output is configured.
 
 ## Add an application-menu entry
 
@@ -118,5 +117,5 @@ tty login, automatic login, or starting X during boot.
 For unattended debugging, add `--capture-bridge /path/to/bridge-capture` to a
 Live Mode launch. Capture is off by default and retains up to 100 MiB of private
 JSONL. `--capture-budget-mib INTEGER` selects a different total budget.
-See [Bridge Diagnostic Capture](bridge-diagnostic-capture.md) for output,
+See [Bridge Capture](bridge-capture.md) for output,
 redaction, artwork metadata, rotation, and best-effort failure behavior.

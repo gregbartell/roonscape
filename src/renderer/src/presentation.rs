@@ -7,15 +7,15 @@ use std::time::{Duration, SystemTime};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::configuration::OledProtectionConfiguration;
 use crate::contract::{
-    Availability, NowPlaying, Playback, PresentationSnapshot, SynchronizedLyrics, TimingPosition,
+    NowPlaying, Playback, PlaybackSnapshot, RoonAvailability, SynchronizedLyrics, TimingPosition,
     TrackedOutput, TrackedZone,
 };
-use crate::display_configuration::OledProtectionConfiguration;
 
 const PIXEL_SHIFT_HORIZONTAL_BOUND: i32 = 18;
 const PIXEL_SHIFT_VERTICAL_BOUND: i32 = 12;
-const PROVISIONAL_TIMING_GRACE: Duration = Duration::from_secs(5);
+const ESTIMATED_TIMING_GRACE: Duration = Duration::from_secs(5);
 
 fn pixel_shift_offset(tick: u128) -> LayoutOffset {
     // Walk from the center to both right corners and back, then mirror the
@@ -40,52 +40,52 @@ fn pixel_shift_offset(tick: u128) -> LayoutOffset {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Presentation {
     NowPlaying(NowPlayingPresentation),
-    FullField(FullFieldPresentation),
+    StatusScreen(StatusScreen),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PresentationStatus {
+pub struct StatusIndicator {
     pub label: &'static str,
-    pub symbol: PresentationStatusSymbol,
-    pub motion: PresentationStatusMotion,
-    pub emphasis: PresentationStatusEmphasis,
+    pub symbol: StatusIndicatorSymbol,
+    pub motion: StatusIndicatorMotion,
+    pub emphasis: StatusIndicatorEmphasis,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PresentationStatusSymbol {
+pub enum StatusIndicatorSymbol {
     Playing,
     Paused,
     Starting,
     Idle,
-    PairingRequired,
+    AuthorizationRequired,
     Disconnected,
     OutputUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PresentationStatusMotion {
+pub enum StatusIndicatorMotion {
     Static,
     ContinuousRotation { period: Duration },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PresentationStatusEmphasis {
+pub enum StatusIndicatorEmphasis {
     FullAccent,
     MutedAccent,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NowPlayingPresentation {
-    pub orientation: NowPlayingOrientation,
+    pub layout_flip: LayoutFlip,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub tracked_output: String,
     pub tracked_zone: String,
-    pub status: PresentationStatus,
+    pub status: StatusIndicator,
     pub progress: Option<PresentationProgress>,
     pub playback_position_seconds: Option<f64>,
-    /// Existing timing grace, shared by provisional timing and visual rail retention.
+    /// Existing timing grace, shared by estimated timing and visual rail retention.
     pub timing_grace_active: bool,
     pub activity: Option<Box<PresentationActivity>>,
     pub artwork_revision: Option<u64>,
@@ -105,7 +105,7 @@ impl NowPlayingPresentation {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NowPlayingOrientation {
+pub enum LayoutFlip {
     #[default]
     ArtworkLeft,
     ArtworkRight,
@@ -178,8 +178,8 @@ pub enum PresentationIdentity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FullFieldPresentation {
-    pub status: PresentationStatus,
+pub struct StatusScreen {
+    pub status: StatusIndicator,
     pub heading: &'static str,
     pub explanation: Option<&'static str>,
     pub identity: Option<PresentationIdentity>,
@@ -269,7 +269,7 @@ impl PresentationBehavior {
     }
 }
 
-impl PresentationStatusMotion {
+impl StatusIndicatorMotion {
     pub fn rotation_at(self, elapsed: Duration, animations_enabled: bool) -> f64 {
         let Self::ContinuousRotation { period } = self else {
             return 0.0;
@@ -283,12 +283,12 @@ impl PresentationStatusMotion {
 
 #[derive(Clone)]
 pub struct PresentationState {
-    snapshot: PresentationSnapshot,
+    snapshot: PlaybackSnapshot,
     timing: TimingContinuity,
     now_playing_generation: u64,
-    orientation: NowPlayingOrientation,
-    target_orientation: NowPlayingOrientation,
-    orientation_dwell: Duration,
+    layout_flip: LayoutFlip,
+    target_layout_flip: LayoutFlip,
+    layout_flip_dwell: Duration,
     now_playing_anchored_at: Option<Duration>,
     displayed_now_playing: Option<DisplayedNowPlaying>,
     oled_protection: OledProtectionConfiguration,
@@ -316,7 +316,7 @@ struct PositionAnchor {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PositionBasis {
-    Authoritative,
+    Reported,
     Zero,
 }
 
@@ -355,13 +355,13 @@ struct ResolvedTiming {
 
 impl TimingContinuity {
     fn new(
-        snapshot: &PresentationSnapshot,
+        snapshot: &PlaybackSnapshot,
         anchored_at: PresentationTime,
         behavior: PresentationBehavior,
     ) -> Result<Self, PresentationError> {
-        let retained_position = authoritative_position_anchor(snapshot, anchored_at, behavior)?;
-        let retained_duration_seconds = authoritative_duration(snapshot);
-        let grace = if has_complete_authoritative_timing(snapshot) {
+        let retained_position = reported_position_anchor(snapshot, anchored_at, behavior)?;
+        let retained_duration_seconds = reported_duration(snapshot);
+        let grace = if has_complete_reported_timing(snapshot) {
             TimingGrace::Ready
         } else if can_observe_timing(snapshot) && behavior == PresentationBehavior::Dynamic {
             TimingGrace::Active {
@@ -375,7 +375,7 @@ impl TimingContinuity {
             retained_duration_seconds,
             grace,
             known_now_playing: snapshot.now_playing.as_ref().map(KnownNowPlaying::from),
-            awaiting_first_track: snapshot.availability == Availability::Available
+            awaiting_first_track: snapshot.availability == RoonAvailability::Available
                 && snapshot.playback == Some(Playback::Stopped),
         })
     }
@@ -392,15 +392,14 @@ impl TimingContinuity {
 
     fn update(
         &mut self,
-        previous: &PresentationSnapshot,
-        next: &PresentationSnapshot,
+        previous: &PlaybackSnapshot,
+        next: &PlaybackSnapshot,
         anchored_at: PresentationTime,
         behavior: PresentationBehavior,
     ) -> Result<NowPlayingContinuity, PresentationError> {
-        let next_authoritative_position =
-            authoritative_position_anchor(next, anchored_at, behavior)?;
-        let zone_continues = previous.availability == Availability::Available
-            && next.availability == Availability::Available
+        let next_reported_position = reported_position_anchor(next, anchored_at, behavior)?;
+        let zone_continues = previous.availability == RoonAvailability::Available
+            && next.availability == RoonAvailability::Available
             && previous.tracked_zone.as_ref().map(|zone| zone.id.as_str())
                 == next.tracked_zone.as_ref().map(|zone| zone.id.as_str());
         let next_known = next.now_playing.as_ref().map(KnownNowPlaying::from);
@@ -418,7 +417,7 @@ impl TimingContinuity {
             can_observe_timing(next) && (now_playing_continues || now_playing_changed);
 
         // Starting can arrive before Now Playing; retain the observed Idle boundary.
-        self.awaiting_first_track = next.availability == Availability::Available
+        self.awaiting_first_track = next.availability == RoonAvailability::Available
             && (next.playback == Some(Playback::Stopped)
                 || (zone_continues && self.awaiting_first_track && next_known.is_none()));
 
@@ -439,9 +438,9 @@ impl TimingContinuity {
         });
 
         if !keeps_timing {
-            self.retained_position = next_authoritative_position;
-            self.retained_duration_seconds = authoritative_duration(next);
-            self.grace = if has_complete_authoritative_timing(next) {
+            self.retained_position = next_reported_position;
+            self.retained_duration_seconds = reported_duration(next);
+            self.grace = if has_complete_reported_timing(next) {
                 TimingGrace::Ready
             } else if can_observe_timing(next) && behavior == PresentationBehavior::Dynamic {
                 TimingGrace::Active {
@@ -458,10 +457,10 @@ impl TimingContinuity {
                 self.retained_position = retained_position_now;
             }
 
-            if let Some(duration_seconds) = authoritative_duration(next) {
+            if let Some(duration_seconds) = reported_duration(next) {
                 self.retained_duration_seconds = Some(duration_seconds);
             }
-            if let Some(position) = next_authoritative_position {
+            if let Some(position) = next_reported_position {
                 self.retained_position = Some(position);
             } else if now_playing_changed {
                 self.retained_position = Some(PositionAnchor {
@@ -477,7 +476,7 @@ impl TimingContinuity {
                 position.seconds = position.seconds.min(duration_seconds);
             }
 
-            if has_complete_authoritative_timing(next) {
+            if has_complete_reported_timing(next) {
                 self.grace = TimingGrace::Ready;
             } else if behavior == PresentationBehavior::StaticFixture {
                 self.grace = TimingGrace::Expired;
@@ -506,19 +505,19 @@ impl TimingContinuity {
 
     fn resolved_at(
         &self,
-        snapshot: &PresentationSnapshot,
+        snapshot: &PlaybackSnapshot,
         now: Duration,
         behavior: PresentationBehavior,
     ) -> ResolvedTiming {
-        let position_is_authoritative = authoritative_position(snapshot).is_some();
-        let duration_is_authoritative = authoritative_duration(snapshot).is_some();
-        let provisional_allowed = self.grace.is_active_at(now);
-        let provisional_position_allowed = provisional_allowed
+        let position_is_reported = reported_position(snapshot).is_some();
+        let duration_is_reported = reported_duration(snapshot).is_some();
+        let estimated_allowed = self.grace.is_active_at(now);
+        let estimated_position_allowed = estimated_allowed
             && self.retained_position.is_some_and(|position| {
-                position.basis == PositionBasis::Authoritative
+                position.basis == PositionBasis::Reported
                     || self.retained_duration_seconds.is_some()
             });
-        let position_seconds = (position_is_authoritative || provisional_position_allowed)
+        let position_seconds = (position_is_reported || estimated_position_allowed)
             .then(|| {
                 self.retained_position.map(|position| {
                     projected_position(
@@ -531,7 +530,7 @@ impl TimingContinuity {
                 })
             })
             .flatten();
-        let duration_seconds = (duration_is_authoritative || provisional_allowed)
+        let duration_seconds = (duration_is_reported || estimated_allowed)
             .then_some(self.retained_duration_seconds)
             .flatten();
 
@@ -544,7 +543,7 @@ impl TimingContinuity {
 
     fn influences_presentation_at(
         &self,
-        snapshot: &PresentationSnapshot,
+        snapshot: &PlaybackSnapshot,
         now: Duration,
         behavior: PresentationBehavior,
     ) -> bool {
@@ -552,14 +551,13 @@ impl TimingContinuity {
             return false;
         }
         let timing = self.resolved_at(snapshot, now, behavior);
-        let progress_depends_on_provisional = timing.position_seconds.is_some()
+        let progress_depends_on_estimated = timing.position_seconds.is_some()
             && timing.duration_seconds.is_some()
-            && (authoritative_position(snapshot).is_none()
-                || authoritative_duration(snapshot).is_none());
-        let lyrics_depend_on_provisional = snapshot.lyrics.is_some()
+            && (reported_position(snapshot).is_none() || reported_duration(snapshot).is_none());
+        let lyrics_depend_on_estimated = snapshot.lyrics.is_some()
             && timing.position_seconds.is_some()
-            && authoritative_position(snapshot).is_none();
-        progress_depends_on_provisional || lyrics_depend_on_provisional
+            && reported_position(snapshot).is_none();
+        progress_depends_on_estimated || lyrics_depend_on_estimated
     }
 }
 
@@ -567,7 +565,7 @@ impl TimingContinuity {
 enum InactivityCondition {
     Paused,
     Stopped,
-    Unavailable(Availability),
+    Unavailable(RoonAvailability),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -618,15 +616,15 @@ impl PresentationState {
             snapshot: disconnected_snapshot(0),
             timing: TimingContinuity::discarded(),
             now_playing_generation: 0,
-            orientation: NowPlayingOrientation::default(),
-            target_orientation: NowPlayingOrientation::default(),
-            orientation_dwell: Duration::ZERO,
+            layout_flip: LayoutFlip::default(),
+            target_layout_flip: LayoutFlip::default(),
+            layout_flip_dwell: Duration::ZERO,
             now_playing_anchored_at: None,
             displayed_now_playing: None,
             oled_protection,
             pixel_shift_anchored_at: anchored_at,
             inactivity_condition: Some(InactivityCondition::Unavailable(
-                Availability::Disconnected,
+                RoonAvailability::Disconnected,
             )),
             inactivity_anchored_at: anchored_at,
             behavior,
@@ -634,7 +632,7 @@ impl PresentationState {
     }
 
     pub fn new(
-        snapshot: PresentationSnapshot,
+        snapshot: PlaybackSnapshot,
         anchored_at: PresentationTime,
     ) -> Result<Self, PresentationError> {
         Self::new_with_oled_protection(
@@ -645,7 +643,7 @@ impl PresentationState {
     }
 
     pub fn new_with_oled_protection(
-        snapshot: PresentationSnapshot,
+        snapshot: PlaybackSnapshot,
         anchored_at: PresentationTime,
         oled_protection: OledProtectionConfiguration,
     ) -> Result<Self, PresentationError> {
@@ -658,7 +656,7 @@ impl PresentationState {
     }
 
     pub fn new_with_behavior(
-        snapshot: PresentationSnapshot,
+        snapshot: PlaybackSnapshot,
         anchored_at: PresentationTime,
         oled_protection: OledProtectionConfiguration,
         behavior: PresentationBehavior,
@@ -670,9 +668,9 @@ impl PresentationState {
             snapshot,
             timing,
             now_playing_generation: 0,
-            orientation: NowPlayingOrientation::default(),
-            target_orientation: NowPlayingOrientation::default(),
-            orientation_dwell: Duration::ZERO,
+            layout_flip: LayoutFlip::default(),
+            target_layout_flip: LayoutFlip::default(),
+            layout_flip_dwell: Duration::ZERO,
             now_playing_anchored_at: None,
             displayed_now_playing: None,
             oled_protection,
@@ -685,7 +683,7 @@ impl PresentationState {
 
     pub fn update(
         &mut self,
-        snapshot: PresentationSnapshot,
+        snapshot: PlaybackSnapshot,
         anchored_at: PresentationTime,
     ) -> Result<PresentationUpdate, PresentationError> {
         self.update_snapshot(snapshot, anchored_at, false)
@@ -693,7 +691,7 @@ impl PresentationState {
 
     pub fn update_for_fixture_selection(
         &mut self,
-        snapshot: PresentationSnapshot,
+        snapshot: PlaybackSnapshot,
         anchored_at: PresentationTime,
     ) -> Result<PresentationUpdate, PresentationError> {
         self.update_snapshot(snapshot, anchored_at, true)
@@ -701,17 +699,17 @@ impl PresentationState {
 
     fn update_snapshot(
         &mut self,
-        snapshot: PresentationSnapshot,
+        snapshot: PlaybackSnapshot,
         anchored_at: PresentationTime,
         restart_inactivity: bool,
     ) -> Result<PresentationUpdate, PresentationError> {
         let previous_presentation = self.presentation_at(anchored_at.monotonic)?;
-        let reconciles_provisional_timing =
+        let reconciles_estimated_timing =
             self.timing.influences_presentation_at(
                 &self.snapshot,
                 anchored_at.monotonic,
                 self.behavior,
-            ) && replaces_provisional_dimension(&self.snapshot, &snapshot)
+            ) && replaces_estimated_dimension(&self.snapshot, &snapshot)
                 && same_composition_except_timing(&self.snapshot, &snapshot);
         let next_presentation = presentation_from_snapshot(&snapshot)?;
         let next_inactivity_condition = inactivity_condition(&snapshot);
@@ -764,9 +762,9 @@ impl PresentationState {
                 }
             };
             if replaces_displayed {
-                self.choose_orientation(anchored_at.monotonic);
+                self.choose_layout_flip(anchored_at.monotonic);
             } else {
-                self.target_orientation = self.orientation;
+                self.target_layout_flip = self.layout_flip;
             }
         }
         let next_presentation = self.presentation_at(anchored_at.monotonic)?;
@@ -776,7 +774,7 @@ impl PresentationState {
                 && matches!(next_presentation, Presentation::NowPlaying(_))
             {
                 PresentationUpdate::TransitionRequired
-            } else if reconciles_provisional_timing {
+            } else if reconciles_estimated_timing {
                 PresentationUpdate::InPlace
             } else {
                 classify_presentation_update(&previous_presentation, &next_presentation)
@@ -802,23 +800,23 @@ impl PresentationState {
         update
     }
 
-    fn choose_orientation(&mut self, now: Duration) {
+    fn choose_layout_flip(&mut self, now: Duration) {
         let elapsed = self
             .now_playing_anchored_at
             .map_or(Duration::ZERO, |start| now.saturating_sub(start));
-        let dwell = self.orientation_dwell.saturating_add(elapsed);
-        self.target_orientation = if self.behavior == PresentationBehavior::Dynamic
+        let dwell = self.layout_flip_dwell.saturating_add(elapsed);
+        self.target_layout_flip = if self.behavior == PresentationBehavior::Dynamic
             && self
                 .oled_protection
                 .layout_flip_dwell()
                 .is_some_and(|threshold| dwell >= threshold)
         {
-            match self.orientation {
-                NowPlayingOrientation::ArtworkLeft => NowPlayingOrientation::ArtworkRight,
-                NowPlayingOrientation::ArtworkRight => NowPlayingOrientation::ArtworkLeft,
+            match self.layout_flip {
+                LayoutFlip::ArtworkLeft => LayoutFlip::ArtworkRight,
+                LayoutFlip::ArtworkRight => LayoutFlip::ArtworkLeft,
             }
         } else {
-            self.orientation
+            self.layout_flip
         };
     }
 
@@ -828,9 +826,9 @@ impl PresentationState {
             return;
         }
         match presentation {
-            Presentation::NowPlaying(value) if value.orientation != self.orientation => {
-                self.orientation = value.orientation;
-                self.orientation_dwell = Duration::ZERO;
+            Presentation::NowPlaying(value) if value.layout_flip != self.layout_flip => {
+                self.layout_flip = value.layout_flip;
+                self.layout_flip_dwell = Duration::ZERO;
                 self.now_playing_anchored_at = Some(now);
                 self.record_displayed_now_playing();
             }
@@ -838,11 +836,11 @@ impl PresentationState {
                 self.now_playing_anchored_at.get_or_insert(now);
                 self.record_displayed_now_playing();
             }
-            Presentation::FullField(_) => {
+            Presentation::StatusScreen(_) => {
                 self.displayed_now_playing = None;
                 if let Some(start) = self.now_playing_anchored_at.take() {
-                    self.orientation_dwell = self
-                        .orientation_dwell
+                    self.layout_flip_dwell = self
+                        .layout_flip_dwell
                         .saturating_add(now.saturating_sub(start));
                 }
             }
@@ -881,7 +879,7 @@ impl PresentationState {
             self.timing.grace.is_active_at(now),
         )?;
         if let Presentation::NowPlaying(value) = &mut presentation {
-            value.orientation = self.target_orientation;
+            value.layout_flip = self.target_layout_flip;
         }
         Ok(presentation)
     }
@@ -971,11 +969,11 @@ impl PresentationState {
 
 impl TimingGrace {
     fn is_active_at(self, now: Duration) -> bool {
-        matches!(self, Self::Active { started_at } if now.saturating_sub(started_at) < PROVISIONAL_TIMING_GRACE)
+        matches!(self, Self::Active { started_at } if now.saturating_sub(started_at) < ESTIMATED_TIMING_GRACE)
     }
 
     fn has_expired_at(self, now: Duration) -> bool {
-        matches!(self, Self::Active { started_at } if now.saturating_sub(started_at) >= PROVISIONAL_TIMING_GRACE)
+        matches!(self, Self::Active { started_at } if now.saturating_sub(started_at) >= ESTIMATED_TIMING_GRACE)
     }
 }
 
@@ -1023,10 +1021,7 @@ impl ResolvedTiming {
     }
 }
 
-fn same_composition_except_timing(
-    left: &PresentationSnapshot,
-    right: &PresentationSnapshot,
-) -> bool {
+fn same_composition_except_timing(left: &PlaybackSnapshot, right: &PlaybackSnapshot) -> bool {
     left.availability == right.availability
         && left.tracked_output == right.tracked_output
         && left.tracked_zone == right.tracked_zone
@@ -1057,7 +1052,7 @@ pub fn classify_presentation_update(
             previous.artwork_path.clone_from(&next.artwork_path);
             previous.artwork_revision = next.artwork_revision;
         }
-        (Presentation::FullField(previous), Presentation::FullField(next)) => {
+        (Presentation::StatusScreen(previous), Presentation::StatusScreen(next)) => {
             previous.status = next.status;
         }
         _ => return PresentationUpdate::TransitionRequired,
@@ -1069,8 +1064,8 @@ pub fn classify_presentation_update(
     }
 }
 
-fn inactivity_condition(snapshot: &PresentationSnapshot) -> Option<InactivityCondition> {
-    if snapshot.availability != Availability::Available {
+fn inactivity_condition(snapshot: &PlaybackSnapshot) -> Option<InactivityCondition> {
+    if snapshot.availability != RoonAvailability::Available {
         return Some(InactivityCondition::Unavailable(snapshot.availability));
     }
 
@@ -1081,11 +1076,11 @@ fn inactivity_condition(snapshot: &PresentationSnapshot) -> Option<InactivityCon
     }
 }
 
-fn disconnected_snapshot(revision: u64) -> PresentationSnapshot {
-    PresentationSnapshot {
+fn disconnected_snapshot(revision: u64) -> PlaybackSnapshot {
+    PlaybackSnapshot {
         schema_version: 4,
         revision,
-        availability: Availability::Disconnected,
+        availability: RoonAvailability::Disconnected,
         playback: None,
         tracked_output: None,
         tracked_zone: None,
@@ -1096,12 +1091,12 @@ fn disconnected_snapshot(revision: u64) -> PresentationSnapshot {
     }
 }
 
-fn authoritative_position_anchor(
-    snapshot: &PresentationSnapshot,
+fn reported_position_anchor(
+    snapshot: &PlaybackSnapshot,
     received_at: PresentationTime,
     behavior: PresentationBehavior,
 ) -> Result<Option<PositionAnchor>, PresentationError> {
-    let Some(position) = authoritative_position(snapshot) else {
+    let Some(position) = reported_position(snapshot) else {
         return Ok(None);
     };
     let sample_age = if behavior == PresentationBehavior::Dynamic
@@ -1111,13 +1106,13 @@ fn authoritative_position_anchor(
     } else {
         Duration::ZERO
     };
-    let duration_seconds = authoritative_duration(snapshot);
+    let duration_seconds = reported_duration(snapshot);
     let seconds = (position.seconds + sample_age.as_secs_f64())
         .min(duration_seconds.unwrap_or(f64::INFINITY));
     Ok(Some(PositionAnchor {
         seconds,
         anchored_at: received_at.monotonic,
-        basis: PositionBasis::Authoritative,
+        basis: PositionBasis::Reported,
     }))
 }
 
@@ -1137,30 +1132,27 @@ fn source_sample_age(
         .map_err(|_| PresentationError("timing position sampledAt is outside the supported range"))
 }
 
-fn authoritative_position(snapshot: &PresentationSnapshot) -> Option<&TimingPosition> {
+fn reported_position(snapshot: &PlaybackSnapshot) -> Option<&TimingPosition> {
     snapshot.timing.as_ref()?.position.as_ref()
 }
 
-fn authoritative_duration(snapshot: &PresentationSnapshot) -> Option<f64> {
+fn reported_duration(snapshot: &PlaybackSnapshot) -> Option<f64> {
     snapshot.timing.as_ref()?.duration_seconds
 }
 
-fn can_observe_timing(snapshot: &PresentationSnapshot) -> bool {
-    snapshot.availability == Availability::Available
+fn can_observe_timing(snapshot: &PlaybackSnapshot) -> bool {
+    snapshot.availability == RoonAvailability::Available
         && snapshot.playback != Some(Playback::Stopped)
         && snapshot.now_playing.is_some()
 }
 
-fn has_complete_authoritative_timing(snapshot: &PresentationSnapshot) -> bool {
-    authoritative_position(snapshot).is_some() && authoritative_duration(snapshot).is_some()
+fn has_complete_reported_timing(snapshot: &PlaybackSnapshot) -> bool {
+    reported_position(snapshot).is_some() && reported_duration(snapshot).is_some()
 }
 
-fn replaces_provisional_dimension(
-    previous: &PresentationSnapshot,
-    next: &PresentationSnapshot,
-) -> bool {
-    (authoritative_position(previous).is_none() && authoritative_position(next).is_some())
-        || (authoritative_duration(previous).is_none() && authoritative_duration(next).is_some())
+fn replaces_estimated_dimension(previous: &PlaybackSnapshot, next: &PlaybackSnapshot) -> bool {
+    (reported_position(previous).is_none() && reported_position(next).is_some())
+        || (reported_duration(previous).is_none() && reported_duration(next).is_some())
 }
 
 fn projected_position(
@@ -1180,23 +1172,23 @@ fn projected_position(
 }
 
 pub fn presentation_from_snapshot(
-    snapshot: &PresentationSnapshot,
+    snapshot: &PlaybackSnapshot,
 ) -> Result<Presentation, PresentationError> {
     let timing = ResolvedTiming {
-        position_seconds: authoritative_position(snapshot).map(|position| position.seconds),
-        duration_seconds: authoritative_duration(snapshot),
+        position_seconds: reported_position(snapshot).map(|position| position.seconds),
+        duration_seconds: reported_duration(snapshot),
     }
     .clamped();
     presentation_from_snapshot_with_timing(snapshot, timing, false)
 }
 
 fn presentation_from_snapshot_with_timing(
-    snapshot: &PresentationSnapshot,
+    snapshot: &PlaybackSnapshot,
     timing: ResolvedTiming,
     timing_grace_active: bool,
 ) -> Result<Presentation, PresentationError> {
-    if snapshot.availability != Availability::Available {
-        return Ok(Presentation::FullField(unavailable_presentation(
+    if snapshot.availability != RoonAvailability::Available {
+        return Ok(Presentation::StatusScreen(unavailable_presentation(
             snapshot.availability,
             snapshot.tracked_output.as_ref(),
         )?));
@@ -1212,8 +1204,8 @@ fn presentation_from_snapshot_with_timing(
         "an available snapshot requires a Tracked Zone",
     ))?;
     if playback == Playback::Stopped {
-        return Ok(Presentation::FullField(available_full_field(
-            presentation_status_for_playback(playback),
+        return Ok(Presentation::StatusScreen(available_status_screen(
+            status_indicator_for_playback(playback),
             "Nothing is playing",
             tracked_output,
             tracked_zone,
@@ -1227,7 +1219,7 @@ fn presentation_from_snapshot_with_timing(
             .and_then(|lyrics| lyric_presentation(lyrics, position_seconds))
     });
     let now_playing = NowPlayingPresentation {
-        orientation: NowPlayingOrientation::default(),
+        layout_flip: LayoutFlip::default(),
         title: usable_metadata_line(
             now_playing.and_then(|now_playing| now_playing.title.as_deref()),
         ),
@@ -1239,7 +1231,7 @@ fn presentation_from_snapshot_with_timing(
         ),
         tracked_output: tracked_output.name.clone(),
         tracked_zone: tracked_zone.name.clone(),
-        status: presentation_status_for_playback(playback),
+        status: status_indicator_for_playback(playback),
         playback_position_seconds: timing.position_seconds,
         timing_grace_active,
         progress: timing.position_seconds.zip(timing.duration_seconds).map(
@@ -1260,7 +1252,9 @@ fn presentation_from_snapshot_with_timing(
         lyrics_known: snapshot.lyrics.is_some(),
     };
     if !now_playing.has_usable_metadata() && now_playing.artwork_path.is_none() {
-        return Ok(Presentation::FullField(trackless_full_field(&now_playing)));
+        return Ok(Presentation::StatusScreen(trackless_status_screen(
+            &now_playing,
+        )));
     }
 
     Ok(Presentation::NowPlaying(now_playing))
@@ -1291,13 +1285,13 @@ fn is_usable_metadata_line(value: &str) -> bool {
     !value.trim().is_empty()
 }
 
-fn available_full_field(
-    status: PresentationStatus,
+fn available_status_screen(
+    status: StatusIndicator,
     heading: &'static str,
     tracked_output: &TrackedOutput,
     tracked_zone: &TrackedZone,
-) -> FullFieldPresentation {
-    FullFieldPresentation {
+) -> StatusScreen {
+    StatusScreen {
         status,
         heading,
         explanation: None,
@@ -1326,15 +1320,15 @@ impl NowPlayingPresentation {
     }
 }
 
-pub(crate) fn trackless_full_field(presentation: &NowPlayingPresentation) -> FullFieldPresentation {
+pub(crate) fn trackless_status_screen(presentation: &NowPlayingPresentation) -> StatusScreen {
     let heading = match presentation.status.symbol {
-        PresentationStatusSymbol::Starting => "Preparing playback",
-        PresentationStatusSymbol::Paused | PresentationStatusSymbol::Playing => {
+        StatusIndicatorSymbol::Starting => "Preparing playback",
+        StatusIndicatorSymbol::Paused | StatusIndicatorSymbol::Playing => {
             "Now Playing details unavailable"
         }
-        _ => unreachable!("Now Playing fallback requires a playback Presentation Status"),
+        _ => unreachable!("Now Playing fallback requires a playback Status Indicator"),
     };
-    FullFieldPresentation {
+    StatusScreen {
         status: presentation.status,
         heading,
         explanation: None,
@@ -1346,28 +1340,28 @@ pub(crate) fn trackless_full_field(presentation: &NowPlayingPresentation) -> Ful
 }
 
 fn unavailable_presentation(
-    availability: Availability,
+    availability: RoonAvailability,
     tracked_output: Option<&TrackedOutput>,
-) -> Result<FullFieldPresentation, PresentationError> {
-    let status = presentation_status_for_availability(availability);
+) -> Result<StatusScreen, PresentationError> {
+    let status = status_indicator_for_availability(availability);
     Ok(match availability {
-        Availability::PairingRequired => FullFieldPresentation {
+        RoonAvailability::AuthorizationRequired => StatusScreen {
             status,
             heading: "Enable RoonScape",
             explanation: Some("In a Roon client, open Settings → Extensions and enable RoonScape."),
             identity: None,
         },
-        Availability::Disconnected => FullFieldPresentation {
+        RoonAvailability::Disconnected => StatusScreen {
             status,
             heading: "Waiting for Roon",
             explanation: Some("Check Roon Server and the network."),
             identity: None,
         },
-        Availability::OutputUnavailable => FullFieldPresentation {
+        RoonAvailability::OutputUnavailable => StatusScreen {
             status,
             heading: "Check the selected output",
             explanation: Some(
-                "Open RoonScape setup to choose another Tracked Output, or make the selected output available in Roon.",
+                "Open RoonScape setup to choose another output, or make the selected output available in Roon.",
             ),
             identity: Some(PresentationIdentity::OutputOnly {
                 tracked_output: tracked_output
@@ -1378,61 +1372,61 @@ fn unavailable_presentation(
                     .clone(),
             }),
         },
-        Availability::Available => unreachable!("available snapshots use Now Playing"),
+        RoonAvailability::Available => unreachable!("available snapshots use Now Playing"),
     })
 }
 
-fn presentation_status_for_playback(playback: Playback) -> PresentationStatus {
+fn status_indicator_for_playback(playback: Playback) -> StatusIndicator {
     match playback {
-        Playback::Playing => PresentationStatus {
+        Playback::Playing => StatusIndicator {
             label: "PLAYING",
-            symbol: PresentationStatusSymbol::Playing,
-            motion: PresentationStatusMotion::Static,
-            emphasis: PresentationStatusEmphasis::FullAccent,
+            symbol: StatusIndicatorSymbol::Playing,
+            motion: StatusIndicatorMotion::Static,
+            emphasis: StatusIndicatorEmphasis::FullAccent,
         },
-        Playback::Paused => PresentationStatus {
+        Playback::Paused => StatusIndicator {
             label: "PAUSED",
-            symbol: PresentationStatusSymbol::Paused,
-            motion: PresentationStatusMotion::Static,
-            emphasis: PresentationStatusEmphasis::MutedAccent,
+            symbol: StatusIndicatorSymbol::Paused,
+            motion: StatusIndicatorMotion::Static,
+            emphasis: StatusIndicatorEmphasis::MutedAccent,
         },
-        Playback::Loading => PresentationStatus {
+        Playback::Loading => StatusIndicator {
             label: "STARTING",
-            symbol: PresentationStatusSymbol::Starting,
-            motion: PresentationStatusMotion::ContinuousRotation {
+            symbol: StatusIndicatorSymbol::Starting,
+            motion: StatusIndicatorMotion::ContinuousRotation {
                 period: Duration::from_millis(1_800),
             },
-            emphasis: PresentationStatusEmphasis::FullAccent,
+            emphasis: StatusIndicatorEmphasis::FullAccent,
         },
-        Playback::Stopped => PresentationStatus {
+        Playback::Stopped => StatusIndicator {
             label: "IDLE",
-            symbol: PresentationStatusSymbol::Idle,
-            motion: PresentationStatusMotion::Static,
-            emphasis: PresentationStatusEmphasis::MutedAccent,
+            symbol: StatusIndicatorSymbol::Idle,
+            motion: StatusIndicatorMotion::Static,
+            emphasis: StatusIndicatorEmphasis::MutedAccent,
         },
     }
 }
 
-fn presentation_status_for_availability(availability: Availability) -> PresentationStatus {
+fn status_indicator_for_availability(availability: RoonAvailability) -> StatusIndicator {
     let (label, symbol) = match availability {
-        Availability::PairingRequired => (
-            "PAIRING REQUIRED",
-            PresentationStatusSymbol::PairingRequired,
+        RoonAvailability::AuthorizationRequired => (
+            "AUTHORIZATION REQUIRED",
+            StatusIndicatorSymbol::AuthorizationRequired,
         ),
-        Availability::Disconnected => ("DISCONNECTED", PresentationStatusSymbol::Disconnected),
-        Availability::OutputUnavailable => (
+        RoonAvailability::Disconnected => ("DISCONNECTED", StatusIndicatorSymbol::Disconnected),
+        RoonAvailability::OutputUnavailable => (
             "OUTPUT UNAVAILABLE",
-            PresentationStatusSymbol::OutputUnavailable,
+            StatusIndicatorSymbol::OutputUnavailable,
         ),
-        Availability::Available => {
-            unreachable!("available snapshots use playback Presentation Status")
+        RoonAvailability::Available => {
+            unreachable!("available snapshots use playback Status Indicator")
         }
     };
-    PresentationStatus {
+    StatusIndicator {
         label,
         symbol,
-        motion: PresentationStatusMotion::Static,
-        emphasis: PresentationStatusEmphasis::FullAccent,
+        motion: StatusIndicatorMotion::Static,
+        emphasis: StatusIndicatorEmphasis::FullAccent,
     }
 }
 

@@ -5,18 +5,18 @@ import path from "node:path";
 import test from "node:test";
 
 import {
-  FileDisplayConfigurationStore,
-  displayConfigurationFilePath,
-} from "../src/display-configuration.js";
+  FileConfigurationStore,
+  configurationFilePath,
+} from "../src/configuration.js";
 import { withTaskDirectory } from "./support.js";
 
 const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 
-test("persists Display Configuration in a private dedicated file", async () => {
+test("persists Configuration in a private dedicated file", async () => {
   await withTaskDirectory(async (taskDirectory) => {
     const configDirectory = path.join(taskDirectory, "config");
     const configurationFile = path.join(configDirectory, "display.json");
-    const store = new FileDisplayConfigurationStore(configurationFile);
+    const store = new FileConfigurationStore(configurationFile);
     const configuration = {
       trackedOutputId: "output-speaker-system",
       trackedOutputName: "Speaker System",
@@ -41,11 +41,11 @@ test("persists Display Configuration in a private dedicated file", async () => {
   });
 });
 
-test("loads Display Configuration with OLED protection omitted", async () => {
-  const store = new FileDisplayConfigurationStore(
+test("loads Configuration with OLED protection omitted", async () => {
+  const store = new FileConfigurationStore(
     path.join(
       repositoryRoot,
-      "src/shared/fixtures/display-configuration-default-oled-protection.json",
+      "src/shared/fixtures/configuration-default-oled-protection.json",
     ),
   );
 
@@ -56,9 +56,9 @@ test("loads Display Configuration with OLED protection omitted", async () => {
   });
 });
 
-test("persists all OLED protection settings with layout mirroring disabled", async () => {
+test("persists all OLED protection settings with layout flip disabled", async () => {
   await withTaskDirectory(async (taskDirectory) => {
-    const store = new FileDisplayConfigurationStore(
+    const store = new FileConfigurationStore(
       path.join(taskDirectory, "display.json"),
     );
     const configuration = {
@@ -79,10 +79,10 @@ test("persists all OLED protection settings with layout mirroring disabled", asy
   });
 });
 
-test("rejects invalid Display Configuration before creating a file", async () => {
+test("rejects invalid Configuration before creating a file", async () => {
   await withTaskDirectory(async (taskDirectory) => {
     const configurationFile = path.join(taskDirectory, "display.json");
-    const store = new FileDisplayConfigurationStore(configurationFile);
+    const store = new FileConfigurationStore(configurationFile);
 
     assert.throws(
       () =>
@@ -91,17 +91,17 @@ test("rejects invalid Display Configuration before creating a file", async () =>
           trackedOutputName: "Speaker System",
           lyricsEnabled: true,
         }),
-      /Display Configuration is invalid/,
+      /Configuration is invalid/,
     );
     assert.equal(store.load(), null);
   });
 });
 
-test("loads all OLED settings from the shared Display Configuration fixture", () => {
-  const store = new FileDisplayConfigurationStore(
+test("loads all OLED settings from the shared Configuration fixture", () => {
+  const store = new FileConfigurationStore(
     path.join(
       repositoryRoot,
-      "src/shared/fixtures/display-configuration-oled-protection.json",
+      "src/shared/fixtures/configuration-oled-protection.json",
     ),
   );
 
@@ -119,9 +119,9 @@ test("loads all OLED settings from the shared Display Configuration fixture", ()
   });
 });
 
-test("uses a Display Configuration path separate from Roon authorization", () => {
+test("uses a Configuration path separate from Roon authorization", () => {
   assert.equal(
-    displayConfigurationFilePath({
+    configurationFilePath({
       HOME: "/home/owner",
       XDG_CONFIG_HOME: "/var/config",
       XDG_STATE_HOME: "/var/state",
@@ -130,10 +130,10 @@ test("uses a Display Configuration path separate from Roon authorization", () =>
   );
 });
 
-test("treats malformed or invalid Display Configuration as unavailable", async () => {
+test("treats malformed or invalid Configuration as unavailable", async () => {
   await withTaskDirectory(async (taskDirectory) => {
     const configurationFile = path.join(taskDirectory, "display.json");
-    const store = new FileDisplayConfigurationStore(configurationFile);
+    const store = new FileConfigurationStore(configurationFile);
 
     for (const contents of [
       "not JSON",
@@ -152,7 +152,7 @@ test("treats malformed or invalid Display Configuration as unavailable", async (
 test("rejects unknown OLED settings and invalid values before replacing a saved file", async () => {
   await withTaskDirectory(async (taskDirectory) => {
     const configurationFile = path.join(taskDirectory, "display.json");
-    const store = new FileDisplayConfigurationStore(configurationFile);
+    const store = new FileConfigurationStore(configurationFile);
     const configuration = {
       trackedOutputId: "output-speaker-system",
       trackedOutputName: "Speaker System",
@@ -187,7 +187,7 @@ test("rejects unknown OLED settings and invalid values before replacing a saved 
       };
       assert.throws(
         () => store.save(invalid as typeof configuration),
-        /Display Configuration is invalid/,
+        /Configuration is invalid/,
         JSON.stringify(overrides),
       );
       assert.deepEqual(store.load(), configuration);
@@ -216,7 +216,7 @@ test("rejects unknown OLED settings and invalid values before replacing a saved 
 test("requires an explicit boolean lyrics preference", async () => {
   await withTaskDirectory(async (taskDirectory) => {
     const configurationFile = path.join(taskDirectory, "display.json");
-    const store = new FileDisplayConfigurationStore(configurationFile);
+    const store = new FileConfigurationStore(configurationFile);
     for (const lyricsEnabled of [undefined, null, "true", 1, true, false]) {
       const configuration = {
         trackedOutputId: "output-speaker-system",

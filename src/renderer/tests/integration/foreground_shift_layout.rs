@@ -1,8 +1,8 @@
 use crate::{representative_viewports, support};
 
 use roonscape_renderer::{
-    FullFieldLayout, NowPlayingLayout, NowPlayingOrientation, Presentation, Viewport,
-    parse_snapshot, presentation_from_snapshot,
+    LayoutFlip, NowPlayingLayout, Presentation, StatusScreenLayout, Viewport, parse_snapshot,
+    presentation_from_snapshot,
 };
 
 fn assert_shift_clearance(
@@ -32,17 +32,14 @@ fn now_playing_layout_keeps_foreground_inside_the_pixel_shift_envelope() {
         panic!("expected Now Playing");
     };
 
-    for (viewport, orientation) in representative_viewports::REPRESENTATIVE_VIEWPORTS
+    for (viewport, layout_flip) in representative_viewports::REPRESENTATIVE_VIEWPORTS
         .into_iter()
         .flat_map(|viewport| {
-            [
-                NowPlayingOrientation::ArtworkLeft,
-                NowPlayingOrientation::ArtworkRight,
-            ]
-            .map(|orientation| (viewport, orientation))
+            [LayoutFlip::ArtworkLeft, LayoutFlip::ArtworkRight]
+                .map(|layout_flip| (viewport, layout_flip))
         })
     {
-        presentation.orientation = orientation;
+        presentation.layout_flip = layout_flip;
         for progress in [0.0, 0.5, 1.0] {
             let layout =
                 NowPlayingLayout::for_composition_progress(&presentation, viewport, progress);
@@ -75,7 +72,7 @@ fn now_playing_layout_keeps_foreground_inside_the_pixel_shift_envelope() {
                 rail.left_viewport_x_px,
                 layout
                     .artwork_field_anchors
-                    .presentation_status_top_viewport_y_px,
+                    .status_indicator_top_viewport_y_px,
                 rail.left_viewport_x_px + rail.utility_width_px,
                 layout.footer_anchor.bottom_viewport_y_px,
             );
@@ -84,14 +81,14 @@ fn now_playing_layout_keeps_foreground_inside_the_pixel_shift_envelope() {
 }
 
 #[test]
-fn full_field_layout_keeps_composition_and_identity_inside_the_pixel_shift_envelope() {
+fn status_screen_layout_keeps_composition_and_identity_inside_the_pixel_shift_envelope() {
     for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
-        let layout = FullFieldLayout::for_viewport(viewport);
+        let layout = StatusScreenLayout::for_viewport(viewport);
         assert_shift_clearance(
             viewport,
-            "Full-field composition",
+            "Status Screen composition",
             layout.composition_left_viewport_x_px,
-            layout.presentation_status_slot.top_viewport_y_px,
+            layout.status_indicator_slot.top_viewport_y_px,
             layout.composition_left_viewport_x_px + layout.composition_width_px,
             layout.explanation_slot.bottom_viewport_y_px(),
         );
@@ -100,7 +97,7 @@ fn full_field_layout_keeps_composition_and_identity_inside_the_pixel_shift_envel
         let identity_bottom = layout.identity_anchor.bottom_viewport_y_px;
         assert_shift_clearance(
             viewport,
-            "Full-field identity row",
+            "Status Screen identity row",
             identity_right - layout.identity_width_px,
             identity_bottom - layout.identity_px,
             identity_right,

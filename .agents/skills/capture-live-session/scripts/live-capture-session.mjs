@@ -379,7 +379,7 @@ async function recordSession(options) {
   try {
     await runMonitoredProcess("npm", ["run", "build"], {
       cwd: repositoryRoot,
-      description: "RoonScape Bridge build",
+      description: "Bridge build",
       timeoutMilliseconds: 600_000,
     });
     await runMonitoredProcess(
@@ -387,7 +387,7 @@ async function recordSession(options) {
       ["build", "--locked", "--release", "--package", "roonscape-renderer"],
       {
         cwd: repositoryRoot,
-        description: "RoonScape Renderer build",
+        description: "Renderer build",
         timeoutMilliseconds: 600_000,
       },
     );
@@ -562,7 +562,7 @@ async function preflight(options) {
     );
   const configuration = await readJsonFile(
     configurationFile,
-    "Display Configuration",
+    "Configuration",
   );
   if (
     !isPlainObject(configuration) ||
@@ -570,7 +570,7 @@ async function preflight(options) {
     configuration.trackedOutputId.length === 0
   ) {
     throw new Error(
-      `Display Configuration is missing or invalid: ${configurationFile}`,
+      `Configuration is missing or invalid: ${configurationFile}`,
     );
   }
   const authorizationFile = process.env.ROONSCAPE_AUTHORIZATION_FILE

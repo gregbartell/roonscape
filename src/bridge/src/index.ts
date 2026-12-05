@@ -1,10 +1,10 @@
 import path from "node:path";
 
 import {
-  DiagnosticCapture,
+  BridgeCapture,
   defaultCaptureBudgetBytes,
-  type DiagnosticCaptureOptions,
-} from "./diagnostic-capture.js";
+  type BridgeCaptureOptions,
+} from "./bridge-capture.js";
 import { parseLaunchOptions } from "./roonscape-command.js";
 import { ArtworkFileStore } from "./artwork-file-store.js";
 import {
@@ -12,9 +12,9 @@ import {
   authorizationFilePath,
 } from "./authorization-store.js";
 import {
-  FileDisplayConfigurationStore,
-  displayConfigurationFilePath,
-} from "./display-configuration.js";
+  FileConfigurationStore,
+  configurationFilePath,
+} from "./configuration.js";
 import { attemptAllCleanup } from "./cleanup.js";
 import { installProcessLifecycle } from "./process-lifecycle.js";
 import { startSnapshotPublisher } from "./fixture-publisher.js";
@@ -29,16 +29,16 @@ if (socketPath === undefined || socketPath.length === 0) {
 }
 
 const bridgeOptions = parseBridgeOptions(process.argv.slice(2));
-const diagnosticCapture =
-  bridgeOptions.diagnosticCapture === undefined
+const bridgeCapture =
+  bridgeOptions.bridgeCapture === undefined
     ? undefined
-    : new DiagnosticCapture(bridgeOptions.diagnosticCapture);
+    : new BridgeCapture(bridgeOptions.bridgeCapture);
 
 const authorizationStore = new FileAuthorizationStore(
   bridgeOptions.authorizationFile ?? authorizationFilePath(),
 );
-const displayConfigurationStore = new FileDisplayConfigurationStore(
-  bridgeOptions.configurationFile ?? displayConfigurationFilePath(),
+const configurationStore = new FileConfigurationStore(
+  bridgeOptions.configurationFile ?? configurationFilePath(),
 );
 const artworkFiles = await ArtworkFileStore.open(
   path.join(path.dirname(socketPath), "artwork"),
@@ -52,37 +52,37 @@ const publisher = await startSnapshotPublisher(
   },
 );
 const bridge = startRoonBridge({
-  diagnosticCapture,
+  bridgeCapture,
   authorizationStore,
   artworkFiles,
-  displayConfigurationStore,
+  configurationStore,
   createRoonServices: createSupportedRoonServices,
   roonServerHost: bridgeOptions.roonServerHost,
   publish: (snapshot) => publisher.publish(snapshot),
 });
 bridgeOwner.current = bridge;
 
-process.stdout.write(`RoonScape Bridge listening at ${socketPath}\n`);
+process.stdout.write(`Bridge listening at ${socketPath}\n`);
 
 installProcessLifecycle({
   cleanup: async () => {
     try {
-      await attemptAllCleanup("Could not stop RoonScape Bridge", [
+      await attemptAllCleanup("Could not stop Bridge", [
         () => bridge.stop(),
         () => publisher.close(),
       ]);
     } finally {
-      await diagnosticCapture?.close();
+      await bridgeCapture?.close();
     }
   },
-  failureMessage: "Could not stop RoonScape Bridge",
+  failureMessage: "Could not stop Bridge",
 });
 
 function parseBridgeOptions(arguments_: string[]): {
   authorizationFile?: string;
   configurationFile?: string;
   roonServerHost?: RoonServerHost;
-  diagnosticCapture?: DiagnosticCaptureOptions;
+  bridgeCapture?: BridgeCaptureOptions;
 } {
   if (arguments_.length === 0) return {};
   if (
@@ -104,7 +104,7 @@ function parseBridgeOptions(arguments_: string[]): {
     authorizationFile: path.resolve(arguments_[3]),
     configurationFile: path.resolve(arguments_[1]),
     roonServerHost: options.roonServerHost,
-    diagnosticCapture:
+    bridgeCapture:
       options.captureDirectory === undefined
         ? undefined
         : {

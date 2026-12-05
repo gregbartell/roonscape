@@ -60,10 +60,10 @@ fn first_now_playing_holds_then_fades_before_lowering_the_footer() {
 }
 
 #[test]
-fn now_playing_after_full_field_enters_raised_with_unchanged_names() {
+fn now_playing_after_status_screen_enters_raised_with_unchanged_names() {
     let mut row = NowPlayingIdentityRow::new(PresentationBehavior::Dynamic);
     assert_held(row.update_visibility(ms(0), true, Some(NAMES)), 10_000);
-    row.observe_full_field();
+    row.observe_status_screen();
     assert_sample(
         row.update_visibility(ms(19_000), true, None),
         0.0,

@@ -10,7 +10,7 @@ import path from "node:path";
 import {
   findSnapshotContentViolation,
   type SnapshotContentViolationCode,
-  type PresentationSnapshot,
+  type PlaybackSnapshot,
 } from "./snapshot.js";
 
 export const MAX_SNAPSHOT_BYTES = 64 * 1024;
@@ -29,7 +29,7 @@ export class SnapshotPublicationError extends RangeError {
 }
 
 export interface SnapshotPublisher {
-  publish(snapshot: PresentationSnapshot): void;
+  publish(snapshot: PlaybackSnapshot): void;
   close(): Promise<void>;
 }
 
@@ -38,7 +38,7 @@ interface SnapshotPublisherOptions {
 }
 
 export async function startSnapshotPublisher(
-  snapshot: PresentationSnapshot,
+  snapshot: PlaybackSnapshot,
   socketPath: string,
   { onLyricsVisible = () => undefined }: SnapshotPublisherOptions = {},
 ): Promise<SnapshotPublisher> {
@@ -90,7 +90,7 @@ export async function startSnapshotPublisher(
 }
 
 export function startFixturePublisher(
-  snapshot: PresentationSnapshot,
+  snapshot: PlaybackSnapshot,
   socketPath: string,
   launchedAt = new Date(),
 ): Promise<SnapshotPublisher> {
@@ -100,16 +100,14 @@ export function startFixturePublisher(
   );
 }
 
-export function assertSnapshotPublishable(
-  snapshot: PresentationSnapshot,
-): void {
+export function assertSnapshotPublishable(snapshot: PlaybackSnapshot): void {
   serializeSnapshot(snapshot);
 }
 
 function reanchorPlayingFixture(
-  snapshot: PresentationSnapshot,
+  snapshot: PlaybackSnapshot,
   launchedAt: Date,
-): PresentationSnapshot {
+): PlaybackSnapshot {
   if (
     snapshot.playback !== "playing" ||
     snapshot.timing?.position === null ||
@@ -191,7 +189,7 @@ function observeRenderer(
   });
 }
 
-function serializeSnapshot(snapshot: PresentationSnapshot): string {
+function serializeSnapshot(snapshot: PlaybackSnapshot): string {
   const contentViolation = findSnapshotContentViolation(snapshot);
   if (contentViolation !== undefined) {
     throw new SnapshotPublicationError(

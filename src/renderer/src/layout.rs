@@ -1,4 +1,4 @@
-use crate::presentation::{NowPlayingOrientation, NowPlayingPresentation};
+use crate::presentation::{LayoutFlip, NowPlayingPresentation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Viewport {
@@ -173,7 +173,7 @@ fn rounded_scale(axis_px: u32, numerator: u32, denominator: u32) -> u32 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NowPlayingRole {
-    PresentationStatus,
+    StatusIndicator,
     Title,
     Artist,
     Album,
@@ -253,16 +253,16 @@ impl IdentityRowLayout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PresentationStatusLayout {
+pub struct StatusIndicatorLayout {
     pub symbol_size_px: u32,
     pub symbol_gap_px: u32,
     pub font_px: u32,
     pub letter_spacing_px: u32,
-    pub decoration: PresentationStatusDecoration,
+    pub decoration: StatusIndicatorDecoration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PresentationStatusDecoration {
+pub enum StatusIndicatorDecoration {
     Circle,
     CircleFree,
 }
@@ -272,7 +272,7 @@ pub struct ArtworkFieldAnchors {
     pub artwork_top_viewport_y_px: u32,
     pub artwork_bottom_viewport_y_px: u32,
     pub information_rail_inset_px: u32,
-    pub presentation_status_top_viewport_y_px: u32,
+    pub status_indicator_top_viewport_y_px: u32,
     pub information_rail_bottom_viewport_y_px: u32,
 }
 
@@ -289,15 +289,15 @@ impl ArtworkFieldAnchors {
             artwork_top_viewport_y_px,
             artwork_bottom_viewport_y_px,
             information_rail_inset_px,
-            presentation_status_top_viewport_y_px: artwork_top_viewport_y_px
+            status_indicator_top_viewport_y_px: artwork_top_viewport_y_px
                 + information_rail_inset_px,
             information_rail_bottom_viewport_y_px: artwork_bottom_viewport_y_px
                 - information_rail_inset_px,
         }
     }
 
-    pub fn presentation_status_margin_top_px(self, container_top_viewport_y_px: u32) -> u32 {
-        self.presentation_status_top_viewport_y_px
+    pub fn status_indicator_margin_top_px(self, container_top_viewport_y_px: u32) -> u32 {
+        self.status_indicator_top_viewport_y_px
             .saturating_sub(container_top_viewport_y_px)
     }
 }
@@ -322,7 +322,7 @@ impl BottomAnchor {
         }
     }
 
-    fn for_full_field(viewport: Viewport, anchors: ArtworkFieldAnchors) -> Self {
+    fn for_status_screen(viewport: Viewport, anchors: ArtworkFieldAnchors) -> Self {
         let established_inset_px = scaled(viewport.height_px, 0.018, 16, 44);
         Self {
             bottom_viewport_y_px: anchors.artwork_bottom_viewport_y_px - established_inset_px,
@@ -337,7 +337,7 @@ impl BottomAnchor {
     }
 }
 
-impl PresentationStatusLayout {
+impl StatusIndicatorLayout {
     fn for_now_playing(viewport: Viewport) -> Self {
         let font_px = scaled(viewport.height_px, 0.02685, 22, 58);
         Self {
@@ -345,28 +345,28 @@ impl PresentationStatusLayout {
             symbol_gap_px: ((font_px as f64) * 0.42).round() as u32,
             font_px,
             letter_spacing_px: ((font_px as f64) * 0.105).round() as u32,
-            decoration: PresentationStatusDecoration::CircleFree,
+            decoration: StatusIndicatorDecoration::CircleFree,
         }
     }
 
-    fn for_full_field(viewport: Viewport) -> Self {
+    fn for_status_screen(viewport: Viewport) -> Self {
         let font_px = scaled(viewport.width_px, 0.022, 29, 52);
         Self {
             symbol_size_px: scaled(viewport.width_px, 0.0385, 56, 96),
             symbol_gap_px: scaled(viewport.width_px, 0.0115, 16, 44),
             font_px,
             letter_spacing_px: ((font_px as f64) * 0.055).round() as u32,
-            decoration: PresentationStatusDecoration::Circle,
+            decoration: StatusIndicatorDecoration::Circle,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FullFieldFontSize {
+pub struct StatusScreenFontSize {
     pub preferred_px: u32,
 }
 
-impl FullFieldFontSize {
+impl StatusScreenFontSize {
     pub fn fitting_font_size(self, mut fits: impl FnMut(u32) -> bool) -> u32 {
         (1..=self.preferred_px)
             .rev()
@@ -376,19 +376,19 @@ impl FullFieldFontSize {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FullFieldSlot {
+pub struct StatusScreenSlot {
     pub top_viewport_y_px: u32,
     pub height_px: u32,
 }
 
-impl FullFieldSlot {
+impl StatusScreenSlot {
     pub const fn bottom_viewport_y_px(self) -> u32 {
         self.top_viewport_y_px + self.height_px
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FullFieldLayout {
+pub struct StatusScreenLayout {
     pub outer_gutter_px: u32,
     pub composition_width_px: u32,
     pub composition_left_viewport_x_px: u32,
@@ -396,13 +396,13 @@ pub struct FullFieldLayout {
     pub accent_padding_px: u32,
     pub text_left_viewport_x_px: u32,
     pub status_spacing_px: u32,
-    pub presentation_status: PresentationStatusLayout,
-    pub presentation_status_slot: FullFieldSlot,
-    pub heading_slot: FullFieldSlot,
-    pub heading_font: FullFieldFontSize,
+    pub status_indicator: StatusIndicatorLayout,
+    pub status_indicator_slot: StatusScreenSlot,
+    pub heading_slot: StatusScreenSlot,
+    pub heading_font: StatusScreenFontSize,
     pub explanation_spacing_px: u32,
-    pub explanation_slot: FullFieldSlot,
-    pub explanation_font: FullFieldFontSize,
+    pub explanation_slot: StatusScreenSlot,
+    pub explanation_font: StatusScreenFontSize,
     pub identity_anchor: BottomAnchor,
     pub identity_width_px: u32,
     pub identity_right_inset_px: u32,
@@ -410,37 +410,37 @@ pub struct FullFieldLayout {
     pub identity_px: u32,
 }
 
-impl FullFieldLayout {
+impl StatusScreenLayout {
     pub fn for_viewport(viewport: Viewport) -> Self {
         let now_playing_layout = NowPlayingLayout::for_viewport(viewport);
-        let presentation_status = PresentationStatusLayout::for_full_field(viewport);
+        let status_indicator = StatusIndicatorLayout::for_status_screen(viewport);
         let outer_gutter_px = scaled(viewport.width_px, 0.042, 32, 160);
         let composition_width_px = rounded_fraction(viewport.width_px, 3, 5);
         let composition_left_viewport_x_px =
             viewport.width_px.saturating_sub(composition_width_px) / 2;
         let accent_width_px = scaled(viewport.width_px, 0.0038, 5, 15);
         let accent_padding_px = scaled(viewport.width_px, 0.04, 32, 144);
-        let heading_font = FullFieldFontSize {
+        let heading_font = StatusScreenFontSize {
             preferred_px: scaled(viewport.width_px, 0.05, 51, 160),
         };
-        let explanation_font = FullFieldFontSize {
+        let explanation_font = StatusScreenFontSize {
             preferred_px: scaled(viewport.width_px, 0.0135, 16, 48),
         };
         let heading_slot_height_px = rounded_fraction(heading_font.preferred_px, 5, 4);
         let heading_slot_top_viewport_y_px =
             viewport.height_px.saturating_sub(heading_slot_height_px) / 2;
-        let presentation_status_slot_height_px = presentation_status.symbol_size_px;
+        let status_indicator_slot_height_px = status_indicator.symbol_size_px;
         let status_spacing_px = scaled(viewport.height_px, 0.036, 29, 80);
-        let presentation_status_top_viewport_y_px = heading_slot_top_viewport_y_px
+        let status_indicator_top_viewport_y_px = heading_slot_top_viewport_y_px
             .saturating_sub(status_spacing_px)
-            .saturating_sub(presentation_status_slot_height_px);
+            .saturating_sub(status_indicator_slot_height_px);
         let explanation_spacing_px = ((explanation_font.preferred_px as f64) * 0.9).round() as u32;
         let explanation_slot_top_viewport_y_px =
             heading_slot_top_viewport_y_px + heading_slot_height_px + explanation_spacing_px;
         let explanation_slot_height_px =
             ((explanation_font.preferred_px as f64) * 1.45).round() as u32;
         let (identity_width_px, identity_right_inset_px) =
-            full_field_identity_geometry(viewport, outer_gutter_px);
+            status_screen_identity_geometry(viewport, outer_gutter_px);
         Self {
             outer_gutter_px,
             composition_width_px,
@@ -451,23 +451,23 @@ impl FullFieldLayout {
                 + accent_width_px
                 + accent_padding_px,
             status_spacing_px,
-            presentation_status,
-            presentation_status_slot: FullFieldSlot {
-                top_viewport_y_px: presentation_status_top_viewport_y_px,
-                height_px: presentation_status_slot_height_px,
+            status_indicator,
+            status_indicator_slot: StatusScreenSlot {
+                top_viewport_y_px: status_indicator_top_viewport_y_px,
+                height_px: status_indicator_slot_height_px,
             },
-            heading_slot: FullFieldSlot {
+            heading_slot: StatusScreenSlot {
                 top_viewport_y_px: heading_slot_top_viewport_y_px,
                 height_px: heading_slot_height_px,
             },
             heading_font,
             explanation_spacing_px,
-            explanation_slot: FullFieldSlot {
+            explanation_slot: StatusScreenSlot {
                 top_viewport_y_px: explanation_slot_top_viewport_y_px,
                 height_px: explanation_slot_height_px,
             },
             explanation_font,
-            identity_anchor: BottomAnchor::for_full_field(
+            identity_anchor: BottomAnchor::for_status_screen(
                 viewport,
                 now_playing_layout.artwork_field_anchors,
             ),
@@ -493,8 +493,8 @@ impl FullFieldLayout {
     }
 }
 
-fn full_field_identity_geometry(viewport: Viewport, outer_gutter_px: u32) -> (u32, u32) {
-    // Full-field Presentations share the responsive vertical anchor only; their
+fn status_screen_identity_geometry(viewport: Viewport, outer_gutter_px: u32) -> (u32, u32) {
+    // Status Screens share the responsive vertical anchor only; their
     // established horizontal identity grid is independent of Now Playing.
     let column_gap_px = scaled(viewport.width_px, 0.05, 40, 192);
     let content_width_px = viewport
@@ -537,7 +537,7 @@ pub struct NowPlayingLayout {
     pub footer_optical_raise_px: u32,
     pub footer_height_px: u32,
     pub identity_row: IdentityRowLayout,
-    pub presentation_status: PresentationStatusLayout,
+    pub status_indicator: StatusIndicatorLayout,
     pub progress_fill_height_px: u32,
     pub progress_track_height_px: u32,
     pub activity_waveform_width_px: u32,
@@ -591,12 +591,12 @@ impl NowPlayingLayout {
             lyric_utility_width_px,
             progress,
         );
-        match presentation.orientation {
-            NowPlayingOrientation::ArtworkLeft => {
+        match presentation.layout_flip {
+            LayoutFlip::ArtworkLeft => {
                 layout.information.left_viewport_x_px =
                     layout.outer_gutter_px + artwork_size_px + layout.column_gap_px;
             }
-            NowPlayingOrientation::ArtworkRight => {
+            LayoutFlip::ArtworkRight => {
                 layout.artwork_left_viewport_x_px =
                     viewport.width_px - layout.outer_gutter_px - artwork_size_px;
                 layout.information.left_viewport_x_px = layout.outer_gutter_px;
@@ -743,7 +743,7 @@ impl NowPlayingLayout {
             footer_optical_raise_px,
             footer_height_px: 0,
             identity_row,
-            presentation_status: PresentationStatusLayout::for_now_playing(viewport),
+            status_indicator: StatusIndicatorLayout::for_now_playing(viewport),
             progress_fill_height_px: scaled(viewport.width_px, 0.003125, 4, 12),
             progress_track_height_px: scaled(viewport.width_px, 0.00156, 2, 6),
             activity_waveform_width_px: scaled(viewport.width_px, 0.058, 74, 180),
@@ -771,8 +771,8 @@ impl NowPlayingLayout {
         self.footer_height_px = self.timing_height_px() + self.footer_gap_px + identity_height_px;
         let status_bottom_viewport_y_px = self
             .artwork_field_anchors
-            .presentation_status_top_viewport_y_px
-            + self.presentation_status.symbol_size_px;
+            .status_indicator_top_viewport_y_px
+            + self.status_indicator.symbol_size_px;
         let footer_top_viewport_y_px = self
             .footer_anchor
             .bottom_viewport_y_px
@@ -781,7 +781,7 @@ impl NowPlayingLayout {
         self.metadata_region_bottom_viewport_y_px = footer_top_viewport_y_px;
         self.metadata_height_budget_px = footer_top_viewport_y_px
             .saturating_sub(status_bottom_viewport_y_px)
-            .saturating_sub(self.presentation_status.font_px.saturating_mul(2))
+            .saturating_sub(self.status_indicator.font_px.saturating_mul(2))
             .saturating_sub(self.metadata_optical_correction_px.saturating_mul(2));
     }
 
@@ -830,7 +830,7 @@ fn musical_metadata_width_px(viewport: Viewport, utility_width_px: u32) -> u32 {
 }
 
 fn metadata_roles(presentation: &NowPlayingPresentation) -> Vec<NowPlayingRole> {
-    let mut roles = vec![NowPlayingRole::PresentationStatus];
+    let mut roles = vec![NowPlayingRole::StatusIndicator];
     if presentation.title.is_some() {
         roles.push(NowPlayingRole::Title);
     }

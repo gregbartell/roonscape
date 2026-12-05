@@ -7,15 +7,15 @@ import { fileURLToPath } from "node:url";
 
 import { runMonitoredProcess, waitFor } from "./process-harness.mjs";
 import { createNativeSession, waitForNativeWindow } from "./native-session.mjs";
-import { validatePresentationCaptureSnapshot } from "./presentation-snapshot.mjs";
+import { validateFixtureScreenshotSnapshot } from "./playback-snapshot.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const defaultRendererExecutable = path.join(
   repositoryRoot,
   "target/debug/roonscape-renderer",
 );
-const presentationCaptureEncodingTimeoutMilliseconds = 30_000;
-const presentationCapturePaintTimeoutMilliseconds = 30_000;
+const fixtureScreenshotEncodingTimeoutMilliseconds = 30_000;
+const fixtureScreenshotPaintTimeoutMilliseconds = 30_000;
 
 export function createControlledRendererSessionAdapter({
   environment = process.env,
@@ -55,8 +55,7 @@ export async function runControlledRendererSession(
     environment,
     signal,
   });
-  const { runtimeDirectory, configurationPath: displayConfigurationPath } =
-    session;
+  const { runtimeDirectory, configurationPath: configurationPath } = session;
   const controlSocketPath = path.join(runtimeDirectory, "capture-control.sock");
   const controlServer = createServer();
   let control;
@@ -80,7 +79,7 @@ export async function runControlledRendererSession(
     );
     renderer = session.startProcess(
       rendererExecutable,
-      ["--config", displayConfigurationPath],
+      ["--config", configurationPath],
       rendererEnvironment,
     );
     await renderer.spawned;
@@ -123,7 +122,7 @@ export async function runControlledRendererSession(
         `painted Fixture Scenario revision ${revision}`,
         {
           signal,
-          timeoutMilliseconds: presentationCapturePaintTimeoutMilliseconds,
+          timeoutMilliseconds: fixtureScreenshotPaintTimeoutMilliseconds,
         },
       );
       assertExpectedAcknowledgement(acknowledgement, capture, revision);
@@ -197,7 +196,7 @@ async function prepareSnapshot(capture, revision, runtimeDirectory) {
     snapshot.artwork = { revision: 1, path: artworkPath };
   }
   snapshot.revision = revision;
-  await validatePresentationCaptureSnapshot(snapshot);
+  await validateFixtureScreenshotSnapshot(snapshot);
   return snapshot;
 }
 
@@ -226,7 +225,7 @@ async function captureNativeViewport(
     {
       cwd: repositoryRoot,
       environment,
-      timeoutMilliseconds: presentationCaptureEncodingTimeoutMilliseconds,
+      timeoutMilliseconds: fixtureScreenshotEncodingTimeoutMilliseconds,
       signal,
     },
   );

@@ -19,8 +19,8 @@ pub const FALLBACK_FONT_LICENSES: [&str; 2] = [
 ];
 
 const PREFERRED_NOW_PLAYING_TITLE_FAMILY: &str = "Sitka Display";
-const PREFERRED_FULL_FIELD_EDITORIAL_FAMILY: &str = "Palatino Linotype";
-const PREFERRED_FULL_FIELD_UTILITY_FAMILY: &str = "Segoe UI";
+const PREFERRED_STATUS_SCREEN_EDITORIAL_FAMILY: &str = "Palatino Linotype";
+const PREFERRED_STATUS_SCREEN_UTILITY_FAMILY: &str = "Segoe UI";
 const FALLBACK_EDITORIAL_FAMILY: &str = "Libre Baskerville";
 const PACKAGED_SUPPORTING_FAMILY: &str = "IBM Plex Sans";
 
@@ -44,17 +44,17 @@ impl NowPlayingTitleFace {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum FullFieldTypographyPair {
+enum StatusScreenTypographyPair {
     Preferred,
     Fallback,
 }
 
-impl FullFieldTypographyPair {
+impl StatusScreenTypographyPair {
     const fn families(self) -> (&'static str, &'static str) {
         match self {
             Self::Preferred => (
-                PREFERRED_FULL_FIELD_EDITORIAL_FAMILY,
-                PREFERRED_FULL_FIELD_UTILITY_FAMILY,
+                PREFERRED_STATUS_SCREEN_EDITORIAL_FAMILY,
+                PREFERRED_STATUS_SCREEN_UTILITY_FAMILY,
             ),
             Self::Fallback => (FALLBACK_EDITORIAL_FAMILY, PACKAGED_SUPPORTING_FAMILY),
         }
@@ -64,7 +64,7 @@ impl FullFieldTypographyPair {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TypographySelection {
     now_playing_title: NowPlayingTitleFace,
-    full_field: FullFieldTypographyPair,
+    status_screen: StatusScreenTypographyPair,
 }
 
 impl TypographySelection {
@@ -80,12 +80,12 @@ impl TypographySelection {
         PACKAGED_SUPPORTING_FAMILY
     }
 
-    pub const fn full_field_editorial_family(self) -> &'static str {
-        self.full_field.families().0
+    pub const fn status_screen_editorial_family(self) -> &'static str {
+        self.status_screen.families().0
     }
 
-    pub const fn full_field_utility_family(self) -> &'static str {
-        self.full_field.families().1
+    pub const fn status_screen_utility_family(self) -> &'static str {
+        self.status_screen.families().1
     }
 }
 
@@ -96,7 +96,7 @@ pub fn select_typography(available_families: &HashSet<String>) -> TypographySele
         } else {
             NowPlayingTitleFace::Fallback
         },
-        full_field: select_full_field_typography(available_families),
+        status_screen: select_status_screen_typography(available_families),
     }
 }
 
@@ -112,17 +112,19 @@ pub fn select_capture_typography(
 
     Ok(TypographySelection {
         now_playing_title: requested,
-        full_field: select_full_field_typography(available_families),
+        status_screen: select_status_screen_typography(available_families),
     })
 }
 
-fn select_full_field_typography(available_families: &HashSet<String>) -> FullFieldTypographyPair {
-    if available_families.contains(PREFERRED_FULL_FIELD_EDITORIAL_FAMILY)
-        && available_families.contains(PREFERRED_FULL_FIELD_UTILITY_FAMILY)
+fn select_status_screen_typography(
+    available_families: &HashSet<String>,
+) -> StatusScreenTypographyPair {
+    if available_families.contains(PREFERRED_STATUS_SCREEN_EDITORIAL_FAMILY)
+        && available_families.contains(PREFERRED_STATUS_SCREEN_UTILITY_FAMILY)
     {
-        FullFieldTypographyPair::Preferred
+        StatusScreenTypographyPair::Preferred
     } else {
-        FullFieldTypographyPair::Fallback
+        StatusScreenTypographyPair::Fallback
     }
 }
 

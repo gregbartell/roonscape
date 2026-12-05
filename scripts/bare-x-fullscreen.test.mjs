@@ -138,10 +138,7 @@ test("a settled Disconnected presentation wakes for foreground pixel-shift ticks
               geometry.bounds.width <= 8 &&
               geometry.bounds.height > 100,
           );
-          assert.ok(
-            accent,
-            "the Full-field Presentation accent must be visible",
-          );
+          assert.ok(accent, "the Status Screen accent must be visible");
           return { x: accent.geometry.bounds.x, frameTimeMicros };
         });
       const steps = paints.filter(

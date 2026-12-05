@@ -4,17 +4,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { executePresentationCapturePlan } from "./presentation-capture-execution.mjs";
-import { installPresentationCaptureFixtures } from "./presentation-capture-test-fixtures.mjs";
-import { planPresentationCaptures } from "./presentation-capture-planning.mjs";
+import { executeFixtureScreenshotPlan } from "./fixture-screenshot-execution.mjs";
+import { installFixtureScreenshotFixtures } from "./fixture-screenshot-test-fixtures.mjs";
+import { planFixtureScreenshots } from "./fixture-screenshot-planning.mjs";
 
 test("executes the complete maintained plan through in-memory sessions", async () => {
   const directory = await mkdtemp(
     path.join(tmpdir(), "roonscape-execution-test."),
   );
   const binDirectory = path.join(directory, "bin");
-  await installPresentationCaptureFixtures(binDirectory);
-  const plan = await planPresentationCaptures(
+  await installFixtureScreenshotFixtures(binDirectory);
+  const plan = await planFixtureScreenshots(
     {
       all: false,
       artwork: undefined,
@@ -46,7 +46,7 @@ test("executes the complete maintained plan through in-memory sessions", async (
   };
 
   try {
-    const completedPaths = await executePresentationCapturePlan(plan, {
+    const completedPaths = await executeFixtureScreenshotPlan(plan, {
       sessionAdapter,
       onCaptureStarted: ({ scenario, viewport }) =>
         started.push(`${viewport}:${scenario}`),
@@ -81,7 +81,7 @@ test("executes the complete maintained plan through in-memory sessions", async (
       },
     };
     await assert.rejects(
-      executePresentationCapturePlan(plan, {
+      executeFixtureScreenshotPlan(plan, {
         sessionAdapter: failingSessionAdapter,
       }),
       (error) => {
@@ -129,7 +129,7 @@ test("reports an incomplete all-scenario execution", async () => {
     incompleteSetName: "All-scenario capture",
   };
   await assert.rejects(
-    executePresentationCapturePlan(plan, { sessionAdapter }),
+    executeFixtureScreenshotPlan(plan, { sessionAdapter }),
     (error) => {
       assert.equal(error.cause, cause);
       assert.deepEqual(error.completedPaths, ["/captures/playing.png"]);
@@ -149,7 +149,7 @@ test("identifies the first capture when a session fails during startup", async (
   const firstCapture = capture("playing", "/captures/playing.png");
 
   await assert.rejects(
-    executePresentationCapturePlan(
+    executeFixtureScreenshotPlan(
       { captures: [firstCapture], sessions: [[firstCapture]] },
       {
         sessionAdapter: {

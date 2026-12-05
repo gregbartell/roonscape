@@ -36,7 +36,7 @@ async function fixture(t) {
   await mkdir(source);
   await execute("git", ["init", "-q", source]);
   await mkdir(path.join(source, "src/shared/schema"), { recursive: true });
-  for (const file of ["presentation-snapshot", "display-configuration"]) {
+  for (const file of ["playback-snapshot", "configuration"]) {
     await writeFile(
       path.join(source, `src/shared/schema/${file}.schema.json`),
       await readFile(`src/shared/schema/${file}.schema.json`),
@@ -434,17 +434,14 @@ test("decreases remain descriptive and single repeats have no variation estimate
 test("incompatible source contracts are rejected before measurement", async (t) => {
   const f = await fixture(t);
   await writeFile(
-    path.join(f.source, "src/shared/schema/presentation-snapshot.schema.json"),
+    path.join(f.source, "src/shared/schema/playback-snapshot.schema.json"),
     "{}",
   );
   const { report, outcome } = await compareFixture(f);
   assert.equal(outcome.code, 2);
   assert.equal(report.status, "invalid-evidence");
   assert.deepEqual(report.runs, []);
-  assert.match(
-    report.error,
-    /incompatible candidate presentation-snapshot schema/,
-  );
+  assert.match(report.error, /incompatible candidate playback-snapshot schema/);
 });
 
 test(

@@ -6,24 +6,24 @@ use jsonschema::Validator;
 use serde::Deserialize;
 use serde_json::Value;
 
-const SNAPSHOT_SCHEMA: &str = include_str!("../../shared/schema/presentation-snapshot.schema.json");
+const SNAPSHOT_SCHEMA: &str = include_str!("../../shared/schema/playback-snapshot.schema.json");
 pub(crate) const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024;
 const MAX_LYRIC_TOTAL_CODE_POINTS: usize = 16_384;
 static SNAPSHOT_VALIDATOR: LazyLock<Validator> = LazyLock::new(|| {
     let schema: Value = serde_json::from_str(SNAPSHOT_SCHEMA)
-        .expect("embedded presentation snapshot schema should be valid JSON");
+        .expect("embedded playback snapshot schema should be valid JSON");
     jsonschema::options()
         .should_validate_formats(true)
         .build(&schema)
-        .expect("embedded presentation snapshot schema should compile")
+        .expect("embedded playback snapshot schema should compile")
 });
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PresentationSnapshot {
+pub struct PlaybackSnapshot {
     pub schema_version: u32,
     pub revision: u64,
-    pub availability: Availability,
+    pub availability: RoonAvailability,
     pub playback: Option<Playback>,
     pub tracked_output: Option<TrackedOutput>,
     pub tracked_zone: Option<TrackedZone>,
@@ -35,8 +35,8 @@ pub struct PresentationSnapshot {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum Availability {
-    PairingRequired,
+pub enum RoonAvailability {
+    AuthorizationRequired,
     Disconnected,
     OutputUnavailable,
     Available,
@@ -132,7 +132,7 @@ impl Error for SnapshotError {
     }
 }
 
-pub fn parse_snapshot(contents: &str) -> Result<PresentationSnapshot, SnapshotError> {
+pub fn parse_snapshot(contents: &str) -> Result<PlaybackSnapshot, SnapshotError> {
     let message = contents.trim_end_matches(['\r', '\n']);
     if message.len() as u64 + 1 > MAX_SNAPSHOT_BYTES {
         return Err(SnapshotError::MessageTooLarge);
@@ -143,13 +143,13 @@ pub fn parse_snapshot(contents: &str) -> Result<PresentationSnapshot, SnapshotEr
         .validate(&candidate)
         .map_err(|error| SnapshotError::Schema(error.to_string()))?;
 
-    let snapshot: PresentationSnapshot =
+    let snapshot: PlaybackSnapshot =
         serde_json::from_value(candidate).map_err(SnapshotError::Json)?;
     validate_lyrics(&snapshot)?;
     Ok(snapshot)
 }
 
-fn validate_lyrics(snapshot: &PresentationSnapshot) -> Result<(), SnapshotError> {
+fn validate_lyrics(snapshot: &PlaybackSnapshot) -> Result<(), SnapshotError> {
     let Some(lyrics) = &snapshot.lyrics else {
         return Ok(());
     };

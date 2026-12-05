@@ -11,12 +11,12 @@ import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { DiagnosticCapture } from "../src/diagnostic-capture.js";
+import { BridgeCapture } from "../src/bridge-capture.js";
 import { withTaskDirectory } from "./support.js";
 
 test("retains ordered private JSONL with nested credentials redacted", async () => {
   await withTaskDirectory(async (directory) => {
-    const capture = new DiagnosticCapture({ directory });
+    const capture = new BridgeCapture({ directory });
     capture.record("inbound", {
       connectionId: "ordinary-1",
       body: {
@@ -66,7 +66,7 @@ test("retention includes previous launches and never removes unrelated files", a
   await withTaskDirectory(async (directory) => {
     await writeFile(path.join(directory, "operator-notes.jsonl"), "keep me");
     for (let launch = 0; launch < 3; launch += 1) {
-      const capture = new DiagnosticCapture({ directory, budgetBytes: 8192 });
+      const capture = new BridgeCapture({ directory, budgetBytes: 8192 });
       for (let index = 0; index < 20; index += 1) {
         capture.record("inbound", { index, text: "x".repeat(200) });
       }
@@ -95,7 +95,7 @@ test("retention includes previous launches and never removes unrelated files", a
 
 test("serialization omissions and pressure produce bounded, readable gaps", async () => {
   await withTaskDirectory(async (directory) => {
-    const capture = new DiagnosticCapture({ directory });
+    const capture = new BridgeCapture({ directory });
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
     assert.doesNotThrow(() => capture.record("inbound", cyclic));
@@ -127,7 +127,7 @@ test("a recovered destination records a write gap and resumes without leaking er
     const destination = path.join(directory, "capture");
     const moved = path.join(directory, "moved");
     const logs: string[] = [];
-    const capture = new DiagnosticCapture(
+    const capture = new BridgeCapture(
       { directory: destination, budgetBytes: 32768 },
       (line) => logs.push(line),
     );
@@ -188,7 +188,7 @@ test("a recovered destination records a write gap and resumes without leaking er
 
 test("redacts credential-bearing fields and URLs while preserving non-artwork binary content", async () => {
   await withTaskDirectory(async (directory) => {
-    const capture = new DiagnosticCapture({ directory });
+    const capture = new BridgeCapture({ directory });
     capture.record("inbound", {
       headers: {
         "X-API-Key": "synthetic-api-key",
@@ -234,7 +234,7 @@ test("capture failure and a throwing diagnostic logger keep shutdown bounded", a
   await withTaskDirectory(async (directory) => {
     const destination = path.join(directory, "not-a-directory");
     await writeFile(destination, "preserve");
-    const capture = new DiagnosticCapture({ directory: destination }, () => {
+    const capture = new BridgeCapture({ directory: destination }, () => {
       throw new Error("synthetic-logger-secret");
     });
     for (let index = 0; index < 4000; index += 1)
@@ -249,7 +249,7 @@ test("capture failure and a throwing diagnostic logger keep shutdown bounded", a
 
 test("every rotated file begins with retained state and source context", async () => {
   await withTaskDirectory(async (directory) => {
-    const capture = new DiagnosticCapture({ directory, budgetBytes: 32768 });
+    const capture = new BridgeCapture({ directory, budgetBytes: 32768 });
     capture.record("snapshot", { snapshot: { revision: 1 }, contributors: {} });
     for (let index = 0; index < 100; index += 1) {
       capture.record("inbound", { index, text: "x".repeat(200) });

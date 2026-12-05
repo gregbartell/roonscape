@@ -1,4 +1,4 @@
-import type { DiscoverableTrackedOutput } from "./display-configuration-command.js";
+import type { DiscoverableTrackedOutput } from "./configuration-command.js";
 import {
   type AuthorizationStore,
   type CreateRoonServices,
@@ -85,7 +85,7 @@ export function discoverTrackedOutputs({
       coreUnpaired: () => undefined,
     });
 
-    services.status.set_status("Discovering Tracked Outputs", false);
+    services.status.set_status("Discovering outputs", false);
     signal?.addEventListener("abort", handleAbort, { once: true });
     if (signal?.aborted) {
       handleAbort();

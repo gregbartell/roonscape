@@ -1,5 +1,5 @@
 use gtk::cairo::{Context, LineCap, LineJoin};
-use roonscape_renderer::PresentationStatusSymbol;
+use roonscape_renderer::StatusIndicatorSymbol;
 use std::f64::consts::TAU;
 
 const GLYPH_GRID: f64 = 32.0;
@@ -8,7 +8,7 @@ pub(crate) fn paint_glyph(
     context: &Context,
     width: i32,
     height: i32,
-    symbol: PresentationStatusSymbol,
+    symbol: StatusIndicatorSymbol,
     rotation: f64,
     glyph_scale: f64,
 ) {
@@ -22,25 +22,25 @@ pub(crate) fn paint_glyph(
     context.set_line_join(LineJoin::Round);
 
     match symbol {
-        PresentationStatusSymbol::Playing => draw_playing(context),
-        PresentationStatusSymbol::Paused => draw_paused(context),
-        PresentationStatusSymbol::Starting => draw_starting(context, rotation),
-        PresentationStatusSymbol::Idle => draw_idle(context),
-        PresentationStatusSymbol::PairingRequired => draw_pairing_required(context),
-        PresentationStatusSymbol::Disconnected => draw_disconnected(context),
-        PresentationStatusSymbol::OutputUnavailable => draw_output_unavailable(context),
+        StatusIndicatorSymbol::Playing => draw_playing(context),
+        StatusIndicatorSymbol::Paused => draw_paused(context),
+        StatusIndicatorSymbol::Starting => draw_starting(context, rotation),
+        StatusIndicatorSymbol::Idle => draw_idle(context),
+        StatusIndicatorSymbol::AuthorizationRequired => draw_authorization_required(context),
+        StatusIndicatorSymbol::Disconnected => draw_disconnected(context),
+        StatusIndicatorSymbol::OutputUnavailable => draw_output_unavailable(context),
     }
 }
 
-pub(crate) fn symbol_line_cap(symbol: PresentationStatusSymbol) -> LineCap {
+pub(crate) fn symbol_line_cap(symbol: StatusIndicatorSymbol) -> LineCap {
     match symbol {
-        PresentationStatusSymbol::PairingRequired
-        | PresentationStatusSymbol::Disconnected
-        | PresentationStatusSymbol::OutputUnavailable => LineCap::Round,
-        PresentationStatusSymbol::Playing
-        | PresentationStatusSymbol::Paused
-        | PresentationStatusSymbol::Starting
-        | PresentationStatusSymbol::Idle => LineCap::Butt,
+        StatusIndicatorSymbol::AuthorizationRequired
+        | StatusIndicatorSymbol::Disconnected
+        | StatusIndicatorSymbol::OutputUnavailable => LineCap::Round,
+        StatusIndicatorSymbol::Playing
+        | StatusIndicatorSymbol::Paused
+        | StatusIndicatorSymbol::Starting
+        | StatusIndicatorSymbol::Idle => LineCap::Butt,
     }
 }
 
@@ -78,7 +78,7 @@ fn draw_idle(context: &Context) {
     let _ = context.fill();
 }
 
-fn draw_pairing_required(context: &Context) {
+fn draw_authorization_required(context: &Context) {
     context.set_line_width(3.0);
 
     context.move_to(13.5, 20.5);

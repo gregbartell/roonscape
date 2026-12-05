@@ -109,21 +109,44 @@ test("all relative Markdown links and heading anchors resolve", () => {
   assert.deepEqual(broken, []);
 });
 
-test("GLOSSARY.md Language terms stay alphabetized", () => {
+test("GLOSSARY.md Language terms stay alphabetized within each subsection", () => {
   const content = readFileSync(
     path.join(repositoryRoot, "GLOSSARY.md"),
     "utf8",
   );
-  const languageSection = content.split(/^## Language\s*$/m)[1];
-  assert.ok(languageSection, "expected ## Language section in GLOSSARY.md");
-  const terms = [...languageSection.matchAll(/^\*\*([^*]+)\*\*:/gm)].map(
-    (match) => match[1],
+  const languageBody = content.split(/^## Language\s*$/m)[1];
+  assert.ok(languageBody, "expected ## Language section in GLOSSARY.md");
+  const languageSection = languageBody.split(/^## /m)[0];
+  const parts = languageSection.split(/^### (.+)\s*$/m);
+  const preamble = parts[0] ?? "";
+  assert.deepEqual(
+    [...preamble.matchAll(/^\*\*([^*]+)\*\*:/gm)].map((match) => match[1]),
+    [],
+    "expected all glossary terms to appear inside a ### subsection",
   );
-  assert.ok(terms.length > 0, "expected glossary terms");
-  const sorted = [...terms].sort((a, b) =>
-    a.toLowerCase().localeCompare(b.toLowerCase(), "en"),
+  assert.ok(
+    parts.length >= 3,
+    "expected at least one ### subsection under ## Language in GLOSSARY.md",
   );
-  assert.deepEqual(terms, sorted);
+  for (let index = 1; index < parts.length; index += 2) {
+    const heading = parts[index].trim();
+    const subsection = parts[index + 1] ?? "";
+    const terms = [...subsection.matchAll(/^\*\*([^*]+)\*\*:/gm)].map(
+      (match) => match[1],
+    );
+    assert.ok(
+      terms.length > 0,
+      `expected glossary terms in subsection ### ${heading}`,
+    );
+    const sorted = [...terms].sort((a, b) =>
+      a.toLowerCase().localeCompare(b.toLowerCase(), "en"),
+    );
+    assert.deepEqual(
+      terms,
+      sorted,
+      `terms in subsection ### ${heading} must be alphabetized`,
+    );
+  }
 });
 
 test("explicit-only skills stay consistent across SKILL.md and openai.yaml", () => {

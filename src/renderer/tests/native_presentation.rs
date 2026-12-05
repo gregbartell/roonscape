@@ -32,8 +32,8 @@ use native_view::NativeView;
 use prepared_presentation::{PreparedContent, PreparedPresentation, PresentationPreparation};
 use qt_window::{Rect, Scene, SpriteKind, Window};
 use roonscape_renderer::{
-    LayoutOffset, NowPlayingOrientation, NowPlayingTitleFace, Presentation, PresentationBehavior,
-    PresentationPalette, PresentationStatusSymbol, Rgb, TypographySelection, Viewport,
+    LayoutFlip, LayoutOffset, NowPlayingTitleFace, Presentation, PresentationBehavior,
+    PresentationPalette, Rgb, StatusIndicatorSymbol, TypographySelection, Viewport,
     load_oled_protection_configuration, parse_snapshot, presentation_from_snapshot,
     register_packaged_fallback_fonts, select_capture_typography,
 };
@@ -85,7 +85,7 @@ fn graphics_complete(scene: &Scene<'_>) {
     close(scene.graphics.iter().map(|g| g.geometry.weight).sum(), 1.0);
 }
 
-fn orientation_flip_fades_the_whole_foreground(
+fn layout_flip_fades_the_whole_foreground(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
 ) {
@@ -96,7 +96,7 @@ fn orientation_flip_fades_the_whole_foreground(
         panic!("expected Now Playing");
     };
     value.title = Some("Same album, next track".into());
-    value.orientation = NowPlayingOrientation::ArtworkRight;
+    value.layout_flip = LayoutFlip::ArtworkRight;
     let mut prepare = |presentation: &Presentation| {
         preparation
             .prepare(presentation, viewport, repository, true)
@@ -323,10 +323,10 @@ fn shifted_foreground_stays_visible(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
 ) {
-    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+    use LayoutFlip::{ArtworkLeft, ArtworkRight};
 
     for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
-        for (name, orientation) in [
+        for (name, layout_flip) in [
             ("paused", ArtworkLeft),
             ("loading", ArtworkLeft),
             ("lyrics-reel-capacity", ArtworkLeft),
@@ -337,7 +337,7 @@ fn shifted_foreground_stays_visible(
         ] {
             let mut presentation = fixture(name);
             if let Presentation::NowPlaying(value) = &mut presentation {
-                value.orientation = orientation;
+                value.layout_flip = layout_flip;
             }
             let prepared = preparation
                 .prepare(&presentation, viewport, repository, true)
@@ -496,11 +496,11 @@ fn transitions(preparation: &mut PresentationPreparation<'_>, repository: &Path)
     assert_eq!(settled.graphics.len(), 1);
     close(progress_alpha(&settled), 1.0);
 
-    let full_field = fixture("disconnected");
+    let status_screen = fixture("disconnected");
     let prepared = preparation
-        .prepare(&full_field, viewport, repository, true)
+        .prepare(&status_screen, viewport, repository, true)
         .unwrap();
-    view.replace(prepared, &full_field, 4, ms(1200), true);
+    view.replace(prepared, &status_screen, 4, ms(1200), true);
     for time in [1200, 1300, 1425] {
         let scene = view.render(ms(time), true);
         graphics_complete(&scene);
@@ -1306,7 +1306,7 @@ fn compatible_content(preparation: &mut PresentationPreparation<'_>, repository:
             .count()
             >= 7
     );
-    // Returning authoritative numeric timing is immediate, including a seek.
+    // Returning reported numeric timing is immediate, including a seek.
     view.update(&incoming, 4);
     close(progress_alpha(&view.render(ms(960), true)), 1.0);
     println!("native metadata and timing replacements preserve independent live groups");
@@ -1541,7 +1541,7 @@ fn artwork_palettes(preparation: &mut PresentationPreparation<'_>, repository: &
 
 fn dark_only_artwork_palette(window: &Window, typography: TypographySelection, repository: &Path) {
     let configuration = load_oled_protection_configuration(
-        &repository.join("src/shared/fixtures/display-configuration-oled-protection.json"),
+        &repository.join("src/shared/fixtures/configuration-oled-protection.json"),
     )
     .unwrap();
     let mut preparation = PresentationPreparation::new(
@@ -1979,7 +1979,7 @@ fn departing_fields_follow_palette(
     );
 }
 
-fn interrupted_full_field_boundaries(
+fn interrupted_status_screen_boundaries(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
 ) {
@@ -2676,7 +2676,7 @@ fn a_rename_continues_an_active_lyric_reveal(
         panic!("Now Playing");
     };
     value.tracked_zone = "Living Room + Kitchen".into();
-    for flip_orientation in [false, true] {
+    for flip_layout in [false, true] {
         let mut view = dynamic_view(
             prepare_identity_transition(preparation, repository, &outgoing),
             1,
@@ -2706,11 +2706,11 @@ fn a_rename_continues_an_active_lyric_reveal(
         for ((_, actual), (_, before)) in continuing.iter().zip(visible) {
             assert!(*actual > before);
         }
-        if flip_orientation {
+        if flip_layout {
             let Presentation::NowPlaying(value) = &mut renamed else {
                 panic!("Now Playing");
             };
-            value.orientation = NowPlayingOrientation::ArtworkRight;
+            value.layout_flip = LayoutFlip::ArtworkRight;
             view.begin_departure(&renamed, ms(520), true);
             assert_eq!(reel_sprites(&view.render(ms(520), true)), continuing);
             let midway = ms(520) + Duration::from_micros(112_500);
@@ -2794,7 +2794,7 @@ fn interrupted_entry_from_idle_fades_the_identity_from_full_opacity(
     let Presentation::NowPlaying(value) = &mut paused else {
         panic!("Now Playing");
     };
-    value.orientation = NowPlayingOrientation::ArtworkRight;
+    value.layout_flip = LayoutFlip::ArtworkRight;
     let mut view = dynamic_view(
         preparation
             .prepare(&idle, viewport, repository, true)
@@ -2835,7 +2835,7 @@ fn interrupted_entry_from_idle_fades_the_identity_from_full_opacity(
     assert_identity_alpha(&view.render(interrupted_at + ms(225), true), 0.0);
 }
 
-fn recovery_before_a_full_field_paint_shows_the_new_identity_immediately(
+fn recovery_before_a_status_screen_paint_shows_the_new_identity_immediately(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
 ) {
@@ -2849,7 +2849,7 @@ fn recovery_before_a_full_field_paint_shows_the_new_identity_immediately(
     );
     let upper = progress_top(&view.render(ms(0), true));
     assert!(progress_top(&view.render(ms(11_000), true)) > upper);
-    view.observe_full_field();
+    view.observe_status_screen();
     let mut renamed = paused;
     let Presentation::NowPlaying(value) = &mut renamed else {
         panic!("Now Playing");
@@ -3060,8 +3060,8 @@ fn routine_now_playing_updates_do_not_reveal_the_identity_row(
     let Presentation::NowPlaying(value) = &mut playing else {
         panic!("Now Playing");
     };
-    value.orientation = NowPlayingOrientation::ArtworkRight;
-    value.title = Some("Next orientation".into());
+    value.layout_flip = LayoutFlip::ArtworkRight;
+    value.title = Some("Next layout".into());
     view.begin_departure(&playing, ms(13_100), true);
     let departing = view.render(ms(13_200), true);
     assert_identity_alpha(&departing, 0.0);
@@ -3086,14 +3086,11 @@ fn remaining_time_aligns_with_progress_rail_end(
 ) {
     let viewport = Viewport::new(1280, 720);
     let mut presentation = fixture("paused");
-    for orientation in [
-        NowPlayingOrientation::ArtworkLeft,
-        NowPlayingOrientation::ArtworkRight,
-    ] {
+    for layout_flip in [LayoutFlip::ArtworkLeft, LayoutFlip::ArtworkRight] {
         let Presentation::NowPlaying(value) = &mut presentation else {
             panic!("expected Now Playing");
         };
-        value.orientation = orientation;
+        value.layout_flip = layout_flip;
         let progress = value.progress.as_mut().unwrap();
         progress.elapsed = "0:30".into();
         progress.remaining = "−1:17".into();
@@ -3399,7 +3396,7 @@ fn main() {
     gradient_reuse_survives_content_changes(&mut preparation, repository);
     metadata_wrapping(&mut preparation, repository);
     transitions(&mut preparation, repository);
-    orientation_flip_fades_the_whole_foreground(&mut preparation, repository);
+    layout_flip_fades_the_whole_foreground(&mut preparation, repository);
     remaining_time_aligns_with_progress_rail_end(&mut preparation, repository);
     continuous_progress(&mut preparation, repository);
     disabling_animation_settles_active_graphics(&mut preparation, repository);
@@ -3416,7 +3413,7 @@ fn main() {
     retained_track_fields(&mut preparation, repository);
     interrupted_fields(&mut preparation, repository);
     departing_fields_follow_palette(&mut preparation, repository);
-    interrupted_full_field_boundaries(&mut preparation, repository);
+    interrupted_status_screen_boundaries(&mut preparation, repository);
     delayed_reveal_uses_one_clock(&mut preparation, repository);
     partial_removal_preserves_field_spacing(&mut preparation, repository);
     identity_reflow_waits_for_invisible_replacement(&mut preparation, repository);
@@ -3428,7 +3425,7 @@ fn main() {
     a_different_timeline_replaces_the_reel_during_discovery(&mut preparation, repository);
     a_new_timeline_fades_out_the_reel_after_an_interrupted_rename(&mut preparation, repository);
     interrupted_entry_from_idle_fades_the_identity_from_full_opacity(&mut preparation, repository);
-    recovery_before_a_full_field_paint_shows_the_new_identity_immediately(
+    recovery_before_a_status_screen_paint_shows_the_new_identity_immediately(
         &mut preparation,
         repository,
     );
@@ -3445,7 +3442,7 @@ fn main() {
         1.0,
     ));
     // Platform-independent status symbols remain available before an in-place
-    // replacement starts, including the less common Full-field statuses.
+    // replacement starts, including the less common Status Screen statuses.
     let prepared = preparation
         .prepare(
             &fixture("disconnected"),
@@ -3454,13 +3451,13 @@ fn main() {
             true,
         )
         .unwrap();
-    let PreparedContent::FullField(content) = prepared.content else {
-        panic!("Full-field");
+    let PreparedContent::StatusScreen(content) = prepared.content else {
+        panic!("Status Screen");
     };
     assert!(
         content
             .statuses
             .iter()
-            .any(|(symbol, _)| *symbol == PresentationStatusSymbol::Starting)
+            .any(|(symbol, _)| *symbol == StatusIndicatorSymbol::Starting)
     );
 }

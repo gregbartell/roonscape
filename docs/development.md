@@ -27,12 +27,12 @@ library and work before `node_modules` exists (if `npm` is unavailable, run
 
 `dev:diagnose` probes the pinned Node/npm/Rust versions, formatting and lint
 tools, C/C++ compilers, native libraries, packaged fonts, host font families,
-and filesystem access. It never starts RoonScape or reads personal Display
+and filesystem access. It never starts RoonScape or reads personal
 Configuration or Roon Authorization. It reports three capability levels:
 
 - **Automated checks**: pinned toolchains, native tools, packaged fonts, and
   writable runtime/build locations.
-- **Packaged-fallback Presentation Captures**: automated prerequisites plus a
+- **Packaged-fallback Fixture Screenshots**: automated prerequisites plus a
   writable evidence directory (check another path with
   `npm run dev:diagnose -- --evidence /path/to/dir`).
 - **Complete typography/profile**: capture prerequisites plus licensed host
@@ -96,7 +96,7 @@ Run full local verification headlessly with:
 
 ```sh
 npm run verify              # repository checks (format, lint, typecheck, unit/integration tests, IPC smoke)
-npm run verify -- --design  # repository checks plus the Presentation Capture design suite
+npm run verify -- --design  # repository checks plus the Fixture Screenshot design suite
 ```
 
 No Roon Server or Roon Authorization is required. Verification creates a
@@ -131,7 +131,7 @@ For faster iteration while editing:
   ```
 
 - **Design suite**: run `npm run test:design` directly (builds Bridge and
-  Renderer once, then runs the Presentation Capture test family).
+  Renderer once, then runs the Fixture Screenshot test family).
 
 ## Run from source
 
@@ -204,38 +204,38 @@ npm run desktop:uninstall
 For menu-launch failures, run `./src/launcher/roonscape` in a terminal to see
 the error. Bare X sessions without a desktop shell have no application menu.
 
-## Presentation Captures
+## Fixture Screenshots
 
-Presentation Captures run deterministic static Fixture Mode headlessly (verify
+Fixture Screenshots run deterministic static Fixture Mode headlessly (verify
 host prerequisites with `npm run dev:diagnose`).
 
-Discover maintained Fixture Scenarios without launching the renderer:
+Discover maintained Fixture Scenarios without launching the Renderer:
 
 ```sh
-npm run capture:presentations -- --list-scenarios
+npm run capture:screenshots -- --list-scenarios
 ```
 
 Capture one scenario (defaults to 3840x2160 in the current directory) or the
 full nonduplicate set with custom options:
 
 ```sh
-npm run capture:presentations -- --scenario playing
-npm run capture:presentations -- --all --artwork /path/to/image --resolution 1920x1080 --output /path/to/captures
+npm run capture:screenshots -- --scenario playing
+npm run capture:screenshots -- --all --artwork /path/to/image --resolution 1920x1080 --output /path/to/captures
 ```
 
 Repeat `--resolution WIDTHxHEIGHT` for multiple landscape viewports. Existing
 target files stop preflight unless `--overwrite` is passed. Each ready PNG path
 prints to stdout; diagnostics print to stderr.
 
-For maintained review scopes (`npm run review:presentations`) and visual
+For maintained review scopes (`npm run review:screenshots`) and visual
 comparison checklists, see the
 [presentation review guide](visual-acceptance/presentation.md).
 
 ### Lyric motion captures
 
-Static Presentation Captures suppress motion. Record a repeatable 20-fps dynamic
+Static Fixture Screenshots suppress motion. Record a repeatable 20-fps dynamic
 Fixture Mode sequence when reviewing lyric entry, Natural Cue Handoffs,
-Intentional Blanks, wrapping changes, exit, or seeks:
+Blank Cues, wrapping changes, exit, or seeks:
 
 ```sh
 npm run capture:lyrics -- --list-examples

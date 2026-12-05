@@ -20,8 +20,8 @@ Use this checklist after the release version has been approved.
    Verification runs repository checks and the design suite. These checks use
    controlled packaging inputs and do not build or download release-package
    components. `npm run package`
-   is the explicit end-to-end release check: it builds the RoonScape Bridge and
-   RoonScape Renderer, installs production
+   is the explicit end-to-end release check: it builds the Bridge and
+   Renderer, installs production
    dependencies, downloads and verifies the pinned Node runtime, assembles the
    archive once, and fully validates that same archive and its checksum. It
    leaves the validated artifacts under `release/`.

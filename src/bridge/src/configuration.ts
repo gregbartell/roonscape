@@ -7,7 +7,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { isMissingFile, writePrivateJsonFile } from "./private-json-file.js";
 import { repositoryRoot } from "./repository-root.js";
 
-export interface DisplayConfiguration {
+export interface Configuration {
   trackedOutputId: string;
   trackedOutputName: string;
   lyricsEnabled: boolean;
@@ -30,38 +30,38 @@ export const defaultOledProtection: Readonly<OledProtectionConfiguration> = {
   darkPaletteOnly: false,
 };
 
-export interface DisplayConfigurationStore {
-  load(): DisplayConfiguration | null;
-  save(configuration: DisplayConfiguration): void;
+export interface ConfigurationStore {
+  load(): Configuration | null;
+  save(configuration: Configuration): void;
 }
 
-const displayConfigurationValidator = new Ajv2020({
+const configurationValidator = new Ajv2020({
   allErrors: true,
-}).compile<DisplayConfiguration>(
+}).compile<Configuration>(
   JSON.parse(
     readFileSync(
       path.resolve(
         repositoryRoot,
-        "src/shared/schema/display-configuration.schema.json",
+        "src/shared/schema/configuration.schema.json",
       ),
       "utf8",
     ),
   ) as object,
 );
 
-export class FileDisplayConfigurationStore implements DisplayConfigurationStore {
+export class FileConfigurationStore implements ConfigurationStore {
   readonly #configurationFile: string;
 
   constructor(configurationFile: string) {
     this.#configurationFile = configurationFile;
   }
 
-  load(): DisplayConfiguration | null {
+  load(): Configuration | null {
     try {
       const candidate: unknown = JSON.parse(
         readFileSync(this.#configurationFile, "utf8"),
       );
-      return isDisplayConfiguration(candidate) ? candidate : null;
+      return isConfiguration(candidate) ? candidate : null;
     } catch (error) {
       if (isMissingFile(error) || error instanceof SyntaxError) {
         return null;
@@ -71,19 +71,19 @@ export class FileDisplayConfigurationStore implements DisplayConfigurationStore 
     }
   }
 
-  save(configuration: DisplayConfiguration): void {
-    if (!isDisplayConfiguration(configuration)) {
-      throw new Error("Display Configuration is invalid");
+  save(configuration: Configuration): void {
+    if (!isConfiguration(configuration)) {
+      throw new Error("Configuration is invalid");
     }
     writePrivateJsonFile(
       this.#configurationFile,
       configuration,
-      "Could not persist Display Configuration",
+      "Could not persist Configuration",
     );
   }
 }
 
-export function displayConfigurationFilePath(
+export function configurationFilePath(
   environment: NodeJS.ProcessEnv = process.env,
 ): string {
   const configRoot =
@@ -91,8 +91,8 @@ export function displayConfigurationFilePath(
   return path.join(configRoot, "roonscape", "display.json");
 }
 
-export function isDisplayConfiguration(
+export function isConfiguration(
   candidate: unknown,
-): candidate is DisplayConfiguration {
-  return displayConfigurationValidator(candidate);
+): candidate is Configuration {
+  return configurationValidator(candidate);
 }

@@ -3,10 +3,10 @@ use crate::support;
 use std::time::{Duration, UNIX_EPOCH};
 
 use roonscape_renderer::{
-    LayoutOffset, LyricCue, NowPlaying, NowPlayingOrientation, OledProtectionConfiguration,
-    Playback, Presentation, PresentationIdentity, PresentationState, PresentationTime,
-    PresentationUpdate, SynchronizedLyrics, Timing, TimingPosition, classify_presentation_update,
-    parse_snapshot, presentation_from_snapshot, resolve_presentation_with_palette,
+    LayoutFlip, LayoutOffset, LyricCue, NowPlaying, OledProtectionConfiguration, Playback,
+    Presentation, PresentationIdentity, PresentationState, PresentationTime, PresentationUpdate,
+    SynchronizedLyrics, Timing, TimingPosition, classify_presentation_update, parse_snapshot,
+    presentation_from_snapshot, resolve_presentation_with_palette,
 };
 
 const PLAYING_SAMPLED_AT: u64 = 1_786_821_600;
@@ -18,8 +18,8 @@ fn display(state: &mut PresentationState, seconds: u64) {
 }
 
 #[test]
-fn layout_dwell_counts_paused_now_playing_and_survives_full_field_presentations() {
-    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+fn layout_dwell_counts_paused_now_playing_and_survives_status_screens() {
+    use LayoutFlip::{ArtworkLeft, ArtworkRight};
 
     let time = |seconds| presentation_time(seconds, PLAYING_SAMPLED_AT + seconds);
     let snapshot = |name| parse_snapshot(&support::fixture(name)).unwrap();
@@ -31,34 +31,34 @@ fn layout_dwell_counts_paused_now_playing_and_survives_full_field_presentations(
         .update(snapshot("loading-empty.json"), time(1800))
         .unwrap();
     state.update(snapshot("playing.json"), time(2700)).unwrap();
-    assert_eq!(now_playing(&state, 2700).orientation, ArtworkLeft);
+    assert_eq!(now_playing(&state, 2700).layout_flip, ArtworkLeft);
     display(&mut state, 2700);
 
     state.disconnect(Duration::from_secs(2701));
     display(&mut state, 2701);
     state.update(snapshot("playing.json"), time(3600)).unwrap();
-    assert_eq!(now_playing(&state, 3600).orientation, ArtworkRight);
+    assert_eq!(now_playing(&state, 3600).layout_flip, ArtworkRight);
     display(&mut state, 3600);
 
     state
         .update(snapshot("long-metadata.json"), time(4499))
         .unwrap();
-    assert_eq!(now_playing(&state, 4499).orientation, ArtworkRight);
+    assert_eq!(now_playing(&state, 4499).layout_flip, ArtworkRight);
     display(&mut state, 4499);
     state.update(snapshot("playing.json"), time(4500)).unwrap();
-    assert_eq!(now_playing(&state, 4500).orientation, ArtworkLeft);
+    assert_eq!(now_playing(&state, 4500).layout_flip, ArtworkLeft);
 }
 
 #[test]
-fn compatible_updates_keep_orientation_even_after_layout_dwell_expires() {
-    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+fn compatible_updates_keep_layout_flip_even_after_layout_dwell_expires() {
+    use LayoutFlip::{ArtworkLeft, ArtworkRight};
 
     let time = |seconds| presentation_time(seconds, PLAYING_SAMPLED_AT + seconds);
     let mut snapshot = parse_snapshot(&support::fixture("playing.json")).unwrap();
     snapshot.now_playing.as_mut().unwrap().artist = None;
     let mut state = PresentationState::new(snapshot.clone(), time(0)).unwrap();
     display(&mut state, 0);
-    assert_eq!(now_playing(&state, 1200).orientation, ArtworkLeft);
+    assert_eq!(now_playing(&state, 1200).layout_flip, ArtworkLeft);
 
     snapshot.revision += 1;
     snapshot.now_playing.as_mut().unwrap().artist = Some("Restored artist".into());
@@ -77,7 +77,7 @@ fn compatible_updates_keep_orientation_even_after_layout_dwell_expires() {
         state.update(snapshot.clone(), time(1200)).unwrap(),
         PresentationUpdate::InPlace
     );
-    assert_eq!(now_playing(&state, 1200).orientation, ArtworkLeft);
+    assert_eq!(now_playing(&state, 1200).layout_flip, ArtworkLeft);
     assert!(now_playing(&state, 1200).lyrics.is_some());
 
     snapshot.revision += 1;
@@ -86,12 +86,12 @@ fn compatible_updates_keep_orientation_even_after_layout_dwell_expires() {
         state.update(snapshot, time(1201)).unwrap(),
         PresentationUpdate::TransitionRequired
     );
-    assert_eq!(now_playing(&state, 1201).orientation, ArtworkRight);
+    assert_eq!(now_playing(&state, 1201).layout_flip, ArtworkRight);
 }
 
 #[test]
-fn unreadable_artwork_full_field_does_not_earn_layout_dwell() {
-    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+fn unreadable_artwork_status_screen_does_not_earn_layout_dwell() {
+    use LayoutFlip::{ArtworkLeft, ArtworkRight};
 
     let time = |seconds| presentation_time(seconds, PLAYING_SAMPLED_AT + seconds);
     let mut playing = parse_snapshot(&support::fixture("playing.json")).unwrap();
@@ -105,12 +105,12 @@ fn unreadable_artwork_full_field_does_not_earn_layout_dwell() {
     let candidate = state.presentation_at(Duration::from_secs(400)).unwrap();
     assert!(matches!(candidate, Presentation::NowPlaying(_)));
     let fallback = resolve_presentation_with_palette(&candidate, None).presentation;
-    assert!(matches!(fallback, Presentation::FullField(_)));
+    assert!(matches!(fallback, Presentation::StatusScreen(_)));
     state.observe_displayed(&fallback, Duration::from_secs(400));
 
     playing.revision += 2;
     state.update(playing.clone(), time(2000)).unwrap();
-    assert_eq!(now_playing(&state, 2000).orientation, ArtworkLeft);
+    assert_eq!(now_playing(&state, 2000).layout_flip, ArtworkLeft);
     display(&mut state, 2000);
 
     playing.revision += 1;
@@ -119,12 +119,12 @@ fn unreadable_artwork_full_field_does_not_earn_layout_dwell() {
         state.update(playing, time(2500)).unwrap(),
         PresentationUpdate::TransitionRequired
     );
-    assert_eq!(now_playing(&state, 2500).orientation, ArtworkRight);
+    assert_eq!(now_playing(&state, 2500).layout_flip, ArtworkRight);
 }
 
 #[test]
 fn brief_unpainted_outage_does_not_flip_same_track_mid_song() {
-    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+    use LayoutFlip::{ArtworkLeft, ArtworkRight};
 
     let time = |seconds| presentation_time(seconds, PLAYING_SAMPLED_AT + seconds);
     let mut playing = parse_snapshot(&support::fixture("playing.json")).unwrap();
@@ -134,13 +134,13 @@ fn brief_unpainted_outage_does_not_flip_same_track_mid_song() {
     state.disconnect(Duration::from_secs(1000));
     playing.revision += 1;
     state.update(playing.clone(), time(1001)).unwrap();
-    assert_eq!(now_playing(&state, 1001).orientation, ArtworkLeft);
+    assert_eq!(now_playing(&state, 1001).layout_flip, ArtworkLeft);
 
     state.disconnect(Duration::from_secs(1002));
     display(&mut state, 1002);
     playing.revision += 1;
     state.update(playing, time(1003)).unwrap();
-    assert_eq!(now_playing(&state, 1003).orientation, ArtworkRight);
+    assert_eq!(now_playing(&state, 1003).layout_flip, ArtworkRight);
 }
 
 #[test]
@@ -168,8 +168,8 @@ fn disabled_layout_dwell_and_static_fixtures_stay_artwork_left() {
         display(&mut state, 0);
         state.update(next.clone(), time(3600)).unwrap();
         assert_eq!(
-            now_playing(&state, 3600).orientation,
-            NowPlayingOrientation::ArtworkLeft
+            now_playing(&state, 3600).layout_flip,
+            LayoutFlip::ArtworkLeft
         );
     }
 }
@@ -206,7 +206,7 @@ fn presentation_time(monotonic_seconds: u64, utc_seconds: u64) -> PresentationTi
 fn snapshot_with_lyrics(
     fixture_name: &str,
     cues: &[(f64, &str)],
-) -> roonscape_renderer::PresentationSnapshot {
+) -> roonscape_renderer::PlaybackSnapshot {
     let mut snapshot =
         parse_snapshot(&support::fixture(fixture_name)).expect("fixture should be valid");
     snapshot.lyrics = Some(SynchronizedLyrics {
@@ -226,7 +226,7 @@ fn snapshot_with_timing(
     revision: u64,
     position_seconds: Option<f64>,
     duration_seconds: Option<f64>,
-) -> roonscape_renderer::PresentationSnapshot {
+) -> roonscape_renderer::PlaybackSnapshot {
     let mut snapshot =
         parse_snapshot(&support::fixture(fixture_name)).expect("fixture should be valid");
     snapshot.revision = revision;
@@ -325,7 +325,7 @@ fn selects_synchronized_lyrics_at_cue_timestamps_with_a_bounded_final_hold() {
 }
 
 #[test]
-fn preserves_intentional_blanks_and_freezes_the_reel_while_paused() {
+fn preserves_blank_cues_and_freezes_the_reel_while_paused() {
     let cues = [
         (170.0, "Previous"),
         (171.0, ""),
@@ -353,7 +353,7 @@ fn preserves_intentional_blanks_and_freezes_the_reel_while_paused() {
         };
         let lyrics = presentation
             .lyrics
-            .expect("Intentional Blank should keep the Synchronized Lyric Composition");
+            .expect("Blank Cue should keep the Lyrics Layout");
         assert_eq!(lyrics.current(), "");
         assert_eq!(lyrics.previous(), Some("Previous"));
         assert_eq!(lyrics.next(), Some("Upcoming"));
@@ -373,23 +373,21 @@ fn preserves_intentional_blanks_and_freezes_the_reel_while_paused() {
         approaching_snapshot,
         presentation_time(0, PLAYING_SAMPLED_AT),
     )
-    .expect("approaching Intentional Blank should be presentable");
+    .expect("approaching Blank Cue should be presentable");
     let Presentation::NowPlaying(presentation) = approaching
         .presentation_at(Duration::ZERO)
         .expect("approaching cue should be presentable")
     else {
         panic!("Paused should use Now Playing");
     };
-    let lyrics = presentation
-        .lyrics
-        .expect("Intentional Blank should remain active");
+    let lyrics = presentation.lyrics.expect("Blank Cue should remain active");
     assert_eq!(lyrics.previous(), Some("Previous"));
     assert_eq!(lyrics.current(), "   ");
     assert_eq!(lyrics.next(), Some("Upcoming"));
 }
 
 #[test]
-fn classifies_cue_and_same_identity_lyric_composition_changes_in_place() {
+fn classifies_cue_and_same_identity_lyrics_layout_changes_in_place() {
     let initial = snapshot_with_lyrics("playing.json", &[(170.0, "First"), (180.0, "Second")]);
     let mut state = PresentationState::new(initial, presentation_time(0, PLAYING_SAMPLED_AT))
         .expect("initial lyrics should be presentable");
@@ -607,15 +605,15 @@ fn oled_protection() -> OledProtectionConfiguration {
     .expect("test inactivity configuration should be valid")
 }
 
-fn assert_full_field_identity(
-    presentation: &roonscape_renderer::FullFieldPresentation,
+fn assert_status_screen_identity(
+    presentation: &roonscape_renderer::StatusScreen,
     tracked_output: &str,
     tracked_zone: &str,
 ) {
     let identity = presentation
         .identity
         .as_ref()
-        .expect("available full-field presentation should retain authoritative identities");
+        .expect("available Status Screen presentation should retain authoritative identities");
     assert_eq!(
         identity,
         &PresentationIdentity::OutputAndZone {
@@ -692,8 +690,8 @@ fn carries_artwork_presence_and_presentation_revision_into_now_playing() {
 fn maps_unavailable_snapshots_to_distinct_explanations() {
     let expected = [
         (
-            "pairing-required.json",
-            "PAIRING REQUIRED",
+            "authorization-required.json",
+            "AUTHORIZATION REQUIRED",
             "Enable RoonScape",
             "In a Roon client, open Settings → Extensions and enable RoonScape.",
         ),
@@ -707,7 +705,7 @@ fn maps_unavailable_snapshots_to_distinct_explanations() {
             "output-unavailable.json",
             "OUTPUT UNAVAILABLE",
             "Check the selected output",
-            "Open RoonScape setup to choose another Tracked Output, or make the selected output available in Roon.",
+            "Open RoonScape setup to choose another output, or make the selected output available in Roon.",
         ),
     ];
 
@@ -716,8 +714,8 @@ fn maps_unavailable_snapshots_to_distinct_explanations() {
         let snapshot = parse_snapshot(&fixture).expect("unavailable fixture should be valid");
         let presentation = presentation_from_snapshot(&snapshot)
             .expect("unavailable snapshot should produce a presentation");
-        let Presentation::FullField(presentation) = presentation else {
-            panic!("unavailable snapshot should use the full-field presentation");
+        let Presentation::StatusScreen(presentation) = presentation else {
+            panic!("unavailable snapshot should use the Status Screen presentation");
         };
 
         assert_eq!(
@@ -742,41 +740,41 @@ fn maps_unavailable_snapshots_to_distinct_explanations() {
 }
 
 #[test]
-fn presents_stopped_playback_as_idle_full_field_copy_with_authoritative_identities() {
+fn presents_stopped_playback_as_idle_status_screen_copy_with_authoritative_identities() {
     let snapshot =
         parse_snapshot(&support::fixture("stopped.json")).expect("Stopped fixture should be valid");
 
     let presentation = presentation_from_snapshot(&snapshot)
         .expect("Stopped playback should produce a presentation");
-    let Presentation::FullField(presentation) = presentation else {
-        panic!("Stopped playback should use the full-field presentation");
+    let Presentation::StatusScreen(presentation) = presentation else {
+        panic!("Stopped playback should use the Status Screen presentation");
     };
 
     assert_eq!(presentation.status.label, "IDLE");
     assert_eq!(presentation.heading, "Nothing is playing");
     assert_eq!(presentation.explanation, None);
-    assert_full_field_identity(&presentation, "Speaker System", "Living Room");
+    assert_status_screen_identity(&presentation, "Speaker System", "Living Room");
 }
 
 #[test]
-fn presents_empty_loading_as_full_field_copy_with_authoritative_identities() {
+fn presents_empty_loading_as_status_screen_copy_with_authoritative_identities() {
     let snapshot = parse_snapshot(&support::fixture("loading-empty.json"))
         .expect("empty Loading fixture should be valid");
 
     let presentation =
         presentation_from_snapshot(&snapshot).expect("empty Loading should produce a presentation");
-    let Presentation::FullField(presentation) = presentation else {
-        panic!("empty Loading should use the full-field presentation");
+    let Presentation::StatusScreen(presentation) = presentation else {
+        panic!("empty Loading should use the Status Screen presentation");
     };
 
     assert_eq!(presentation.status.label, "STARTING");
     assert_eq!(presentation.heading, "Preparing playback");
     assert_eq!(presentation.explanation, None);
-    assert_full_field_identity(&presentation, "Speaker System", "Living Room");
+    assert_status_screen_identity(&presentation, "Speaker System", "Living Room");
 }
 
 #[test]
-fn presents_active_playback_without_usable_content_as_a_truthful_full_field() {
+fn presents_active_playback_without_usable_content_as_a_truthful_status_screen() {
     for (fixture_name, status) in [
         ("playing-empty.json", "PLAYING"),
         ("paused-empty.json", "PAUSED"),
@@ -786,8 +784,8 @@ fn presents_active_playback_without_usable_content_as_a_truthful_full_field() {
 
         let presentation = presentation_from_snapshot(&snapshot)
             .expect("content-unavailable playback should produce a presentation");
-        let Presentation::FullField(presentation) = presentation else {
-            panic!("{fixture_name} should use the full-field presentation");
+        let Presentation::StatusScreen(presentation) = presentation else {
+            panic!("{fixture_name} should use the Status Screen presentation");
         };
 
         assert_eq!(presentation.status.label, status, "{fixture_name}");
@@ -796,7 +794,7 @@ fn presents_active_playback_without_usable_content_as_a_truthful_full_field() {
             "{fixture_name}",
         );
         assert_eq!(presentation.explanation, None, "{fixture_name}");
-        assert_full_field_identity(&presentation, "Speaker System", "Living Room");
+        assert_status_screen_identity(&presentation, "Speaker System", "Living Room");
     }
 }
 
@@ -813,7 +811,7 @@ fn treats_whitespace_only_now_playing_as_unusable_content() {
     let presentation = presentation_from_snapshot(&snapshot)
         .expect("whitespace-only Now Playing should produce a presentation");
 
-    assert!(matches!(presentation, Presentation::FullField(_)));
+    assert!(matches!(presentation, Presentation::StatusScreen(_)));
 }
 
 #[test]
@@ -1013,8 +1011,8 @@ fn clears_now_playing_from_a_stopped_presentation() {
 
     let presentation = presentation_from_snapshot(&snapshot)
         .expect("Stopped playback should produce a presentation");
-    let Presentation::FullField(presentation) = presentation else {
-        panic!("Stopped playback should replace stale content with a full-field presentation");
+    let Presentation::StatusScreen(presentation) = presentation else {
+        panic!("Stopped playback should replace stale content with a Status Screen presentation");
     };
 
     assert_eq!(presentation.status.label, "IDLE");
@@ -1092,7 +1090,7 @@ fn hides_progress_for_indeterminate_now_playing() {
 }
 
 #[test]
-fn updates_authoritative_and_provisional_timing_in_place() {
+fn updates_reported_and_estimated_timing_in_place() {
     let initial =
         parse_snapshot(&support::fixture("playing.json")).expect("Playing fixture should be valid");
     let mut state = PresentationState::new(initial, presentation_time(0, PLAYING_SAMPLED_AT))
@@ -1369,7 +1367,7 @@ fn artwork_continuity_retains_known_metadata_across_missing_fields() {
 #[test]
 fn unavailable_snapshots_request_a_coordinated_transition() {
     for (index, fixture_name) in [
-        "pairing-required.json",
+        "authorization-required.json",
         "disconnected.json",
         "output-unavailable.json",
     ]
@@ -1400,7 +1398,7 @@ fn unavailable_snapshots_request_a_coordinated_transition() {
             state
                 .presentation_at(Duration::from_secs(index as u64 + 1))
                 .expect("unavailable snapshot should remain presentable"),
-            Presentation::FullField(_)
+            Presentation::StatusScreen(_)
         ));
     }
 }
@@ -1428,7 +1426,7 @@ fn inactive_conditions_remain_fully_legible_until_the_grace_period_ends() {
         "paused.json",
         "paused-empty.json",
         "stopped.json",
-        "pairing-required.json",
+        "authorization-required.json",
         "disconnected.json",
         "output-unavailable.json",
     ] {
@@ -1611,7 +1609,10 @@ fn changing_inactive_condition_restarts_the_grace_period() {
         .frame_at(Duration::from_secs(6))
         .expect("changed presentation should render");
     assert_eq!(changed.inactivity_opacity, 1.0);
-    assert!(matches!(changed.presentation, Presentation::FullField(_)));
+    assert!(matches!(
+        changed.presentation,
+        Presentation::StatusScreen(_)
+    ));
     assert_eq!(
         state
             .frame_at(Duration::from_millis(10_999))
@@ -1768,7 +1769,7 @@ fn clears_now_playing_while_the_bridge_is_disconnected_and_recovers_after_reconn
         state.disconnect(Duration::from_secs(11)),
         PresentationUpdate::TransitionRequired
     );
-    let Presentation::FullField(disconnected) = state
+    let Presentation::StatusScreen(disconnected) = state
         .presentation_at(Duration::from_secs(11))
         .expect("disconnection should remain presentable")
     else {
@@ -1840,7 +1841,7 @@ fn idle_starting_and_playing_share_the_incomplete_timing_grace() {
 }
 
 #[test]
-fn authoritative_timing_arrival_replaces_quiet_grace_or_expired_activity() {
+fn reported_timing_arrival_replaces_quiet_grace_or_expired_activity() {
     for (position, duration) in [(None, Some(100.0)), (Some(10.0), None), (None, None)] {
         for arrives_at in [3, 7] {
             let idle = snapshot_with_timing("stopped.json", 1, None, None);
@@ -1878,10 +1879,10 @@ fn authoritative_timing_arrival_replaces_quiet_grace_or_expired_activity() {
 }
 
 #[test]
-fn continues_from_each_retained_authoritative_timing_dimension_and_reconciles_in_place() {
+fn continues_from_each_retained_reported_timing_dimension_and_reconciles_in_place() {
     let initial = snapshot_with_timing("playing.json", 1, Some(10.0), Some(100.0));
     let mut state = PresentationState::new(initial, presentation_time(0, PLAYING_SAMPLED_AT))
-        .expect("complete Authoritative Timing should anchor the state");
+        .expect("complete Reported Timing should anchor the state");
 
     let missing_position = snapshot_with_timing("playing.json", 2, None, Some(100.0));
     assert_eq!(
@@ -1930,7 +1931,7 @@ fn continues_from_each_retained_authoritative_timing_dimension_and_reconciles_in
     assert_eq!(
         state
             .update(reconciled, presentation_time(4, PLAYING_SAMPLED_AT + 4),)
-            .expect("Authoritative Timing should reconcile immediately"),
+            .expect("Reported Timing should reconcile immediately"),
         PresentationUpdate::InPlace
     );
     assert_eq!(
@@ -2168,12 +2169,12 @@ fn excludes_zero_based_estimates_on_initial_subscription_reconnection_and_zone_c
 }
 
 #[test]
-fn preserves_incoming_authoritative_timing_on_reconnection_and_zone_change() {
+fn preserves_incoming_reported_timing_on_reconnection_and_zone_change() {
     let complete = snapshot_with_timing("playing.json", 1, Some(20.0), Some(100.0));
     let mut reconnected = PresentationState::disconnected();
     reconnected
         .update(complete.clone(), presentation_time(1, PLAYING_SAMPLED_AT))
-        .expect("reconnection should retain incoming Authoritative Timing");
+        .expect("reconnection should retain incoming Reported Timing");
     assert!(now_playing(&reconnected, 1).progress.is_some());
 
     let mut moved = PresentationState::new(complete, presentation_time(0, PLAYING_SAMPLED_AT))
@@ -2187,7 +2188,7 @@ fn preserves_incoming_authoritative_timing_on_reconnection_and_zone_change() {
     zone.name = "Kitchen".to_owned();
     moved
         .update(new_zone, presentation_time(1, PLAYING_SAMPLED_AT + 1))
-        .expect("Tracked Zone change should retain incoming Authoritative Timing");
+        .expect("Tracked Zone change should retain incoming Reported Timing");
     assert_eq!(
         now_playing(&moved, 1)
             .progress
@@ -2214,7 +2215,7 @@ fn combines_complementary_partial_samples_from_initial_subscription() {
 }
 
 #[test]
-fn selects_lyrics_from_authoritative_position_without_duration_and_both_provisional_forms() {
+fn selects_lyrics_from_reported_position_without_duration_and_both_estimated_forms() {
     let cues = [(5.0, "Current"), (20.0, "Later")];
     let mut position_only = snapshot_with_timing("playing.json", 1, Some(5.0), None);
     position_only.lyrics = snapshot_with_lyrics("playing.json", &cues).lyrics;
@@ -2274,7 +2275,7 @@ fn selects_lyrics_from_authoritative_position_without_duration_and_both_provisio
             changed_with_duration,
             presentation_time(3, PLAYING_SAMPLED_AT + 3),
         )
-        .expect("authoritative duration should activate the zero anchor");
+        .expect("reported duration should activate the zero anchor");
     assert_eq!(
         now_playing(&compatible, 3)
             .lyrics
@@ -2284,7 +2285,7 @@ fn selects_lyrics_from_authoritative_position_without_duration_and_both_provisio
 }
 
 #[test]
-fn saturates_provisional_position_then_reconciles_or_expires() {
+fn saturates_estimated_position_then_reconciles_or_expires() {
     let initial = snapshot_with_timing("playing.json", 1, Some(98.0), Some(100.0));
     let mut state = PresentationState::new(initial, presentation_time(0, PLAYING_SAMPLED_AT))
         .expect("initial state should be valid");
@@ -2294,7 +2295,7 @@ fn saturates_provisional_position_then_reconciles_or_expires() {
         .expect("missing position should begin grace");
     let saturated = now_playing(&state, 4)
         .progress
-        .expect("Provisional Timing should remain determinate");
+        .expect("Estimated Timing should remain determinate");
     assert_eq!(saturated.fraction, 1.0);
     assert_eq!(saturated.elapsed, "1:40");
 
@@ -2307,7 +2308,7 @@ fn saturates_provisional_position_then_reconciles_or_expires() {
         .sampled_at = "2026-08-15T19:20:04Z".to_owned();
     state
         .update(reconciled, presentation_time(4, PLAYING_SAMPLED_AT + 4))
-        .expect("Authoritative Timing should replace saturation");
+        .expect("Reported Timing should replace saturation");
     assert_eq!(
         now_playing(&state, 4)
             .progress
@@ -2323,7 +2324,7 @@ fn saturates_provisional_position_then_reconciles_or_expires() {
 }
 
 #[test]
-fn discards_provisional_timing_on_idle_unavailability_and_absent_now_playing() {
+fn discards_estimated_timing_on_idle_unavailability_and_absent_now_playing() {
     for discard_fixture in [
         "stopped.json",
         "disconnected.json",
@@ -2367,7 +2368,7 @@ fn discards_provisional_timing_on_idle_unavailability_and_absent_now_playing() {
 }
 
 #[test]
-fn authoritative_reconciliation_stays_in_place_when_a_backward_correction_removes_lyrics() {
+fn reported_reconciliation_stays_in_place_when_a_backward_correction_removes_lyrics() {
     let cues = [(5.0, "First")];
     let mut initial = snapshot_with_timing("playing.json", 1, Some(5.0), Some(100.0));
     initial.lyrics = snapshot_with_lyrics("playing.json", &cues).lyrics;

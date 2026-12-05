@@ -8,9 +8,9 @@ import {
 } from "./authorization-store.js";
 import { launchChildProcess } from "./child-process.js";
 import {
-  FileDisplayConfigurationStore,
-  displayConfigurationFilePath,
-} from "./display-configuration.js";
+  FileConfigurationStore,
+  configurationFilePath,
+} from "./configuration.js";
 import { createSupportedRoonServices } from "./roon-services.js";
 import { runRoonScapeCommand } from "./roonscape-command.js";
 import { openRuntimeSession } from "./runtime-session.js";
@@ -53,10 +53,10 @@ process.exitCode = await runRoonScapeCommand(process.argv.slice(2), {
   version: packageMetadata.version,
   environment: process.env,
   currentDirectory: process.cwd(),
-  standardConfigurationFile: () => displayConfigurationFilePath(process.env),
+  standardConfigurationFile: () => configurationFilePath(process.env),
   authorizationFile: () => authorizationFilePath(process.env),
   loadConfiguration: (configurationFile) =>
-    new FileDisplayConfigurationStore(configurationFile).load(),
+    new FileConfigurationStore(configurationFile).load(),
   configurationFileExists: existsSync,
   terminalIsInteractive,
   discoverTrackedOutputs: (authorizationFile, signal, roonServerHost) =>
@@ -70,7 +70,7 @@ process.exitCode = await runRoonScapeCommand(process.argv.slice(2), {
   readSetupKey,
   readSetupValue,
   saveConfiguration: (configurationFile, configuration) =>
-    new FileDisplayConfigurationStore(configurationFile).save(configuration),
+    new FileConfigurationStore(configurationFile).save(configuration),
   openRuntime: async () =>
     openRuntimeSession({
       environment: process.env,
@@ -78,7 +78,7 @@ process.exitCode = await runRoonScapeCommand(process.argv.slice(2), {
       userId: getUserId(),
     }),
   launchBridge: ({
-    diagnosticCapture,
+    bridgeCapture,
     authorizationFile,
     configurationFile,
     roonServerHost,
@@ -94,12 +94,12 @@ process.exitCode = await runRoonScapeCommand(process.argv.slice(2), {
     if (roonServerHost !== undefined) {
       arguments_.push("--roon-server", roonServerHost);
     }
-    if (diagnosticCapture !== undefined) {
+    if (bridgeCapture !== undefined) {
       arguments_.push(
         "--capture-bridge",
-        diagnosticCapture.directory,
+        bridgeCapture.directory,
         "--capture-budget-mib",
-        String(diagnosticCapture.budgetBytes! / (1024 * 1024)),
+        String(bridgeCapture.budgetBytes! / (1024 * 1024)),
       );
     }
     return launchChildProcess(

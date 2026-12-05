@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 
 const execute = promisify(execFile);
-const cli = new URL("./presentation-review.mjs", import.meta.url).pathname;
+const cli = new URL("./screenshot-review.mjs", import.meta.url).pathname;
 
 test("review lists maintained focused, complete, and CI fallback coverage", async () => {
   const { stdout } = await execute(process.execPath, [cli, "--list"]);

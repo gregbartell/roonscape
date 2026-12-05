@@ -11,14 +11,13 @@ use jsonschema::Validator;
 use serde::Deserialize;
 use serde_json::Value;
 
-const DISPLAY_CONFIGURATION_SCHEMA: &str =
-    include_str!("../../shared/schema/display-configuration.schema.json");
-static DISPLAY_CONFIGURATION_VALIDATOR: LazyLock<Validator> = LazyLock::new(|| {
-    let schema: Value = serde_json::from_str(DISPLAY_CONFIGURATION_SCHEMA)
-        .expect("embedded Display Configuration schema should be valid JSON");
+const CONFIGURATION_SCHEMA: &str = include_str!("../../shared/schema/configuration.schema.json");
+static CONFIGURATION_VALIDATOR: LazyLock<Validator> = LazyLock::new(|| {
+    let schema: Value = serde_json::from_str(CONFIGURATION_SCHEMA)
+        .expect("embedded Configuration schema should be valid JSON");
     jsonschema::options()
         .build(&schema)
-        .expect("embedded Display Configuration schema should compile")
+        .expect("embedded Configuration schema should compile")
 });
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +30,7 @@ pub struct OledProtectionConfiguration {
 }
 
 #[derive(Debug)]
-pub enum DisplayConfigurationError {
+pub enum ConfigurationError {
     Io(io::Error),
     Json(serde_json::Error),
     Schema(String),
@@ -68,25 +67,25 @@ impl OledProtectionConfiguration {
         pixel_shift_cadence: Duration,
         layout_flip_dwell: Option<Duration>,
         dark_palette_only: bool,
-    ) -> Result<Self, DisplayConfigurationError> {
+    ) -> Result<Self, ConfigurationError> {
         if inactivity_grace_period.is_zero() {
-            return Err(DisplayConfigurationError::Invalid(
+            return Err(ConfigurationError::Invalid(
                 "inactivity grace period must be greater than zero",
             ));
         }
         if !(0.0 < inactivity_dimmed_opacity && inactivity_dimmed_opacity < 1.0) {
-            return Err(DisplayConfigurationError::Invalid(
+            return Err(ConfigurationError::Invalid(
                 "dimmed opacity must be greater than zero and less than one",
             ));
         }
         if pixel_shift_cadence.is_zero() {
-            return Err(DisplayConfigurationError::Invalid(
+            return Err(ConfigurationError::Invalid(
                 "pixel-shift cadence must be greater than zero",
             ));
         }
         if layout_flip_dwell == Some(Duration::ZERO) {
-            return Err(DisplayConfigurationError::Invalid(
-                "layout mirroring dwell must be greater than zero when enabled",
+            return Err(ConfigurationError::Invalid(
+                "layout flip dwell must be greater than zero when enabled",
             ));
         }
 
@@ -120,15 +119,12 @@ impl OledProtectionConfiguration {
     }
 }
 
-impl fmt::Display for DisplayConfigurationError {
+impl fmt::Display for ConfigurationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(error) => write!(formatter, "could not read Display Configuration: {error}"),
-            Self::Json(error) => write!(formatter, "Display Configuration is not valid: {error}"),
-            Self::Schema(error) => write!(
-                formatter,
-                "Display Configuration violates the schema: {error}"
-            ),
+            Self::Io(error) => write!(formatter, "could not read Configuration: {error}"),
+            Self::Json(error) => write!(formatter, "Configuration is not valid: {error}"),
+            Self::Schema(error) => write!(formatter, "Configuration violates the schema: {error}"),
             Self::Invalid(message) => formatter.write_str(message),
             Self::MissingHome => {
                 formatter.write_str("HOME must be set when XDG_CONFIG_HOME is absent")
@@ -137,7 +133,7 @@ impl fmt::Display for DisplayConfigurationError {
     }
 }
 
-impl Error for DisplayConfigurationError {
+impl Error for ConfigurationError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -147,19 +143,18 @@ impl Error for DisplayConfigurationError {
     }
 }
 
-pub fn oled_protection_from_display_configuration(
+pub fn oled_protection_from_configuration(
     contents: &str,
-) -> Result<OledProtectionConfiguration, DisplayConfigurationError> {
-    let candidate: Value =
-        serde_json::from_str(contents).map_err(DisplayConfigurationError::Json)?;
-    DISPLAY_CONFIGURATION_VALIDATOR
+) -> Result<OledProtectionConfiguration, ConfigurationError> {
+    let candidate: Value = serde_json::from_str(contents).map_err(ConfigurationError::Json)?;
+    CONFIGURATION_VALIDATOR
         .validate(&candidate)
-        .map_err(|error| DisplayConfigurationError::Schema(error.to_string()))?;
+        .map_err(|error| ConfigurationError::Schema(error.to_string()))?;
     let Some(settings) = candidate.get("oledProtection") else {
         return Ok(OledProtectionConfiguration::default());
     };
-    let settings = OledProtectionConfigurationFile::deserialize(settings)
-        .map_err(DisplayConfigurationError::Json)?;
+    let settings =
+        OledProtectionConfigurationFile::deserialize(settings).map_err(ConfigurationError::Json)?;
 
     OledProtectionConfiguration::new(
         Duration::from_secs(settings.inactivity_grace_period_seconds as u64),
@@ -174,21 +169,21 @@ pub fn oled_protection_from_display_configuration(
 
 pub fn load_oled_protection_configuration(
     configuration_file: &Path,
-) -> Result<OledProtectionConfiguration, DisplayConfigurationError> {
+) -> Result<OledProtectionConfiguration, ConfigurationError> {
     match fs::read_to_string(configuration_file) {
-        Ok(contents) => oled_protection_from_display_configuration(&contents),
+        Ok(contents) => oled_protection_from_configuration(&contents),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             Ok(OledProtectionConfiguration::default())
         }
-        Err(error) => Err(DisplayConfigurationError::Io(error)),
+        Err(error) => Err(ConfigurationError::Io(error)),
     }
 }
 
-pub fn display_configuration_file_path() -> Result<PathBuf, DisplayConfigurationError> {
+pub fn configuration_file_path() -> Result<PathBuf, ConfigurationError> {
     if let Some(config_root) = env::var_os("XDG_CONFIG_HOME") {
         return Ok(PathBuf::from(config_root).join("roonscape/display.json"));
     }
 
-    let home = env::var_os("HOME").ok_or(DisplayConfigurationError::MissingHome)?;
+    let home = env::var_os("HOME").ok_or(ConfigurationError::MissingHome)?;
     Ok(PathBuf::from(home).join(".config/roonscape/display.json"))
 }

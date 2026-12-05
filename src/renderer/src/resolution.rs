@@ -2,8 +2,8 @@ use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::presentation::trackless_full_field;
-use crate::{PaletteError, Presentation, PresentationPalette, PresentationStatus};
+use crate::presentation::trackless_status_screen;
+use crate::{PaletteError, Presentation, PresentationPalette, StatusIndicator};
 
 #[derive(Debug)]
 pub struct ArtworkResolutionError {
@@ -35,10 +35,10 @@ pub struct ResolvedPresentation {
 }
 
 impl ResolvedPresentation {
-    pub fn status(&self) -> &PresentationStatus {
+    pub fn status(&self) -> &StatusIndicator {
         match &self.presentation {
             Presentation::NowPlaying(now_playing) => &now_playing.status,
-            Presentation::FullField(full_field) => &full_field.status,
+            Presentation::StatusScreen(status_screen) => &status_screen.status,
         }
     }
 }
@@ -108,7 +108,7 @@ pub fn resolve_presentation_with_palette(
     };
     if !now_playing.has_usable_metadata() {
         return ResolvedPresentation {
-            presentation: Presentation::FullField(trackless_full_field(now_playing)),
+            presentation: Presentation::StatusScreen(trackless_status_screen(now_playing)),
             palette: PresentationPalette::fallback(),
         };
     }

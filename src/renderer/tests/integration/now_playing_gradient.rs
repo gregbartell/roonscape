@@ -396,13 +396,13 @@ fn linear_to_srgb(value: f64) -> f64 {
 }
 #[test]
 fn mirrored_lookup_keeps_artwork_and_metadata_colors_behind_their_fields() {
-    use roonscape_renderer::{NowPlayingGradientLookup, NowPlayingOrientation};
+    use roonscape_renderer::{LayoutFlip, NowPlayingGradientLookup};
 
     let viewport = Viewport::new(2560, 1080);
     let palette = gradient_palette(rgb(200, 40, 60), rgb(90, 50, 80), rgb(40, 70, 130));
     let lookup = NowPlayingGradientLookup::new(palette, viewport);
     let [origin, horizontal, vertical] =
-        NowPlayingGradientLookup::position_steps(viewport, NowPlayingOrientation::ArtworkRight);
+        NowPlayingGradientLookup::position_steps(viewport, LayoutFlip::ArtworkRight);
     let index = |start: u32, step_x: u32, step_y: u32, x: u32, y: u32| {
         (start
             .wrapping_add(step_x.wrapping_mul(x))

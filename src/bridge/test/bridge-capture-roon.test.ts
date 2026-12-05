@@ -6,10 +6,10 @@ import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { DiagnosticCapture } from "../src/diagnostic-capture.js";
+import { BridgeCapture } from "../src/bridge-capture.js";
 import { startRoonBridge } from "../src/roon-bridge.js";
 import { createSupportedRoonServices } from "../src/roon-services.js";
-import type { PresentationSnapshot } from "../src/snapshot.js";
+import type { PlaybackSnapshot } from "../src/snapshot.js";
 import { withTaskDirectory } from "./support.js";
 
 interface PeerSocket extends EventEmitter {
@@ -70,12 +70,12 @@ async function observeSyntheticRoonSession(
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
   const traffic: string[] = [];
-  const snapshots: PresentationSnapshot[] = [];
+  const snapshots: PlaybackSnapshot[] = [];
   const logs: string[] = [];
   const capture =
     directory === undefined
       ? undefined
-      : new DiagnosticCapture(
+      : new BridgeCapture(
           { directory, budgetBytes: provenance ? 1024 * 1024 : undefined },
           (line) => logs.push(line),
         );
@@ -181,9 +181,9 @@ async function observeSyntheticRoonSession(
   const sockets: Array<{ transport: { close(): void } }> = [];
   let connectOrdinary = () => undefined as void;
   const bridge = startRoonBridge({
-    diagnosticCapture: capture,
+    bridgeCapture: capture,
     authorizationStore: { load: () => ({}), save: () => undefined },
-    displayConfigurationStore: {
+    configurationStore: {
       load: () => ({
         trackedOutputId: "speaker",
         trackedOutputName: "Speaker",
@@ -197,8 +197,8 @@ async function observeSyntheticRoonSession(
       discard: async () => undefined,
       clear: async () => undefined,
     },
-    createRoonServices: (options, diagnosticCapture) => {
-      const services = createSupportedRoonServices(options, diagnosticCapture);
+    createRoonServices: (options, bridgeCapture) => {
+      const services = createSupportedRoonServices(options, bridgeCapture);
       services.extension.start_discovery = () => {
         sockets.push(
           services.extension.ws_connect!({
@@ -592,7 +592,7 @@ async function readRecords(directory: string) {
 }
 
 test(
-  "oversized recording omissions preserve traffic and Presentation Snapshots",
+  "oversized recording omissions preserve traffic and Playback Snapshots",
   { timeout: 10000 },
   async () => {
     await withTaskDirectory(async (directory) => {

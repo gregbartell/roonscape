@@ -16,7 +16,7 @@ export type DiagnosticContributors = Partial<
   >
 >;
 
-export interface DiagnosticCaptureOptions {
+export interface BridgeCaptureOptions {
   directory: string;
   budgetBytes?: number;
 }
@@ -24,7 +24,7 @@ export const defaultCaptureBudgetBytes = 100 * 1024 * 1024;
 const queueLimit = 1024 * 1024;
 
 /** Operational evidence only: never await capture from a Roon callback. */
-export class DiagnosticCapture {
+export class BridgeCapture {
   readonly #sessionId = randomUUID();
   readonly #recordLimit: number;
   readonly #report: (message: string) => void;
@@ -122,7 +122,7 @@ export class DiagnosticCapture {
   #hadOmissions = false;
 
   constructor(
-    options: DiagnosticCaptureOptions,
+    options: BridgeCaptureOptions,
     report = (message: string) => {
       process.stderr.write(`RoonScape capture: ${message}\n`);
     },
@@ -134,7 +134,7 @@ export class DiagnosticCapture {
       if (!Number.isSafeInteger(budgetBytes) || budgetBytes < 4096)
         throw new Error();
       this.#worker = new Worker(
-        new URL("./diagnostic-capture-worker.js", import.meta.url),
+        new URL("./bridge-capture-worker.js", import.meta.url),
         {
           workerData: { ...options, sessionId: this.#sessionId, budgetBytes },
         },

@@ -3,13 +3,13 @@ import { fileURLToPath } from "node:url";
 import { readFixtureScenarioCatalog } from "../src/bridge/dist/src/fixture-scenario-catalog.js";
 
 const VIEWPORTS = [
-  presentationCaptureResolution(1280, 720),
-  presentationCaptureResolution(1600, 900),
-  presentationCaptureResolution(1600, 1200),
-  presentationCaptureResolution(1920, 1200),
-  presentationCaptureResolution(2560, 1080),
-  presentationCaptureResolution(3840, 2160),
-  presentationCaptureResolution(3840, 2400),
+  fixtureScreenshotResolution(1280, 720),
+  fixtureScreenshotResolution(1600, 900),
+  fixtureScreenshotResolution(1600, 1200),
+  fixtureScreenshotResolution(1920, 1200),
+  fixtureScreenshotResolution(2560, 1080),
+  fixtureScreenshotResolution(3840, 2160),
+  fixtureScreenshotResolution(3840, 2400),
 ];
 
 const defaultCatalogPath = fileURLToPath(
@@ -87,7 +87,7 @@ const REPRESENTATIVES = [
   ),
 ];
 
-export function buildPresentationCapturePlan({
+export function buildFixtureScreenshotPlan({
   catalogPath = defaultCatalogPath,
 } = {}) {
   const scenarios = readFixtureScenarioCatalog(catalogPath).map(
@@ -123,11 +123,11 @@ export function listFixtureScenarios({
   }));
 }
 
-export function presentationCaptureResolution(width, height) {
+export function fixtureScreenshotResolution(width, height) {
   return { width, height, viewport: `${width}x${height}` };
 }
 
-export function selectFocusedPresentationCapture(plan, scenarioIdentifier) {
+export function selectFocusedFixtureScreenshot(plan, scenarioIdentifier) {
   const matchingCaptures = plan.filter(
     (capture) =>
       capture.variant === "matrix" &&

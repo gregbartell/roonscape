@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use roonscape_renderer::{
-    Availability, ConnectionState, Presentation, PresentationState, PresentationStatusSymbol,
-    PresentationTime, SnapshotEvent, SnapshotSubscription,
+    ConnectionState, Presentation, PresentationState, PresentationTime, RoonAvailability,
+    SnapshotEvent, SnapshotSubscription, StatusIndicatorSymbol,
 };
 
 fn main() -> ExitCode {
@@ -68,8 +68,8 @@ fn report_connection(
     };
     let presentation = match presentation.presentation_at(now)? {
         Presentation::NowPlaying(_) => "nowPlaying",
-        Presentation::FullField(full_field) => match full_field.status.symbol {
-            PresentationStatusSymbol::Disconnected => "disconnected",
+        Presentation::StatusScreen(status_screen) => match status_screen.status.symbol {
+            StatusIndicatorSymbol::Disconnected => "disconnected",
             _ => "unavailable",
         },
     };
@@ -80,11 +80,11 @@ fn report_connection(
     Ok(())
 }
 
-fn availability_name(availability: Availability) -> &'static str {
+fn availability_name(availability: RoonAvailability) -> &'static str {
     match availability {
-        Availability::PairingRequired => "pairingRequired",
-        Availability::Disconnected => "disconnected",
-        Availability::OutputUnavailable => "outputUnavailable",
-        Availability::Available => "available",
+        RoonAvailability::AuthorizationRequired => "authorizationRequired",
+        RoonAvailability::Disconnected => "disconnected",
+        RoonAvailability::OutputUnavailable => "outputUnavailable",
+        RoonAvailability::Available => "available",
     }
 }

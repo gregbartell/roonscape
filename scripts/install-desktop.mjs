@@ -94,7 +94,7 @@ export function installDesktop({
   try {
     accessSync(bridge, constants.R_OK);
   } catch {
-    throw new Error("Build the RoonScape Bridge first: npm run build");
+    throw new Error("Build the Bridge first: npm run build");
   }
   try {
     accessSync(

@@ -218,8 +218,8 @@ export function validateReleasePackage({
     "src/shared/fixtures/artwork/playing.jpg",
     "src/shared/fixtures/fixture-scenario-catalog.json",
     "src/shared/fixtures/playing.json",
-    "src/shared/schema/display-configuration.schema.json",
-    "src/shared/schema/presentation-snapshot.schema.json",
+    "src/shared/schema/configuration.schema.json",
+    "src/shared/schema/playback-snapshot.schema.json",
     "target/release/roonscape-renderer",
   ];
   for (const relativePath of requiredPaths) {
@@ -328,7 +328,7 @@ function assertPreparedInputs(inputs) {
   }
   assertFile(
     path.join(inputs.bridgeBuild, "roonscape.js"),
-    "prepared RoonScape Bridge entry point",
+    "prepared Bridge entry point",
   );
   for (const relativePath of [
     "icons/hicolor/index.theme",

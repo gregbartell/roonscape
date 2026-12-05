@@ -5,15 +5,15 @@ use gtk::pango::prelude::FontFamilyExt;
 use gtk::pango::{self, FontDescription, Layout};
 use gtk::prelude::FontMapExt;
 use roonscape_renderer::{
-    FullFieldFontSize, FullFieldLayout, NowPlayingLayout, Presentation,
-    PresentationStatusDecoration, Viewport, parse_snapshot, presentation_from_snapshot,
+    NowPlayingLayout, Presentation, StatusIndicatorDecoration, StatusScreenFontSize,
+    StatusScreenLayout, Viewport, parse_snapshot, presentation_from_snapshot,
     register_packaged_fallback_fonts,
 };
 
-const FULL_FIELD_FIXTURES: [(&str, bool, bool); 7] = [
+const STATUS_SCREEN_FIXTURES: [(&str, bool, bool); 7] = [
     ("stopped.json", false, true),
     ("loading-empty.json", false, true),
-    ("pairing-required.json", true, false),
+    ("authorization-required.json", true, false),
     ("disconnected.json", true, false),
     ("output-unavailable.json", true, true),
     ("playing-empty.json", false, true),
@@ -21,7 +21,7 @@ const FULL_FIELD_FIXTURES: [(&str, bool, bool); 7] = [
 ];
 
 #[test]
-fn centers_a_sixty_percent_full_field_composition_inside_every_safe_viewport() {
+fn centers_a_sixty_percent_status_screen_composition_inside_every_safe_viewport() {
     for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
         assert_centered_composition(viewport);
         assert_centered_composition(Viewport::new(
@@ -31,36 +31,36 @@ fn centers_a_sixty_percent_full_field_composition_inside_every_safe_viewport() {
     }
 
     fn assert_centered_composition(viewport: Viewport) {
-        let layout = FullFieldLayout::for_viewport(viewport);
+        let layout = StatusScreenLayout::for_viewport(viewport);
         let left_space = layout.composition_left_viewport_x_px;
         let right_space = viewport.width_px - left_space - layout.composition_width_px;
 
         assert!(
             (layout.composition_width_px as i64 * 5 - viewport.width_px as i64 * 3).abs() <= 2,
-            "full-field composition should occupy 60% at {viewport:?}",
+            "Status Screen composition should occupy 60% at {viewport:?}",
         );
         assert!(
             left_space.abs_diff(right_space) <= 1,
-            "full-field composition should be horizontally centered at {viewport:?}",
+            "Status Screen composition should be horizontally centered at {viewport:?}",
         );
         assert_eq!(
             layout.text_left_viewport_x_px,
             left_space + layout.accent_width_px + layout.accent_padding_px,
-            "all Full-field copy should share the inset text edge at {viewport:?}",
+            "all Status Screen copy should share the inset text edge at {viewport:?}",
         );
         assert!(layout.composition_width_px <= viewport.width_px);
     }
 }
 
 #[test]
-fn fixture_scenarios_resolve_full_field_explanations_only_when_required() {
-    for (fixture, has_explanation, _) in FULL_FIELD_FIXTURES {
+fn fixture_scenarios_resolve_status_screen_explanations_only_when_required() {
+    for (fixture, has_explanation, _) in STATUS_SCREEN_FIXTURES {
         let snapshot = parse_snapshot(&support::fixture(fixture))
-            .expect("Full-field Fixture Scenario should be valid");
+            .expect("Status Screen Fixture Scenario should be valid");
         let presentation = presentation_from_snapshot(&snapshot)
-            .expect("Full-field Fixture Scenario should produce a presentation");
-        let Presentation::FullField(presentation) = presentation else {
-            panic!("{fixture} should use a Full-field Presentation");
+            .expect("Status Screen Fixture Scenario should produce a presentation");
+        let Presentation::StatusScreen(presentation) = presentation else {
+            panic!("{fixture} should use a Status Screen");
         };
 
         assert_eq!(
@@ -72,7 +72,7 @@ fn fixture_scenarios_resolve_full_field_explanations_only_when_required() {
 }
 
 #[test]
-fn full_field_presentation_accent_uses_approved_extents() {
+fn status_screen_presentation_accent_uses_approved_extents() {
     let expected_accent_bottoms_px = [
         (400, 440),
         (500, 552),
@@ -88,7 +88,7 @@ fn full_field_presentation_accent_uses_approved_extents() {
             .into_iter()
             .zip(expected_accent_bottoms_px)
     {
-        let layout = FullFieldLayout::for_viewport(viewport);
+        let layout = StatusScreenLayout::for_viewport(viewport);
 
         assert_eq!(
             layout.accent_bottom_viewport_y_px(false),
@@ -106,7 +106,7 @@ fn full_field_presentation_accent_uses_approved_extents() {
 #[test]
 fn centers_the_fixed_heading_slot_and_adds_explanation_space_only_below_it() {
     for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
-        let layout = FullFieldLayout::for_viewport(viewport);
+        let layout = StatusScreenLayout::for_viewport(viewport);
         let heading_slot_bottom = layout.heading_slot.bottom_viewport_y_px();
 
         assert!(
@@ -121,11 +121,11 @@ fn centers_the_fixed_heading_slot_and_adds_explanation_space_only_below_it() {
             "the explanation slot should begin below the fixed heading slot at {viewport:?}",
         );
         assert_eq!(
-            layout.presentation_status_slot.top_viewport_y_px
-                + layout.presentation_status_slot.height_px
+            layout.status_indicator_slot.top_viewport_y_px
+                + layout.status_indicator_slot.height_px
                 + layout.status_spacing_px,
             layout.heading_slot.top_viewport_y_px,
-            "Presentation Status should occupy one stable slot above the heading at {viewport:?}",
+            "Status Indicator should occupy one stable slot above the heading at {viewport:?}",
         );
         assert!(
             layout.accent_bottom_viewport_y_px(true) <= viewport.height_px,
@@ -135,37 +135,37 @@ fn centers_the_fixed_heading_slot_and_adds_explanation_space_only_below_it() {
 }
 
 #[test]
-fn preserves_the_established_full_field_identity_anchor_but_not_the_now_playing_rail() {
+fn preserves_the_established_status_screen_identity_anchor_but_not_the_now_playing_rail() {
     let expected_bottom_margins_px = [74, 88, 174, 118, 106, 212, 235];
 
     for (viewport, expected_bottom_margin_px) in representative_viewports::REPRESENTATIVE_VIEWPORTS
         .into_iter()
         .zip(expected_bottom_margins_px)
     {
-        let full_field = FullFieldLayout::for_viewport(viewport);
+        let status_screen = StatusScreenLayout::for_viewport(viewport);
         let now_playing = NowPlayingLayout::for_viewport(viewport);
 
         assert_eq!(
-            full_field.identity_anchor.margin_bottom_px(0),
+            status_screen.identity_anchor.margin_bottom_px(0),
             expected_bottom_margin_px,
-            "Full-field identity geometry should remain unchanged at {viewport:?}",
+            "Status Screen identity geometry should remain unchanged at {viewport:?}",
         );
         assert_ne!(
-            full_field.identity_anchor, now_playing.footer_anchor,
-            "the raised Now Playing footer must not move Full-field identities at {viewport:?}",
+            status_screen.identity_anchor, now_playing.footer_anchor,
+            "the raised Now Playing footer must not move Status Screen identities at {viewport:?}",
         );
         assert_ne!(
-            full_field.presentation_status_slot.top_viewport_y_px,
+            status_screen.status_indicator_slot.top_viewport_y_px,
             now_playing
                 .artwork_field_anchors
-                .presentation_status_top_viewport_y_px,
-            "Full-field status should be independent of the Now Playing imaginary square at {viewport:?}",
+                .status_indicator_top_viewport_y_px,
+            "Status Screen status should be independent of the Now Playing imaginary square at {viewport:?}",
         );
     }
 }
 
 #[test]
-fn retains_full_field_horizontal_identity_geometry() {
+fn retains_status_screen_horizontal_identity_geometry() {
     let expected_geometry = [
         (428, 26),
         (536, 32),
@@ -181,18 +181,18 @@ fn retains_full_field_horizontal_identity_geometry() {
             .into_iter()
             .zip(expected_geometry)
     {
-        let layout = FullFieldLayout::for_viewport(viewport);
+        let layout = StatusScreenLayout::for_viewport(viewport);
 
         assert_eq!(
             (layout.identity_width_px, layout.identity_right_inset_px),
             (identity_width_px, identity_right_inset_px),
-            "Now Playing geometry must not reshape Full-field identities at {viewport:?}",
+            "Now Playing geometry must not reshape Status Screen identities at {viewport:?}",
         );
     }
 }
 
 #[test]
-fn uses_distance_legible_full_field_status_and_identity_sizes() {
+fn uses_distance_legible_status_screen_status_and_identity_sizes() {
     let expected_symbol_sizes = [56, 62, 62, 74, 96, 96, 96];
     let expected_status_sizes = [29, 35, 35, 42, 52, 52, 52];
     let expected_identity_sizes = [20, 20, 20, 24, 32, 48, 48];
@@ -201,43 +201,43 @@ fn uses_distance_legible_full_field_status_and_identity_sizes() {
         .into_iter()
         .enumerate()
     {
-        let layout = FullFieldLayout::for_viewport(viewport);
+        let layout = StatusScreenLayout::for_viewport(viewport);
         assert_eq!(
-            layout.presentation_status.decoration,
-            PresentationStatusDecoration::Circle,
-            "Full-field Presentation Status should retain its circular treatment at {viewport:?}",
+            layout.status_indicator.decoration,
+            StatusIndicatorDecoration::Circle,
+            "Status Screen Status Indicator should retain its circular treatment at {viewport:?}",
         );
         assert_eq!(
-            layout.presentation_status.symbol_size_px, expected_symbol_sizes[index],
-            "Full-field status symbol size should remain unchanged at {viewport:?}",
+            layout.status_indicator.symbol_size_px, expected_symbol_sizes[index],
+            "Status Screen status symbol size should remain unchanged at {viewport:?}",
         );
         assert_eq!(
-            layout.presentation_status.font_px, expected_status_sizes[index],
-            "Full-field status text should remain readable at {viewport:?}",
+            layout.status_indicator.font_px, expected_status_sizes[index],
+            "Status Screen status text should remain readable at {viewport:?}",
         );
         assert_eq!(
             layout.identity_px, expected_identity_sizes[index],
-            "Full-field identities should remain readable at {viewport:?}",
+            "Status Screen identities should remain readable at {viewport:?}",
         );
     }
 }
 
 #[test]
-fn raises_the_full_field_explanation_cap_for_television_distance() {
-    let layout = FullFieldLayout::for_viewport(Viewport::new(3_840, 2_160));
+fn raises_the_status_screen_explanation_cap_for_television_distance() {
+    let layout = StatusScreenLayout::for_viewport(Viewport::new(3_840, 2_160));
 
     assert_eq!(layout.explanation_font.preferred_px, 48);
 }
 
 #[test]
-fn fixture_scenarios_resolve_only_the_approved_full_field_identities() {
-    for (fixture, _, has_identity) in FULL_FIELD_FIXTURES {
+fn fixture_scenarios_resolve_only_the_approved_status_screen_identities() {
+    for (fixture, _, has_identity) in STATUS_SCREEN_FIXTURES {
         let snapshot = parse_snapshot(&support::fixture(fixture))
-            .expect("Full-field identity Fixture Scenario should be valid");
+            .expect("Status Screen identity Fixture Scenario should be valid");
         let presentation = presentation_from_snapshot(&snapshot)
-            .expect("Full-field identity Fixture Scenario should produce a presentation");
-        let Presentation::FullField(presentation) = presentation else {
-            panic!("{fixture} should use a Full-field Presentation");
+            .expect("Status Screen identity Fixture Scenario should produce a presentation");
+        let Presentation::StatusScreen(presentation) = presentation else {
+            panic!("{fixture} should use a Status Screen");
         };
 
         assert_eq!(presentation.identity.is_some(), has_identity, "{fixture}");
@@ -245,8 +245,8 @@ fn fixture_scenarios_resolve_only_the_approved_full_field_identities() {
 }
 
 #[test]
-fn keeps_approved_full_field_copy_complete_at_the_largest_fitting_size() {
-    let font_map = full_field_font_map();
+fn keeps_approved_status_screen_copy_complete_at_the_largest_fitting_size() {
+    let font_map = status_screen_font_map();
     let context = font_map.create_context();
     let headings = [
         "Nothing is playing",
@@ -259,11 +259,11 @@ fn keeps_approved_full_field_copy_complete_at_the_largest_fitting_size() {
     let explanations = [
         "In a Roon client, open Settings → Extensions and enable RoonScape.",
         "Check Roon Server and the network.",
-        "Open RoonScape setup to choose another Tracked Output, or make the selected output available in Roon.",
+        "Open RoonScape setup to choose another output, or make the selected output available in Roon.",
     ];
 
     for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
-        let layout = FullFieldLayout::for_viewport(viewport);
+        let layout = StatusScreenLayout::for_viewport(viewport);
         let available_width_px = layout.text_width_px();
 
         for heading in headings {
@@ -291,11 +291,11 @@ fn keeps_approved_full_field_copy_complete_at_the_largest_fitting_size() {
 
 #[test]
 fn retains_preferred_size_for_short_copy_and_shrinks_only_over_capacity_copy() {
-    let font_map = full_field_font_map();
+    let font_map = status_screen_font_map();
     let context = font_map.create_context();
 
     for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
-        let layout = FullFieldLayout::for_viewport(viewport);
+        let layout = StatusScreenLayout::for_viewport(viewport);
         let available_width_px = layout.text_width_px();
         let short_heading = fitting_size(
             &context,
@@ -313,7 +313,7 @@ fn retains_preferred_size_for_short_copy_and_shrinks_only_over_capacity_copy() {
         );
         let long_explanation = fitting_size(
             &context,
-            "Open RoonScape setup to choose another Tracked Output, or make the selected output available in Roon.",
+            "Open RoonScape setup to choose another output, or make the selected output available in Roon before returning to playback.",
             "IBM Plex Sans",
             layout.explanation_font,
             available_width_px,
@@ -334,10 +334,10 @@ fn retains_preferred_size_for_short_copy_and_shrinks_only_over_capacity_copy() {
     }
 }
 
-fn full_field_font_map() -> pango::FontMap {
+fn status_screen_font_map() -> pango::FontMap {
     let renderer_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     register_packaged_fallback_fonts(renderer_root)
-        .expect("packaged Full-field fonts should register");
+        .expect("packaged Status Screen fonts should register");
     let font_map = pangocairo::FontMap::new();
     font_map.changed();
     let available_families = font_map
@@ -354,7 +354,7 @@ fn assert_largest_fitting_line(
     context: &pango::Context,
     text: &str,
     family: &str,
-    sizes: FullFieldFontSize,
+    sizes: StatusScreenFontSize,
     available_width_px: u32,
     viewport: Viewport,
 ) {
@@ -375,7 +375,7 @@ fn fitting_size(
     context: &pango::Context,
     text: &str,
     family: &str,
-    sizes: FullFieldFontSize,
+    sizes: StatusScreenFontSize,
     available_width_px: u32,
 ) -> u32 {
     sizes.fitting_font_size(|font_size_px| {

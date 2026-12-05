@@ -7,7 +7,7 @@ disable-model-invocation: true
 # Capture a Live Session
 
 Produce human-review evidence of an event visible in RoonScape Live Mode. This
-workflow observes Roon; it never performs Roon Control or changes setup.
+workflow observes Roon; it never controls Roon or changes setup.
 
 Before recording, establish:
 

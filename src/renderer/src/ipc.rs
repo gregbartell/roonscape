@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::contract::{MAX_SNAPSHOT_BYTES, PresentationSnapshot, SnapshotError, parse_snapshot};
+use crate::contract::{MAX_SNAPSHOT_BYTES, PlaybackSnapshot, SnapshotError, parse_snapshot};
 
 pub struct SnapshotReader {
     reader: BufReader<UnixStream>,
@@ -25,7 +25,7 @@ pub enum ConnectionState {
 pub enum SnapshotEvent {
     ConnectionChanged(ConnectionState),
     Snapshot {
-        snapshot: Box<PresentationSnapshot>,
+        snapshot: Box<PlaybackSnapshot>,
         received_at: Instant,
     },
     RevisionRejected {
@@ -75,7 +75,7 @@ impl Error for SnapshotSocketError {
 
 pub fn read_snapshot_from_socket(
     socket_path: &Path,
-) -> Result<PresentationSnapshot, SnapshotSocketError> {
+) -> Result<PlaybackSnapshot, SnapshotSocketError> {
     SnapshotReader::connect(socket_path)?.read_snapshot()
 }
 
@@ -87,7 +87,7 @@ impl SnapshotReader {
         })
     }
 
-    pub fn read_snapshot(&mut self) -> Result<PresentationSnapshot, SnapshotSocketError> {
+    pub fn read_snapshot(&mut self) -> Result<PlaybackSnapshot, SnapshotSocketError> {
         read_snapshot(&mut self.reader).map(|(snapshot, _)| snapshot)
     }
 
@@ -106,7 +106,7 @@ impl SnapshotSubscription {
     pub fn start_with_observer(
         socket_path: PathBuf,
         retry_delay: Duration,
-        mut observe: impl FnMut(&PresentationSnapshot) + Send + 'static,
+        mut observe: impl FnMut(&PlaybackSnapshot) + Send + 'static,
     ) -> Self {
         let (sender, events) = sync_channel(1);
         let (wakeup, mut notifier) =
@@ -189,7 +189,7 @@ impl SnapshotSubscription {
                             }
                         }
                         Err(error) => {
-                            eprintln!("RoonScape Renderer: {error}");
+                            eprintln!("Renderer: {error}");
                             break;
                         }
                     }
@@ -280,7 +280,7 @@ fn notify(
 
 fn read_snapshot(
     reader: &mut BufReader<UnixStream>,
-) -> Result<(PresentationSnapshot, Instant), SnapshotSocketError> {
+) -> Result<(PlaybackSnapshot, Instant), SnapshotSocketError> {
     let mut limited_reader = reader.take(MAX_SNAPSHOT_BYTES + 1);
     let mut message = String::new();
     let bytes_read = limited_reader

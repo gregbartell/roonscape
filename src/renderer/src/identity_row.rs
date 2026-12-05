@@ -91,7 +91,7 @@ impl NowPlayingIdentityRow {
         }
     }
 
-    pub fn observe_full_field(&mut self) {
+    pub fn observe_status_screen(&mut self) {
         self.entering = true;
     }
 

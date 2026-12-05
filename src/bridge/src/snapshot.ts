@@ -14,8 +14,8 @@ import {
 } from "./synchronized-lyrics.js";
 import { hasUnpairedSurrogate } from "./unicode.js";
 
-export type Availability =
-  "pairingRequired" | "disconnected" | "outputUnavailable" | "available";
+export type RoonAvailability =
+  "authorizationRequired" | "disconnected" | "outputUnavailable" | "available";
 
 export type Playback = "playing" | "paused" | "loading" | "stopped";
 
@@ -43,10 +43,10 @@ export interface SnapshotContentViolation {
   message: string;
 }
 
-export interface PresentationSnapshot {
+export interface PlaybackSnapshot {
   schemaVersion: 4;
   revision: number;
-  availability: Availability;
+  availability: RoonAvailability;
   playback: Playback | null;
   trackedOutput: { name: string } | null;
   trackedZone: { id: string; name: string } | null;
@@ -68,24 +68,24 @@ export interface PresentationSnapshot {
 
 const loadCommonJsModule = createRequire(import.meta.url);
 const addFormats = loadCommonJsModule("ajv-formats") as FormatsPlugin;
-let snapshotValidator: ValidateFunction<PresentationSnapshot> | undefined;
+let snapshotValidator: ValidateFunction<PlaybackSnapshot> | undefined;
 
 function repositoryPath(relativePath: string): string {
   return path.resolve(repositoryRoot, relativePath);
 }
 
-async function validator(): Promise<ValidateFunction<PresentationSnapshot>> {
+async function validator(): Promise<ValidateFunction<PlaybackSnapshot>> {
   if (snapshotValidator !== undefined) {
     return snapshotValidator;
   }
 
   const schemaContents = await readFile(
-    repositoryPath("src/shared/schema/presentation-snapshot.schema.json"),
+    repositoryPath("src/shared/schema/playback-snapshot.schema.json"),
     "utf8",
   );
   const ajv = new Ajv2020({ allErrors: true });
   addFormats(ajv);
-  const compiledValidator = ajv.compile<PresentationSnapshot>(
+  const compiledValidator = ajv.compile<PlaybackSnapshot>(
     JSON.parse(schemaContents) as object,
   );
   snapshotValidator = compiledValidator;
@@ -94,7 +94,7 @@ async function validator(): Promise<ValidateFunction<PresentationSnapshot>> {
 
 export async function loadSnapshot(
   relativePath: string,
-): Promise<PresentationSnapshot> {
+): Promise<PlaybackSnapshot> {
   const contents = await readFile(repositoryPath(relativePath), "utf8");
   const candidate: unknown = JSON.parse(contents);
   return validateSnapshot(candidate);
@@ -102,27 +102,23 @@ export async function loadSnapshot(
 
 export async function validateSnapshot(
   candidate: unknown,
-): Promise<PresentationSnapshot> {
+): Promise<PlaybackSnapshot> {
   const validate = await validator();
 
   if (!validate(candidate)) {
-    throw new Error(
-      `Invalid presentation snapshot: ${ajvErrors(validate.errors)}`,
-    );
+    throw new Error(`Invalid playback snapshot: ${ajvErrors(validate.errors)}`);
   }
 
   const contentViolation = findSnapshotContentViolation(candidate);
   if (contentViolation !== undefined) {
-    throw new Error(
-      `Invalid presentation snapshot: ${contentViolation.message}`,
-    );
+    throw new Error(`Invalid playback snapshot: ${contentViolation.message}`);
   }
 
   return candidate;
 }
 
 export function findSnapshotContentViolation(
-  snapshot: PresentationSnapshot,
+  snapshot: PlaybackSnapshot,
 ): SnapshotContentViolation | undefined {
   const fields: Array<{
     label: string;

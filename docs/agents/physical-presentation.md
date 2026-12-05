@@ -2,7 +2,7 @@
 
 `npm run accept:presentation` is an explicitly selected physical-display
 exercise. It runs maintained Fixture Mode workloads without Roon Server, Roon
-Authorization, or Roon Control, borrowing the chosen X11 display fullscreen. Do
+Authorization, or controlling Roon, borrowing the chosen X11 display fullscreen. Do
 not select a display needed by another viewer during the run.
 
 ## Run physical acceptance

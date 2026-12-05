@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gdk_pixbuf::Pixbuf;
 
-use crate::contract::PresentationSnapshot;
+use crate::contract::PlaybackSnapshot;
 use crate::ipc::ConnectionState;
 
 const DIAGNOSTICS_ENVIRONMENT_VARIABLE: &str = "ROONSCAPE_DIAGNOSTICS";
@@ -80,7 +80,7 @@ impl Diagnostics {
         }
     }
 
-    pub fn observe_snapshot(&mut self, snapshot: &PresentationSnapshot, repository_root: &Path) {
+    pub fn observe_snapshot(&mut self, snapshot: &PlaybackSnapshot, repository_root: &Path) {
         self.revision = Some(snapshot.revision);
         self.artwork_dimensions = snapshot.artwork.as_ref().and_then(|artwork| {
             let path = repository_root.join(&artwork.path);

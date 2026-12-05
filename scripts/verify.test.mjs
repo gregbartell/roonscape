@@ -224,10 +224,7 @@ for (const option of [undefined, "--design"]) {
       stdout.includes("command output: run test:design"),
       Boolean(option),
     );
-    assert.doesNotMatch(
-      stdout,
-      /command output: run review:presentations:built/,
-    );
+    assert.doesNotMatch(stdout, /command output: run review:screenshots:built/);
   });
 }
 

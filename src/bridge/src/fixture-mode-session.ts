@@ -7,7 +7,7 @@ import {
   assertSnapshotPublishable,
   startSnapshotPublisher,
 } from "./fixture-publisher.js";
-import type { PresentationSnapshot } from "./snapshot.js";
+import type { PlaybackSnapshot } from "./snapshot.js";
 
 export type FixtureNavigationIntent = "Previous" | "Next";
 
@@ -134,7 +134,7 @@ function selectedSnapshot(
   revision: number,
   selectedAt: Date,
   behavior: "ordinary" | "static",
-): PresentationSnapshot {
+): PlaybackSnapshot {
   const snapshot = scenario.snapshot;
   return {
     ...snapshot,

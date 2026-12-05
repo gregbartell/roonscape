@@ -22,10 +22,10 @@ pub(crate) enum Face {
     IdentityLabel,
     IdentityName,
     Time,
-    FullHeading,
-    FullUtility,
-    FullStrong,
-    FullStatus,
+    StatusScreenHeading,
+    StatusScreenUtility,
+    StatusScreenStrong,
+    StatusScreenStatus,
 }
 
 impl From<MetadataTypography> for Face {
@@ -185,10 +185,10 @@ impl<'window> TextPreparation<'window> {
         layout.set_text(text);
         let (family, weight) = match face {
             Face::Title | Face::Masthead => (self.typography.now_playing_title_family(), 700),
-            Face::FullHeading => (self.typography.full_field_editorial_family(), 400),
-            Face::FullUtility => (self.typography.full_field_utility_family(), 400),
-            Face::FullStrong => (self.typography.full_field_utility_family(), 600),
-            Face::FullStatus => (self.typography.full_field_utility_family(), 700),
+            Face::StatusScreenHeading => (self.typography.status_screen_editorial_family(), 400),
+            Face::StatusScreenUtility => (self.typography.status_screen_utility_family(), 400),
+            Face::StatusScreenStrong => (self.typography.status_screen_utility_family(), 600),
+            Face::StatusScreenStatus => (self.typography.status_screen_utility_family(), 700),
             Face::Album => (self.typography.now_playing_supporting_family(), 400),
             Face::Utility | Face::IdentityName | Face::Time => {
                 (self.typography.now_playing_supporting_family(), 560)

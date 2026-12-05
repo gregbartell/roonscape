@@ -1,7 +1,7 @@
 mod capture_control;
+mod configuration;
 mod contract;
 mod diagnostics;
-mod display_configuration;
 mod fixture_navigation;
 mod frame_pacing;
 mod gradient;
@@ -21,18 +21,18 @@ pub use capture_control::{
     CaptureControl, CaptureControlError, CaptureControlEvent, FixtureSelection,
     FixtureSelectionIdentity, PaintedFixtureSelection,
 };
+pub use configuration::{
+    ConfigurationError, OledProtectionConfiguration, configuration_file_path,
+    load_oled_protection_configuration, oled_protection_from_configuration,
+};
 pub use contract::{
-    ArtworkReference, Availability, LyricCue, NowPlaying, Playback, PresentationSnapshot,
+    ArtworkReference, LyricCue, NowPlaying, Playback, PlaybackSnapshot, RoonAvailability,
     SnapshotError, SynchronizedLyrics, Timing, TimingPosition, TrackedOutput, TrackedZone,
     parse_snapshot,
 };
 pub use diagnostics::{
     Diagnostics, DiagnosticsConfiguration, DiagnosticsConfigurationError,
     current_process_memory_bytes,
-};
-pub use display_configuration::{
-    DisplayConfigurationError, OledProtectionConfiguration, display_configuration_file_path,
-    load_oled_protection_configuration, oled_protection_from_display_configuration,
 };
 pub use fixture_navigation::FixtureNavigation;
 pub use frame_pacing::FramePacing;
@@ -45,10 +45,10 @@ pub use ipc::{
 pub use keyboard::{NavigationIntent, RendererAction, RendererKey, RendererKeyboard};
 pub use layout::{
     ArtworkContent, ArtworkDecoration, ArtworkDimensions, ArtworkFieldAnchors, ArtworkLayout,
-    ArtworkPrintPlateGeometry, ArtworkPrintPlateLayout, BottomAnchor, FullFieldFontSize,
-    FullFieldLayout, FullFieldSlot, IdentityRowLayout, MetadataFitting, MetadataFontSizes,
-    NowPlayingFooterContent, NowPlayingInformationLayout, NowPlayingLayout, NowPlayingRole,
-    NowPlayingTypography, PresentationStatusDecoration, PresentationStatusLayout, Viewport,
+    ArtworkPrintPlateGeometry, ArtworkPrintPlateLayout, BottomAnchor, IdentityRowLayout,
+    MetadataFitting, MetadataFontSizes, NowPlayingFooterContent, NowPlayingInformationLayout,
+    NowPlayingLayout, NowPlayingRole, NowPlayingTypography, StatusIndicatorDecoration,
+    StatusIndicatorLayout, StatusScreenFontSize, StatusScreenLayout, StatusScreenSlot, Viewport,
 };
 pub use metadata::{
     MetadataDensity, MetadataGroupPlan, MetadataLayout, MetadataLineLayout, MetadataLinePlan,
@@ -57,12 +57,12 @@ pub use metadata::{
 pub use palette::{PaletteError, PalettePreference, PresentationPalette, Rgb};
 pub use pixbuf_pixels::pixbuf_rgba;
 pub use presentation::{
-    FullFieldPresentation, LayoutOffset, LyricHandoff, LyricPresentation, NowPlayingOrientation,
-    NowPlayingPresentation, Presentation, PresentationActivity, PresentationActivityMotion,
-    PresentationActivityWaveform, PresentationBehavior, PresentationError, PresentationFrame,
-    PresentationIdentity, PresentationProgress, PresentationState, PresentationStatus,
-    PresentationStatusEmphasis, PresentationStatusMotion, PresentationStatusSymbol,
-    PresentationTime, PresentationUpdate, classify_presentation_update, presentation_from_snapshot,
+    LayoutFlip, LayoutOffset, LyricHandoff, LyricPresentation, NowPlayingPresentation,
+    Presentation, PresentationActivity, PresentationActivityMotion, PresentationActivityWaveform,
+    PresentationBehavior, PresentationError, PresentationFrame, PresentationIdentity,
+    PresentationProgress, PresentationState, PresentationTime, PresentationUpdate, StatusIndicator,
+    StatusIndicatorEmphasis, StatusIndicatorMotion, StatusIndicatorSymbol, StatusScreen,
+    classify_presentation_update, presentation_from_snapshot,
 };
 pub use resolution::{
     ArtworkResolutionError, ResolvedPresentation, resolve_capture_presentation,

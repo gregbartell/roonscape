@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { publishPresentationCapture } from "./presentation-capture-publication.mjs";
-import { presentationCapturePngHeader } from "./presentation-capture-test-fixtures.mjs";
+import { publishFixtureScreenshot } from "./fixture-screenshot-publication.mjs";
+import { fixtureScreenshotPngHeader } from "./fixture-screenshot-test-fixtures.mjs";
 
-test("publishes a validated Presentation Capture atomically", async () => {
+test("publishes a validated Fixture Screenshot atomically", async () => {
   const directory = await mkdtemp(
     path.join(tmpdir(), "roonscape-publication-test."),
   );
@@ -17,7 +17,7 @@ test("publishes a validated Presentation Capture atomically", async () => {
 
   try {
     await assert.rejects(
-      publishPresentationCapture({
+      publishFixtureScreenshot({
         finalCapturePath,
         width: 1280,
         height: 720,
@@ -29,21 +29,21 @@ test("publishes a validated Presentation Capture atomically", async () => {
     assert.equal(await readFile(finalCapturePath, "utf8"), "previous capture");
 
     await assert.rejects(
-      publishPresentationCapture({
+      publishFixtureScreenshot({
         finalCapturePath,
         width: 1280,
         height: 720,
         produce: (temporaryCapturePath) =>
           writeFile(
             temporaryCapturePath,
-            presentationCapturePngHeader(1920, 1080),
+            fixtureScreenshotPngHeader(1920, 1080),
           ),
       }),
       /is 1920x1080; expected 1280x720/,
     );
     assert.equal(await readFile(finalCapturePath, "utf8"), "previous capture");
 
-    await publishPresentationCapture({
+    await publishFixtureScreenshot({
       finalCapturePath,
       width: 1280,
       height: 720,
@@ -51,14 +51,14 @@ test("publishes a validated Presentation Capture atomically", async () => {
         stagedCapturePath = temporaryCapturePath;
         return writeFile(
           temporaryCapturePath,
-          presentationCapturePngHeader(1280, 720),
+          fixtureScreenshotPngHeader(1280, 720),
         );
       },
     });
     assert.equal(path.dirname(stagedCapturePath).startsWith(directory), true);
     assert.deepEqual(
       await readFile(finalCapturePath),
-      presentationCapturePngHeader(1280, 720),
+      fixtureScreenshotPngHeader(1280, 720),
     );
   } finally {
     await rm(directory, { force: true, recursive: true });

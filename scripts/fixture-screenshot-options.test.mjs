@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parsePresentationCaptureRequest } from "./presentation-capture-options.mjs";
+import { parseFixtureScreenshotRequest } from "./fixture-screenshot-options.mjs";
 
-test("parses a focused Presentation Capture request", () => {
+test("parses a focused Fixture Screenshot request", () => {
   assert.deepEqual(
-    parsePresentationCaptureRequest([
+    parseFixtureScreenshotRequest([
       "--scenario",
       "playing",
       "--artwork",
@@ -34,17 +34,17 @@ test("parses a focused Presentation Capture request", () => {
   );
 });
 
-test("reports an invalid Presentation Capture option", () => {
+test("reports an invalid Fixture Screenshot option", () => {
   assert.throws(
-    () => parsePresentationCaptureRequest(["--scenario", "playing", "--wat"]),
+    () => parseFixtureScreenshotRequest(["--scenario", "playing", "--wat"]),
     /unknown capture option: --wat/,
   );
 });
 
-test("requires exactly one compatible Presentation Capture selector", () => {
+test("requires exactly one compatible Fixture Screenshot selector", () => {
   const invalidRequests = [
-    [[], /a Presentation Capture selector is required/],
-    [["--output", "captures"], /a Presentation Capture selector is required/],
+    [[], /a Fixture Screenshot selector is required/],
+    [["--output", "captures"], /a Fixture Screenshot selector is required/],
     [
       ["--list-scenarios", "--overwrite"],
       /--list-scenarios cannot be combined with capture options/,
@@ -57,7 +57,7 @@ test("requires exactly one compatible Presentation Capture selector", () => {
 
   for (const [arguments_, diagnostic] of invalidRequests) {
     assert.throws(
-      () => parsePresentationCaptureRequest(arguments_),
+      () => parseFixtureScreenshotRequest(arguments_),
       diagnostic,
       arguments_.join(" "),
     );
@@ -79,7 +79,7 @@ test("rejects invalid resolutions and duplicate scalar options", () => {
 
   for (const [arguments_, diagnostic] of invalidRequests) {
     assert.throws(
-      () => parsePresentationCaptureRequest(arguments_),
+      () => parseFixtureScreenshotRequest(arguments_),
       diagnostic,
       arguments_.join(" "),
     );
@@ -119,7 +119,7 @@ test("validates the visual-acceptance profile without launching a command", () =
 
   for (const [arguments_, diagnostic] of invalidRequests) {
     assert.throws(
-      () => parsePresentationCaptureRequest(arguments_),
+      () => parseFixtureScreenshotRequest(arguments_),
       diagnostic,
       arguments_.join(" "),
     );

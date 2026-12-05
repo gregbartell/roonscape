@@ -50,7 +50,7 @@ stdlib, Renderer runtime libraries, Fontconfig, Xvfb, `xwininfo`, and
 
 Snapshots build with locked release (`-O3`) binaries and separate packaged
 resources; dependency compilation is shared sequentially. Both sources must
-match the maintained Presentation Snapshot and Display Configuration schemas.
+match the maintained Playback Snapshot and Configuration schemas.
 
 ## Profiles and workloads
 
@@ -69,12 +69,12 @@ Select focused subsets with `--workloads NAME,...`, `--resolution WIDTHxHEIGHT`
 | Workload             | Coverage                                                                         |
 | -------------------- | -------------------------------------------------------------------------------- |
 | `progress`           | Determinate progress and continuing local timing                                 |
-| `lyrics`             | Settled Synchronized Lyric Composition and adjacent Natural Cue Handoffs         |
-| `lyric-transitions`  | Entry and exit of Synchronized Lyric Composition, with an Intentional Blank      |
+| `lyrics`             | Settled Lyrics Layout and adjacent Natural Cue Handoffs                          |
+| `lyric-transitions`  | Entry and exit of Lyrics Layout, with a Blank Cue                                |
 | `replacements`       | Now Playing Transitions and replacements interrupted 100 ms apart                |
 | `activity`           | Starting activity, Idle, inactivity dimming, foreground pixel-shift, and return to Playing |
 | `static`             | Static Fixture Mode                                                              |
-| `reduced-animation`  | Lyric, Now Playing, and Presentation Status changes with reduced animation       |
+| `reduced-animation`  | Lyric, Now Playing Screen, and Status Indicator changes with reduced animation   |
 | `fresh-content`      | Unique artwork paths/revisions first published inside measurement                |
 | `reused-content`     | Alternating already-prepared artwork identities                                  |
 | `superseded-content` | Fresh replacements interrupted 10 ms apart, followed by a settled replacement    |

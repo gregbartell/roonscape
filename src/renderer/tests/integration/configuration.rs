@@ -5,22 +5,21 @@ use std::time::Duration;
 
 use roonscape_renderer::{
     OledProtectionConfiguration, load_oled_protection_configuration,
-    oled_protection_from_display_configuration,
+    oled_protection_from_configuration,
 };
 use serde_json::{Value, json};
 
 #[test]
 fn an_omitted_oled_protection_block_uses_defaults() {
-    let configuration = oled_protection_from_display_configuration(&fixture(
-        "display-configuration-default-oled-protection.json",
-    ))
-    .expect("Display Configuration without an OLED protection block should be valid");
+    let configuration =
+        oled_protection_from_configuration(&fixture("configuration-default-oled-protection.json"))
+            .expect("Configuration without an OLED protection block should be valid");
 
     assert_oled_protection_defaults(configuration);
 }
 
 #[test]
-fn a_missing_display_configuration_file_uses_oled_protection_defaults() {
+fn a_missing_configuration_file_uses_oled_protection_defaults() {
     let task_directory = tempfile::tempdir().expect("temporary directory should be available");
     let configuration =
         load_oled_protection_configuration(&task_directory.path().join("display.json"))
@@ -35,9 +34,9 @@ fn loads_all_oled_protection_settings_from_the_host_file() {
     let configuration_file = task_directory.path().join("display.json");
     fs::write(
         &configuration_file,
-        fixture("display-configuration-oled-protection.json"),
+        fixture("configuration-oled-protection.json"),
     )
-    .expect("test Display Configuration should be writable");
+    .expect("test Configuration should be writable");
 
     let configuration = load_oled_protection_configuration(&configuration_file)
         .expect("host OLED protection settings should load");
@@ -56,22 +55,22 @@ fn loads_all_oled_protection_settings_from_the_host_file() {
 }
 
 #[test]
-fn accepts_oled_protection_with_disabled_layout_mirroring() {
+fn accepts_oled_protection_with_disabled_layout_flip() {
     let mut candidate = configured_display();
     candidate["oledProtection"]["layoutFlipDwellSeconds"] = Value::Null;
 
-    let configuration = oled_protection_from_display_configuration(&candidate.to_string())
+    let configuration = oled_protection_from_configuration(&candidate.to_string())
         .expect("null layout dwell should be valid");
     assert_eq!(configuration.layout_flip_dwell(), None);
 }
 
 #[test]
 fn accepts_whole_seconds_with_decimal_or_exponent_notation() {
-    let contents = fixture("display-configuration-oled-protection.json")
+    let contents = fixture("configuration-oled-protection.json")
         .replace(": 240,", ": 240.0,")
         .replace(": 45,", ": 4.5e1,")
         .replace(": 1200,", ": 1200.0,");
-    let configuration = oled_protection_from_display_configuration(&contents)
+    let configuration = oled_protection_from_configuration(&contents)
         .expect("whole seconds should be valid regardless of number notation");
 
     assert_eq!(
@@ -105,7 +104,7 @@ fn rejects_oled_protection_outside_the_shared_contract() {
         let mut candidate = configured_display();
         candidate["oledProtection"][key] = value;
         assert!(
-            oled_protection_from_display_configuration(&candidate.to_string()).is_err(),
+            oled_protection_from_configuration(&candidate.to_string()).is_err(),
             "unexpectedly accepted {candidate}",
         );
     }
@@ -115,11 +114,11 @@ fn rejects_oled_protection_outside_the_shared_contract() {
 fn rejects_unknown_top_level_fields() {
     let mut candidate = configured_display();
     candidate["unknownSetting"] = json!(true);
-    assert!(oled_protection_from_display_configuration(&candidate.to_string()).is_err());
+    assert!(oled_protection_from_configuration(&candidate.to_string()).is_err());
 }
 
 #[test]
-fn the_renderer_warns_about_invalid_display_configuration_before_startup() {
+fn the_renderer_warns_about_invalid_configuration_before_startup() {
     let task_directory = tempfile::tempdir().expect("temporary directory should be available");
     let configuration_file = task_directory.path().join("display.json");
     fs::write(&configuration_file, r#"{"oledProtection":{}}"#).unwrap();
@@ -133,7 +132,7 @@ fn the_renderer_warns_about_invalid_display_configuration_before_startup() {
     let stderr = String::from_utf8(output.stderr).unwrap();
 
     assert!(
-        stderr.contains("Display Configuration violates the schema:"),
+        stderr.contains("Configuration violates the schema:"),
         "{stderr}"
     );
     assert!(
@@ -151,19 +150,19 @@ fn requires_a_boolean_lyrics_preference() {
     for enabled in [json!(true), json!(false)] {
         let mut configuration = configured_display();
         configuration["lyricsEnabled"] = enabled;
-        assert!(oled_protection_from_display_configuration(&configuration.to_string()).is_ok());
+        assert!(oled_protection_from_configuration(&configuration.to_string()).is_ok());
     }
     for invalid in [Value::Null, json!("true"), json!(1)] {
         let mut configuration = configured_display();
         configuration["lyricsEnabled"] = invalid;
-        assert!(oled_protection_from_display_configuration(&configuration.to_string()).is_err());
+        assert!(oled_protection_from_configuration(&configuration.to_string()).is_err());
     }
     let mut configuration = configured_display();
     configuration
         .as_object_mut()
         .unwrap()
         .remove("lyricsEnabled");
-    assert!(oled_protection_from_display_configuration(&configuration.to_string()).is_err());
+    assert!(oled_protection_from_configuration(&configuration.to_string()).is_err());
 }
 
 fn assert_oled_protection_defaults(settings: OledProtectionConfiguration) {
@@ -175,13 +174,12 @@ fn assert_oled_protection_defaults(settings: OledProtectionConfiguration) {
 }
 
 fn configured_display() -> Value {
-    serde_json::from_str(&fixture("display-configuration-oled-protection.json")).unwrap()
+    serde_json::from_str(&fixture("configuration-oled-protection.json")).unwrap()
 }
 
 fn fixture(name: &str) -> String {
     let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../shared/fixtures")
         .join(name);
-    fs::read_to_string(fixture_path)
-        .expect("shared Display Configuration fixture should be readable")
+    fs::read_to_string(fixture_path).expect("shared Configuration fixture should be readable")
 }

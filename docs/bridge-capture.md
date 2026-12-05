@@ -1,7 +1,7 @@
-# Bridge Diagnostic Capture
+# Bridge Capture
 
-Bridge Diagnostic Capture retains a chronology of decoded messages received
-from Roon and Presentation Snapshots published by the RoonScape Bridge. It is
+Bridge Capture retains a chronology of decoded messages received
+from Roon and Playback Snapshots published by the Bridge. It is
 disabled by default. Enable it explicitly when launching Live Mode:
 
 ```sh
@@ -9,7 +9,7 @@ disabled by default. Enable it explicitly when launching Live Mode:
 ```
 
 In a source checkout, use `./src/launcher/roonscape` after building. These
-operational flags are invocation-only: they are not Display Configuration,
+operational flags are invocation-only: they are not Configuration,
 interactive setup choices, or Renderer options. They cannot accompany
 `--setup`. Capture does not enable a disabled Lyric Feed, open any additional
 Roon connection, request additional state or artwork, or alter playback.
@@ -42,7 +42,7 @@ its `sessionId`, a `type`, and `data`. Record types are:
   available Roon server identity, and lifecycle state.
 - `inbound`: the same connection context and the complete SDK-decoded `message`,
   subject to secret redaction, artwork omission, and bounded recording limits.
-- `snapshot`: `snapshot` is the Presentation Snapshot actually published by
+- `snapshot`: `snapshot` is the Playback Snapshot actually published by
   the Bridge; `contributors` and `trigger` explain its diagnostic provenance.
 - `checkpoint`: retained local state and the latest previously captured
   publication, placed at the start of every file. This is not received Roon
@@ -71,7 +71,7 @@ the normalized snapshot or that the most recent message caused it.
 
 Checkpoints include accumulated ordinary zone state with its sources, the
 private Lyric Feed's accepted and pending context when active, any pending
-Presentation Snapshot, and the latest published snapshot with its contributors.
+Playback Snapshot, and the latest published snapshot with its contributors.
 The startup and disconnected states explicitly identify unavailable information;
 an observed subscription with `zones: []` means an observed empty baseline.
 The Lyric Feed similarly distinguishes no accepted lyric input, an observed

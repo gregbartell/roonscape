@@ -8,16 +8,16 @@ import {
   runMonitoredProcess,
 } from "./process-harness.mjs";
 import {
-  preflightPresentationCapturePlan,
+  preflightFixtureScreenshotPlan,
   groupCompatibleCaptures,
-} from "./presentation-capture-planning.mjs";
-import { executePresentationCapturePlan } from "./presentation-capture-execution.mjs";
-import { createControlledRendererSessionAdapter } from "./presentation-capture-renderer.mjs";
-import { publishPresentationCapture } from "./presentation-capture-publication.mjs";
+} from "./fixture-screenshot-planning.mjs";
+import { executeFixtureScreenshotPlan } from "./fixture-screenshot-execution.mjs";
+import { createControlledRendererSessionAdapter } from "./fixture-screenshot-renderer.mjs";
+import { publishFixtureScreenshot } from "./fixture-screenshot-publication.mjs";
 
-import { buildPresentationCapturePlan } from "./presentation-captures.mjs";
+import { buildFixtureScreenshotPlan } from "./fixture-screenshots.mjs";
 
-// A deliberately small CI sample: Now Playing, Full-field, and light palette,
+// A deliberately small CI sample: Now Playing, Status Screen, and light palette,
 // including both the minimum and normal windowed representative viewports.
 const ciSelection = [
   ["playing", "1280x720"],
@@ -27,7 +27,7 @@ const ciSelection = [
 ];
 
 function selectCaptures(scope, scenarios = []) {
-  const plan = buildPresentationCapturePlan();
+  const plan = buildFixtureScreenshotPlan();
   if (scope === "complete") return plan;
   const matrix = plan.filter(({ variant }) => variant === "matrix");
   if (scope === "ci-fallback") {
@@ -54,7 +54,7 @@ function selectCaptures(scope, scenarios = []) {
 }
 
 function listScopes() {
-  const plan = buildPresentationCapturePlan();
+  const plan = buildFixtureScreenshotPlan();
   const ciCaptures = selectCaptures("ci-fallback");
   console.log(
     JSON.stringify(
@@ -191,12 +191,12 @@ async function captureReview(options) {
           ? "complete host typography plus packaged fallback representative"
           : "host automatic";
     saveCaptureReport(directory, report);
-    const captures = await preflightPresentationCapturePlan(
+    const captures = await preflightFixtureScreenshotPlan(
       selected,
       { output: directory },
       { workingDirectory: root, environment },
     );
-    await executePresentationCapturePlan(
+    await executeFixtureScreenshotPlan(
       {
         captures,
         sessions: groupCompatibleCaptures(captures),
@@ -205,7 +205,7 @@ async function captureReview(options) {
       {
         sessionAdapter: createControlledRendererSessionAdapter({
           environment,
-          publishCapture: publishPresentationCapture,
+          publishCapture: publishFixtureScreenshot,
           signal: cancellation.signal,
         }),
         onCaptureStarted: ({ scenario, viewport }) =>

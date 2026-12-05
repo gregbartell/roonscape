@@ -1,9 +1,9 @@
 import {
   defaultOledProtection,
-  isDisplayConfiguration,
-  type DisplayConfigurationStore,
+  isConfiguration,
+  type ConfigurationStore,
   type OledProtectionConfiguration,
-} from "./display-configuration.js";
+} from "./configuration.js";
 
 export interface DiscoverableTrackedOutput {
   trackedOutputId: string;
@@ -11,21 +11,21 @@ export interface DiscoverableTrackedOutput {
   trackedZoneName: string;
 }
 
-interface DisplayConfigurationCommandDependencies {
-  configurationStore: DisplayConfigurationStore;
+interface ConfigurationCommandDependencies {
+  configurationStore: ConfigurationStore;
   discoverTrackedOutputs(): Promise<DiscoverableTrackedOutput[]>;
   writeLine(line: string): void;
 }
 
-export async function runDisplayConfigurationCommand(
+export async function runConfigurationCommand(
   arguments_: string[],
-  dependencies: DisplayConfigurationCommandDependencies,
+  dependencies: ConfigurationCommandDependencies,
 ): Promise<number> {
   const [command, ...operands] = arguments_;
 
   if (command === "list" && operands.length === 0) {
     const outputs = await dependencies.discoverTrackedOutputs();
-    dependencies.writeLine("TRACKED OUTPUT ID\tTRACKED OUTPUT\tTRACKED ZONE");
+    dependencies.writeLine("OUTPUT ID\tOUTPUT\tZONE");
     for (const output of outputs) {
       dependencies.writeLine(
         `${output.trackedOutputId}\t${output.trackedOutputName}\t${output.trackedZoneName}`,
@@ -40,7 +40,7 @@ export async function runDisplayConfigurationCommand(
       (output) => output.trackedOutputId === trackedOutputId,
     );
     if (trackedOutput === undefined) {
-      dependencies.writeLine(`Tracked Output not found: ${trackedOutputId}`);
+      dependencies.writeLine(`Output not found: ${trackedOutputId}`);
       return 1;
     }
     const existing = dependencies.configurationStore.load();
@@ -50,7 +50,7 @@ export async function runDisplayConfigurationCommand(
       trackedOutputName: trackedOutput.trackedOutputName,
       lyricsEnabled: existing?.lyricsEnabled ?? true,
     });
-    dependencies.writeLine(`Selected Tracked Output: ${trackedOutputId}`);
+    dependencies.writeLine(`Selected output: ${trackedOutputId}`);
     return 0;
   }
 
@@ -59,14 +59,14 @@ export async function runDisplayConfigurationCommand(
   }
 
   dependencies.writeLine(
-    "Usage: npm run configure -- list | select <tracked-output-id> | oled-protection [<grace-seconds> <dimmed-opacity> <pixel-shift-seconds> <layout-flip-dwell-seconds|off> <true|false>]",
+    "Usage: npm run configure -- list | select <output-id> | oled-protection [<grace-seconds> <dimmed-opacity> <pixel-shift-seconds> <layout-flip-dwell-seconds|off> <true|false>]",
   );
   return 2;
 }
 
 function configureOledProtection(
   operands: string[],
-  { configurationStore, writeLine }: DisplayConfigurationCommandDependencies,
+  { configurationStore, writeLine }: ConfigurationCommandDependencies,
 ): number {
   const existing = configurationStore.load();
   if (operands.length === 0) {
@@ -79,13 +79,13 @@ function configureOledProtection(
   const [grace, opacity, cadence, dwell, darkOnly] = operands;
   if (operands.length !== 5 || (darkOnly !== "true" && darkOnly !== "false")) {
     writeLine(
-      "OLED protection requires grace seconds, dimmed opacity, pixel-shift seconds, layout dwell seconds or off, and true or false for dark palette only.",
+      "OLED protection requires grace seconds, dimmed opacity, pixel-shift seconds, layout flip dwell seconds or off, and true or false for dark palette only.",
     );
     return 2;
   }
   if (existing === null) {
     writeLine(
-      "Run setup or select a Tracked Output before configuring OLED protection.",
+      "Run setup or select an output before configuring OLED protection.",
     );
     return 1;
   }
@@ -97,9 +97,9 @@ function configureOledProtection(
     darkPaletteOnly: darkOnly === "true",
   };
   const configuration = { ...existing, oledProtection };
-  if (!isDisplayConfiguration(configuration)) {
+  if (!isConfiguration(configuration)) {
     writeLine(
-      "Use positive whole seconds for grace, pixel-shift cadence, and layout dwell (or off), and a dimmed opacity greater than 0 and less than 1.",
+      "Use positive whole seconds for grace, pixel-shift cadence, and layout flip dwell (or off), and a dimmed opacity greater than 0 and less than 1.",
     );
     return 2;
   }
@@ -109,9 +109,9 @@ function configureOledProtection(
 }
 
 function describeOledProtection(settings: OledProtectionConfiguration): string {
-  const mirroring =
+  const layoutFlip =
     settings.layoutFlipDwellSeconds === null
       ? "off"
       : `dwell ${settings.layoutFlipDwellSeconds}s`;
-  return `OLED protection: dim after ${settings.inactivityGracePeriodSeconds}s, dimmed opacity ${settings.inactivityDimmedOpacity}, pixel shift every ${settings.pixelShiftCadenceSeconds}s, layout mirroring ${mirroring}, dark palette only ${settings.darkPaletteOnly}`;
+  return `OLED protection: dim after ${settings.inactivityGracePeriodSeconds}s, dimmed opacity ${settings.inactivityDimmedOpacity}, pixel shift every ${settings.pixelShiftCadenceSeconds}s, layout flip ${layoutFlip}, dark palette only ${settings.darkPaletteOnly}`;
 }

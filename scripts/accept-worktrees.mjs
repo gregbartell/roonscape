@@ -220,7 +220,7 @@ async function main() {
     // More scenarios in A keep useful native work running while B is cancelled.
     const reviewArgs = (scenarios) => [
       "run",
-      "review:presentations:built",
+      "review:screenshots:built",
       "--",
       "--output",
       evidence,

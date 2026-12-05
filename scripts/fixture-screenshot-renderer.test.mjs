@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { executePresentationCapturePlan } from "./presentation-capture-execution.mjs";
-import { publishPresentationCapture } from "./presentation-capture-publication.mjs";
-import { createControlledRendererSessionAdapter } from "./presentation-capture-renderer.mjs";
+import { executeFixtureScreenshotPlan } from "./fixture-screenshot-execution.mjs";
+import { publishFixtureScreenshot } from "./fixture-screenshot-publication.mjs";
+import { createControlledRendererSessionAdapter } from "./fixture-screenshot-renderer.mjs";
 import {
-  installPresentationCaptureFixtures,
-  presentationCapturePngHeader,
-} from "./presentation-capture-test-fixtures.mjs";
+  installFixtureScreenshotFixtures,
+  fixtureScreenshotPngHeader,
+} from "./fixture-screenshot-test-fixtures.mjs";
 
 test("controlled Renderer sessions reuse compatible captures and wait for painted readiness", async () => {
   const directory = await mkdtemp(
@@ -51,10 +51,10 @@ test("controlled Renderer sessions reuse compatible captures and wait for painte
   };
 
   try {
-    const completedPaths = await executePresentationCapturePlan(plan, {
+    const completedPaths = await executeFixtureScreenshotPlan(plan, {
       sessionAdapter: createControlledRendererSessionAdapter({
         environment,
-        publishCapture: publishPresentationCapture,
+        publishCapture: publishFixtureScreenshot,
         rendererExecutable: renderer,
       }),
     });
@@ -122,7 +122,7 @@ test("controlled Renderer session waits for slow artwork readiness with a privat
   };
 
   try {
-    await executePresentationCapturePlan(
+    await executeFixtureScreenshotPlan(
       { captures: [capture], sessions: [[capture]] },
       {
         sessionAdapter: createControlledRendererSessionAdapter({
@@ -131,7 +131,7 @@ test("controlled Renderer session waits for slow artwork readiness with a privat
             // Painting can outlast the generic five-second process wait.
             ROONSCAPE_CAPTURE_TEST_PAINT_DELAY_MS: "6000",
           },
-          publishCapture: publishPresentationCapture,
+          publishCapture: publishFixtureScreenshot,
           rendererExecutable: renderer,
         }),
       },
@@ -159,9 +159,9 @@ async function installRendererSessionFixture(directory, logStyle) {
   await mkdir(pngDirectory);
   await writeFile(
     path.join(pngDirectory, "1280x720.png"),
-    presentationCapturePngHeader(1280, 720),
+    fixtureScreenshotPngHeader(1280, 720),
   );
-  const { renderer } = await installPresentationCaptureFixtures(binDirectory);
+  const { renderer } = await installFixtureScreenshotFixtures(binDirectory);
   return {
     environment: {
       ...process.env,
@@ -186,7 +186,7 @@ test(
     const { installFixtureWorktree } =
       await import("./native-session-test-fixtures.mjs");
     const { runControlledRendererSession } =
-      await import("./presentation-capture-renderer.mjs");
+      await import("./fixture-screenshot-renderer.mjs");
     const { assertProcessRunning } = await import("./process-harness.mjs");
     const { createScratchDirectory } = await import("./scratch-root.mjs");
     const directory = await createScratchDirectory("task.");
@@ -255,7 +255,7 @@ test(
         environment: conflictingEnvironment,
         signal: AbortSignal.any([controller.signal, context.signal]),
         publishCapture: async (request) => {
-          await publishPresentationCapture(request);
+          await publishFixtureScreenshot(request);
           firstReady.resolve();
           await secondReady.promise;
           controller.abort(new Error("cancel first native capture"));
@@ -275,7 +275,7 @@ test(
         environment: conflictingEnvironment,
         publishCapture: async (request) => {
           await firstReady.promise;
-          await publishPresentationCapture(request);
+          await publishFixtureScreenshot(request);
           secondReady.resolve();
           await cancellationComplete.promise;
         },

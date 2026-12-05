@@ -18,8 +18,8 @@ import {
 } from "./process-harness.mjs";
 
 import { createNativeSession } from "./native-session.mjs";
-import { runControlledRendererSession } from "./presentation-capture-renderer.mjs";
-import { publishPresentationCapture } from "./presentation-capture-publication.mjs";
+import { runControlledRendererSession } from "./fixture-screenshot-renderer.mjs";
+import { publishFixtureScreenshot } from "./fixture-screenshot-publication.mjs";
 
 const executeFile = promisify(execFile);
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -56,7 +56,7 @@ test("artwork retains its pixels across repeated composition changes and source 
 
   try {
     await runControlledRendererSession(captures, {
-      publishCapture: publishPresentationCapture,
+      publishCapture: publishFixtureScreenshot,
     });
     const images = await Promise.all(
       captures.map(({ finalCapturePath }) => readFile(finalCapturePath)),

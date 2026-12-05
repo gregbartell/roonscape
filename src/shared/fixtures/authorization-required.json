@@ -1,7 +1,7 @@
 {
   "schemaVersion": 4,
   "revision": 0,
-  "availability": "pairingRequired",
+  "availability": "authorizationRequired",
   "playback": null,
   "trackedOutput": null,
   "trackedZone": null,

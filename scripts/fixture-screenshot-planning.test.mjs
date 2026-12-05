@@ -5,16 +5,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { parsePresentationCaptureRequest } from "./presentation-capture-options.mjs";
-import { planPresentationCaptures } from "./presentation-capture-planning.mjs";
-import { installPresentationCaptureFixtures } from "./presentation-capture-test-fixtures.mjs";
+import { parseFixtureScreenshotRequest } from "./fixture-screenshot-options.mjs";
+import { planFixtureScreenshots } from "./fixture-screenshot-planning.mjs";
+import { installFixtureScreenshotFixtures } from "./fixture-screenshot-test-fixtures.mjs";
 
 test("preflight resolves the complete request and aggregates applicable failures", async () => {
   const workingDirectory = await mkdtemp(
     path.join(tmpdir(), "roonscape-planning-test."),
   );
   await writeFile(path.join(workingDirectory, "captures"), "not a directory");
-  const request = parsePresentationCaptureRequest([
+  const request = parseFixtureScreenshotRequest([
     "--scenario",
     "playing",
     "--output",
@@ -23,7 +23,7 @@ test("preflight resolves the complete request and aggregates applicable failures
 
   try {
     await assert.rejects(
-      planPresentationCaptures(request, {
+      planFixtureScreenshots(request, {
         workingDirectory,
         environment: { ...process.env, PATH: "" },
       }),
@@ -53,8 +53,8 @@ test("preflights and groups the complete maintained capture plan", async () => {
   const environment = await captureEnvironment(workingDirectory);
 
   try {
-    const plan = await planPresentationCaptures(
-      parsePresentationCaptureRequest([
+    const plan = await planFixtureScreenshots(
+      parseFixtureScreenshotRequest([
         "--profile",
         "visual-acceptance",
         "--output",
@@ -93,8 +93,8 @@ test("preflights custom artwork only for compatible Fixture Scenarios", async ()
 
   try {
     await assert.rejects(
-      planPresentationCaptures(
-        parsePresentationCaptureRequest([
+      planFixtureScreenshots(
+        parseFixtureScreenshotRequest([
           "--scenario",
           "idle",
           "--artwork",
@@ -105,8 +105,8 @@ test("preflights custom artwork only for compatible Fixture Scenarios", async ()
       /--artwork is incompatible with Fixture Scenario idle/,
     );
 
-    const plan = await planPresentationCaptures(
-      parsePresentationCaptureRequest([
+    const plan = await planFixtureScreenshots(
+      parseFixtureScreenshotRequest([
         "--all",
         "--artwork",
         artworkPath,
@@ -178,8 +178,8 @@ test("rejects unusable custom artwork before Renderer work", async () => {
       [directoryArtwork, /is not a file/],
     ]) {
       await assert.rejects(
-        planPresentationCaptures(
-          parsePresentationCaptureRequest([
+        planFixtureScreenshots(
+          parseFixtureScreenshotRequest([
             "--scenario",
             "playing",
             "--artwork",
@@ -204,7 +204,7 @@ test("rejects every destination collision before Renderer work", async () => {
   await mkdir(outputDirectory);
   await writeFile(path.join(outputDirectory, "1280x720--playing.png"), "old");
   await writeFile(path.join(outputDirectory, "1920x1080--playing.png"), "old");
-  const request = parsePresentationCaptureRequest([
+  const request = parseFixtureScreenshotRequest([
     "--scenario",
     "playing",
     "--output",
@@ -217,7 +217,7 @@ test("rejects every destination collision before Renderer work", async () => {
 
   try {
     await assert.rejects(
-      planPresentationCaptures(request, { workingDirectory, environment }),
+      planFixtureScreenshots(request, { workingDirectory, environment }),
       (error) => {
         assert.match(error.message, /destination files already exist:/);
         assert.match(error.message, /1280x720--playing\.png/);
@@ -233,7 +233,7 @@ test("rejects every destination collision before Renderer work", async () => {
     await rm(firstDestination);
     await mkdir(firstDestination);
     await assert.rejects(
-      planPresentationCaptures(
+      planFixtureScreenshots(
         { ...request, overwrite: true },
         { workingDirectory, environment },
       ),
@@ -246,7 +246,7 @@ test("rejects every destination collision before Renderer work", async () => {
 
 async function captureEnvironment(workingDirectory) {
   const binDirectory = path.join(workingDirectory, "bin");
-  await installPresentationCaptureFixtures(binDirectory);
+  await installFixtureScreenshotFixtures(binDirectory);
   return {
     ...process.env,
     PATH: `${binDirectory}${path.delimiter}${process.env.PATH ?? ""}`,

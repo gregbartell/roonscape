@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    FullFieldLayout, NowPlayingLayout, NowPlayingPresentation, Presentation, PresentationPalette,
-    PresentationStatus, PresentationStatusEmphasis,
+    NowPlayingLayout, NowPlayingPresentation, Presentation, PresentationPalette, StatusIndicator,
+    StatusIndicatorEmphasis, StatusScreenLayout,
 };
 
 use crate::lyric_motion::LyricFrame;
@@ -19,7 +19,7 @@ pub(crate) struct Foreground<'a> {
     pub animated: bool,
     pub opacity: f32,
     pub lyric_opacity: f32,
-    pub status: PresentationStatus,
+    pub status: StatusIndicator,
     pub status_opacity: f32,
     pub timing_opacity: f32,
     pub timing_lowering: f32,
@@ -56,12 +56,12 @@ pub(crate) fn foreground<'window>(
             );
             now_playing(scene, content, presentation, &layout, progress, frame, clip);
         }
-        (PreparedContent::FullField(content), Presentation::FullField(presentation)) => {
-            let layout = FullFieldLayout::for_viewport(prepared.viewport);
+        (PreparedContent::StatusScreen(content), Presentation::StatusScreen(presentation)) => {
+            let layout = StatusScreenLayout::for_viewport(prepared.viewport);
             for text in &content.text {
                 text_at(scene, text, 0.0, 0.0, frame.palette, frame.opacity, clip);
             }
-            let top = layout.presentation_status_slot.top_viewport_y_px;
+            let top = layout.status_indicator_slot.top_viewport_y_px;
             solid(
                 scene,
                 Rect::new(
@@ -130,7 +130,7 @@ fn now_playing<'window>(
             rail,
             layout
                 .artwork_field_anchors
-                .presentation_status_top_viewport_y_px as f32,
+                .status_indicator_top_viewport_y_px as f32,
             frame,
             1.0,
             clip,
@@ -512,8 +512,8 @@ fn status<'window>(
 ) {
     let status = frame.status;
     let rgb = match status.emphasis {
-        PresentationStatusEmphasis::FullAccent => frame.palette.accent,
-        PresentationStatusEmphasis::MutedAccent => frame.palette.status_muted_accent,
+        StatusIndicatorEmphasis::FullAccent => frame.palette.accent,
+        StatusIndicatorEmphasis::MutedAccent => frame.palette.status_muted_accent,
     };
     let size = prepared.layout.symbol_size_px as f32;
     let bounds = Rect::new(x, y, size, size);

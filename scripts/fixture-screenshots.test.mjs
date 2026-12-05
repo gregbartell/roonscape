@@ -8,11 +8,11 @@ import { promisify } from "node:util";
 import test from "node:test";
 
 import {
-  buildPresentationCapturePlan,
+  buildFixtureScreenshotPlan,
   listFixtureScenarios,
-  selectFocusedPresentationCapture,
-} from "./presentation-captures.mjs";
-import { validatePresentationCaptureSnapshot } from "./presentation-snapshot.mjs";
+  selectFocusedFixtureScreenshot,
+} from "./fixture-screenshots.mjs";
+import { validateFixtureScreenshotSnapshot } from "./playback-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = new URL("..", import.meta.url);
@@ -39,7 +39,7 @@ const REQUIRED_SCENARIOS = [
   "loading-with-content",
   "loading-without-content",
   "idle",
-  "pairing-required",
+  "authorization-required",
   "disconnected",
   "output-unavailable",
   "playing-without-content",
@@ -55,7 +55,7 @@ const REQUIRED_SCENARIOS = [
   "light-artwork",
 ];
 
-test("Presentation Capture enforces shared Presentation Snapshot limits", async () => {
+test("Fixture Screenshot enforces shared Playback Snapshot limits", async () => {
   const snapshot = JSON.parse(
     await readFile(
       new URL("../src/shared/fixtures/playing.json", import.meta.url),
@@ -65,20 +65,20 @@ test("Presentation Capture enforces shared Presentation Snapshot limits", async 
   const oversizedTitle = structuredClone(snapshot);
   oversizedTitle.nowPlaying.title = "🌌".repeat(1_025);
   await assert.rejects(
-    validatePresentationCaptureSnapshot(oversizedTitle),
-    /Invalid presentation snapshot/,
+    validateFixtureScreenshotSnapshot(oversizedTitle),
+    /Invalid playback snapshot/,
   );
 
   const oversizedMessage = structuredClone(snapshot);
   oversizedMessage.artwork.path = "x".repeat(64 * 1024);
   await assert.rejects(
-    validatePresentationCaptureSnapshot(oversizedMessage),
+    validateFixtureScreenshotSnapshot(oversizedMessage),
     /Snapshot exceeds 64 KiB/,
   );
 });
 
 test("plans every maintained Fixture Scenario at every representative viewport", () => {
-  const plan = buildPresentationCapturePlan();
+  const plan = buildFixtureScreenshotPlan();
 
   for (const viewport of REPRESENTATIVE_VIEWPORTS) {
     const captures = plan.filter(
@@ -119,7 +119,7 @@ test("derives the maintained matrix from the Fixture Scenario catalog", async ()
     ];
     await writeFile(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
 
-    const plan = buildPresentationCapturePlan({ catalogPath });
+    const plan = buildFixtureScreenshotPlan({ catalogPath });
     for (const viewport of REPRESENTATIVE_VIEWPORTS) {
       assert.deepEqual(
         plan
@@ -137,7 +137,7 @@ test("derives the maintained matrix from the Fixture Scenario catalog", async ()
 });
 
 test("plans typography, diagnostics, progress, and palette representatives", async () => {
-  const representatives = buildPresentationCapturePlan().filter(
+  const representatives = buildFixtureScreenshotPlan().filter(
     ({ variant }) => variant === "representative",
   );
   const at1280 = representatives.filter(
@@ -204,19 +204,19 @@ test("lists stable Fixture Scenario identifiers without launching tools", () => 
 });
 
 test("focused selection is exact and unambiguous", () => {
-  const plan = buildPresentationCapturePlan();
+  const plan = buildFixtureScreenshotPlan();
   assert.equal(
-    selectFocusedPresentationCapture(plan, "playing").fileName,
+    selectFocusedFixtureScreenshot(plan, "playing").fileName,
     "3840x2160--playing.png",
   );
   assert.throws(
-    () => selectFocusedPresentationCapture(plan, "not-maintained"),
+    () => selectFocusedFixtureScreenshot(plan, "not-maintained"),
     /unknown Fixture Scenario identifier/,
   );
   assert.throws(
     () =>
-      selectFocusedPresentationCapture(
-        [...plan, selectFocusedPresentationCapture(plan, "playing")],
+      selectFocusedFixtureScreenshot(
+        [...plan, selectFocusedFixtureScreenshot(plan, "playing")],
         "playing",
       ),
     /ambiguous Fixture Scenario identifier/,
@@ -245,7 +245,7 @@ test("capture command wires valid extensionless artwork through the native pipel
     const { stdout, stderr } = await execFileAsync(
       process.execPath,
       [
-        path.join(repositoryRoot.pathname, "scripts/capture-presentations.mjs"),
+        path.join(repositoryRoot.pathname, "scripts/capture-screenshots.mjs"),
         "--scenario",
         "playing",
         "--artwork",

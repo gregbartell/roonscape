@@ -9,7 +9,7 @@ use roonscape_renderer::{
 
 #[test]
 fn selects_now_playing_title_and_supporting_faces_independently() {
-    for (families, expected_title, expected_full_field) in [
+    for (families, expected_title, expected_status_screen) in [
         (
             ["Sitka Display", "Palatino Linotype", "Segoe UI"].as_slice(),
             NowPlayingTitleFace::Preferred,
@@ -41,11 +41,11 @@ fn selects_now_playing_title_and_supporting_faces_independently() {
         );
         assert_eq!(
             (
-                selection.full_field_editorial_family(),
-                selection.full_field_utility_family(),
+                selection.status_screen_editorial_family(),
+                selection.status_screen_utility_family(),
             ),
-            expected_full_field,
-            "Full-field typography should preserve its existing pair selection"
+            expected_status_screen,
+            "Status Screen typography should preserve its existing pair selection"
         );
     }
 }

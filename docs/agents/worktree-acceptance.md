@@ -28,7 +28,7 @@ npm run accept:worktrees -- /absolute/worktree-a /absolute/worktree-b
 See [`scripts/accept-worktrees.mjs`](../../scripts/accept-worktrees.mjs) for
 the exact sequence: it runs `dev:prepare` in both worktrees, starts an isolated
 headless Idle sentinel in A, runs concurrent `npm run verify -- --design` in A
-and B, runs concurrent focused `review:presentations:built` captures, cancels
+and B, runs concurrent focused `review:screenshots:built` captures, cancels
 B's review CLI with SIGTERM (asserting exit `130` within 5 seconds and bounded
 cleanup while A and the sentinel finish undisturbed), and verifies resource
 removal.

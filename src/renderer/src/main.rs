@@ -21,7 +21,7 @@ use std::process::ExitCode;
 
 use roonscape_renderer::{
     NowPlayingTitleFace, OledProtectionConfiguration, PresentationBehavior, Viewport,
-    display_configuration_file_path, load_oled_protection_configuration,
+    configuration_file_path, load_oled_protection_configuration,
 };
 
 #[derive(Clone, Copy)]
@@ -40,7 +40,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("RoonScape Renderer: {error}");
+            eprintln!("Renderer: {error}");
             ExitCode::FAILURE
         }
     }
@@ -132,7 +132,7 @@ fn parse_capture_viewport(value: &str) -> Result<Viewport, Box<dyn Error>> {
 fn configuration_file_from_arguments() -> Result<PathBuf, Box<dyn Error>> {
     let mut arguments = env::args_os().skip(1);
     match (arguments.next(), arguments.next(), arguments.next()) {
-        (None, None, None) => Ok(display_configuration_file_path()?),
+        (None, None, None) => Ok(configuration_file_path()?),
         (Some(option), Some(configuration_file), None)
             if option == "--config" && !configuration_file.is_empty() =>
         {
@@ -140,7 +140,7 @@ fn configuration_file_from_arguments() -> Result<PathBuf, Box<dyn Error>> {
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "RoonScape Renderer accepts only a launcher-provided --config PATH",
+            "Renderer accepts only a launcher-provided --config PATH",
         )
         .into()),
     }
@@ -151,7 +151,7 @@ fn host_oled_protection_configuration(configuration_file: &Path) -> OledProtecti
     match configuration {
         Ok(configuration) => configuration,
         Err(error) => {
-            eprintln!("RoonScape Renderer: {error}. Using default OLED protection settings.");
+            eprintln!("Renderer: {error}. Using default OLED protection settings.");
             OledProtectionConfiguration::default()
         }
     }

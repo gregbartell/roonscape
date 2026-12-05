@@ -3,10 +3,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const fixtureDirectory = fileURLToPath(
-  new URL("test-fixtures/presentation-capture", import.meta.url),
+  new URL("test-fixtures/fixture-screenshot", import.meta.url),
 );
 
-export async function installPresentationCaptureFixtures(binDirectory) {
+export async function installFixtureScreenshotFixtures(binDirectory) {
   await mkdir(binDirectory, { recursive: true });
   const renderer = path.join(binDirectory, "roonscape-renderer");
   await Promise.all(
@@ -24,7 +24,7 @@ export async function installPresentationCaptureFixtures(binDirectory) {
   return { renderer };
 }
 
-export function presentationCapturePngHeader(width, height) {
+export function fixtureScreenshotPngHeader(width, height) {
   const header = Buffer.alloc(33);
   Buffer.from("89504e470d0a1a0a", "hex").copy(header);
   header.writeUInt32BE(13, 8);

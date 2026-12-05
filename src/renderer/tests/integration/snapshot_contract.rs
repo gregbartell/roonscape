@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use roonscape_renderer::{Availability, Playback, parse_snapshot};
+use roonscape_renderer::{Playback, RoonAvailability, parse_snapshot};
 use serde_json::Value;
 
 #[test]
@@ -73,7 +73,7 @@ fn parses_the_shared_playing_fixture_as_a_complete_snapshot() {
 
     assert_eq!(snapshot.schema_version, 4);
     assert_eq!(snapshot.revision, 7);
-    assert_eq!(snapshot.availability, Availability::Available);
+    assert_eq!(snapshot.availability, RoonAvailability::Available);
     assert_eq!(snapshot.playback, Some(Playback::Playing));
     assert_eq!(
         snapshot
@@ -314,9 +314,15 @@ fn rejects_the_shared_invalid_fixture() {
 #[test]
 fn parses_every_shared_unavailable_fixture_without_stale_content() {
     let fixtures = [
-        ("pairing-required.json", Availability::PairingRequired),
-        ("disconnected.json", Availability::Disconnected),
-        ("output-unavailable.json", Availability::OutputUnavailable),
+        (
+            "authorization-required.json",
+            RoonAvailability::AuthorizationRequired,
+        ),
+        ("disconnected.json", RoonAvailability::Disconnected),
+        (
+            "output-unavailable.json",
+            RoonAvailability::OutputUnavailable,
+        ),
     ];
 
     for (fixture_name, availability) in fixtures {
@@ -330,7 +336,7 @@ fn parses_every_shared_unavailable_fixture_without_stale_content() {
                 .tracked_output
                 .as_ref()
                 .map(|output| output.name.as_str()),
-            (availability == Availability::OutputUnavailable).then_some("Speaker System")
+            (availability == RoonAvailability::OutputUnavailable).then_some("Speaker System")
         );
         assert_eq!(snapshot.tracked_zone, None);
         assert_eq!(snapshot.now_playing, None);
@@ -355,7 +361,7 @@ fn parses_every_shared_playback_state_with_truthful_now_playing() {
         let fixture = support::fixture(fixture_name);
         let snapshot = parse_snapshot(&fixture).expect("playback fixture should be valid");
 
-        assert_eq!(snapshot.availability, Availability::Available);
+        assert_eq!(snapshot.availability, RoonAvailability::Available);
         assert_eq!(snapshot.playback, Some(playback));
         assert_eq!(snapshot.now_playing.is_some(), has_now_playing);
         assert_eq!(snapshot.timing.is_some(), has_progress);

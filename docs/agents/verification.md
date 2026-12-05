@@ -88,7 +88,7 @@ verification-tool, or capture-tool changes.
 runs `npm run check`. Adding `-- --design` also runs `npm run test:design`.
 Select `--design` from the change scope; `verify` does not infer it from Git
 history. Build directories stay pinned to this worktree's `target`, and private
-home/XDG trees keep personal Display Configuration and Roon Authorization
+home/XDG trees keep personal Configuration and Roon Authorization
 untouched.
 
 ### Agent execution permissions

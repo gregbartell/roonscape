@@ -14,10 +14,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gtk::prelude::*;
 use roonscape_renderer::{
-    Availability, CaptureControl, CaptureControlEvent, ConnectionState, FixtureNavigation,
-    FramePacing, PaintedFixtureSelection, Presentation, PresentationBehavior, PresentationState,
+    CaptureControl, CaptureControlEvent, ConnectionState, FixtureNavigation, FramePacing,
+    PaintedFixtureSelection, Presentation, PresentationBehavior, PresentationState,
     PresentationTime, PresentationUpdate, RendererAction, RendererKey, RendererKeyboard,
-    SnapshotEvent, SnapshotSubscription, Viewport, classify_presentation_update,
+    RoonAvailability, SnapshotEvent, SnapshotSubscription, Viewport, classify_presentation_update,
     register_packaged_fallback_fonts, select_capture_typography, select_typography,
 };
 
@@ -559,7 +559,7 @@ impl Runtime<'_> {
             && let (Presentation::NowPlaying(value), Presentation::NowPlaying(old)) =
                 (&mut presentation, &self.rendered)
         {
-            value.orientation = old.orientation;
+            value.layout_flip = old.layout_flip;
             value.title.clone_from(&old.title);
             value.artist.clone_from(&old.artist);
             value.album.clone_from(&old.album);
@@ -640,14 +640,13 @@ impl Runtime<'_> {
             let continuous = match &presentation {
                 Presentation::NowPlaying(value) => {
                     value.activity.is_some()
-                        || value.status.motion
-                            != roonscape_renderer::PresentationStatusMotion::Static
+                        || value.status.motion != roonscape_renderer::StatusIndicatorMotion::Static
                         || (value.status.symbol
-                            == roonscape_renderer::PresentationStatusSymbol::Playing
+                            == roonscape_renderer::StatusIndicatorSymbol::Playing
                             && value.progress.as_ref().is_some_and(|p| p.fraction < 1.0))
                 }
-                Presentation::FullField(value) => {
-                    value.status.motion != roonscape_renderer::PresentationStatusMotion::Static
+                Presentation::StatusScreen(value) => {
+                    value.status.motion != roonscape_renderer::StatusIndicatorMotion::Static
                 }
             };
             self.motion = animated && (continuous || view.active(now));
@@ -701,11 +700,11 @@ impl Runtime<'_> {
                         self.state.update(*snapshot, time)
                     };
                     if let Err(error) = result {
-                        eprintln!("RoonScape Renderer: {error}");
-                    } else if availability != Availability::Available
+                        eprintln!("Renderer: {error}");
+                    } else if availability != RoonAvailability::Available
                         && let Some(view) = &mut self.view
                     {
-                        view.observe_full_field();
+                        view.observe_status_screen();
                     }
                 }
                 SnapshotEvent::ConnectionChanged(connection) => {
@@ -715,12 +714,12 @@ impl Runtime<'_> {
                     if connection == ConnectionState::Disconnected {
                         self.state.disconnect(now);
                         if let Some(view) = &mut self.view {
-                            view.observe_full_field();
+                            view.observe_status_screen();
                         }
                     }
                 }
                 SnapshotEvent::RevisionRejected { incoming, accepted } => eprintln!(
-                    "RoonScape Renderer: ignored presentation revision {incoming}; current revision is {accepted}"
+                    "Renderer: ignored presentation revision {incoming}; current revision is {accepted}"
                 ),
             }
         }
@@ -927,7 +926,7 @@ impl WindowEvents for Runtime<'_> {
                     Ok(true) => self.reported_lyrics = Some(revision),
                     Ok(false) => {}
                     Err(error) => {
-                        eprintln!("RoonScape Renderer: could not report visible lyrics: {error}")
+                        eprintln!("Renderer: could not report visible lyrics: {error}")
                     }
                 }
             }

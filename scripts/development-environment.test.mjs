@@ -27,7 +27,7 @@ test("diagnosis reports complete readiness without changing the worktree or pers
   const result = fixture.run("diagnose");
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /Automated checks: ready/);
-  assert.match(result.stdout, /Packaged-fallback Presentation Captures: ready/);
+  assert.match(result.stdout, /Packaged-fallback Fixture Screenshots: ready/);
   assert.match(result.stdout, /Complete typography\/profile: ready/);
   assert.deepEqual(contents(fixture.root), before);
 });
@@ -249,7 +249,7 @@ test("missing host fonts limit typography without blocking preparation or fallba
   const result = fixture.run("prepare");
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /Automated checks: ready/);
-  assert.match(result.stdout, /Packaged-fallback Presentation Captures: ready/);
+  assert.match(result.stdout, /Packaged-fallback Fixture Screenshots: ready/);
   assert.match(result.stdout, /Complete typography\/profile: unavailable/);
   assert.match(result.stdout, /Host font Sitka Display unavailable/);
   assert.match(result.stdout, /Host font Palatino Linotype unavailable/);

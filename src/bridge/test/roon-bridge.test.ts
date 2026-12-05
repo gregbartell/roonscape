@@ -25,14 +25,11 @@ import type {
 } from "../src/lyric-feed.js";
 import { trackedNowPlaying } from "../src/lyric-feed.js";
 import type {
-  DisplayConfiguration,
-  DisplayConfigurationStore,
-} from "../src/display-configuration.js";
+  Configuration,
+  ConfigurationStore,
+} from "../src/configuration.js";
 import { assertSnapshotPublishable } from "../src/fixture-publisher.js";
-import {
-  type PresentationSnapshot,
-  validateSnapshot,
-} from "../src/snapshot.js";
+import { type PlaybackSnapshot, validateSnapshot } from "../src/snapshot.js";
 import { parseSynchronizedLyrics } from "../src/synchronized-lyrics.js";
 
 interface RoonBoundary {
@@ -55,18 +52,18 @@ interface RoonBoundary {
   runNextArtworkRetry(): void;
   resolveImage(contentType: string, image: Buffer): void;
   resolveImageRequest(index: number, contentType: string, image: Buffer): void;
-  snapshots: PresentationSnapshot[];
+  snapshots: PlaybackSnapshot[];
   statusUpdates: Array<{ message: string; isError: boolean }>;
   publicationDiagnostics: string[];
-  savedConfigurations: DisplayConfiguration[];
-  displayConfigurationStore: DisplayConfigurationStore;
-  currentSnapshot(): PresentationSnapshot;
+  savedConfigurations: Configuration[];
+  configurationStore: ConfigurationStore;
+  currentSnapshot(): PlaybackSnapshot;
   lyricsVisible(revision: number): void;
   stop(): Promise<void>;
 }
 
 function createRoonBoundary(
-  configuredOutput?: string | DisplayConfiguration,
+  configuredOutput?: string | Configuration,
   artworkFiles: ArtworkFiles = unusedArtworkFiles(),
   now: () => Date = () => new Date("2026-08-15T19:20:00Z"),
   createLyricFeedConnection?: LyricFeedConnectionFactory,
@@ -76,10 +73,10 @@ function createRoonBoundary(
   let zoneListener:
     | ((response: RoonZoneSubscriptionResponse, event: RoonZoneEvent) => void)
     | undefined;
-  const snapshots: PresentationSnapshot[] = [];
+  const snapshots: PlaybackSnapshot[] = [];
   const statusUpdates: Array<{ message: string; isError: boolean }> = [];
   const publicationDiagnostics: string[] = [];
-  const savedConfigurations: DisplayConfiguration[] = [];
+  const savedConfigurations: Configuration[] = [];
   const imageRequests: RoonBoundary["imageRequests"] = [];
   const imageCallbacks: Array<
     (error: string | false, contentType?: string, image?: Buffer) => void
@@ -92,7 +89,7 @@ function createRoonBoundary(
       persistedState = state;
     },
   };
-  let displayConfiguration =
+  let persistedConfiguration =
     typeof configuredOutput === "string"
       ? {
           trackedOutputId: configuredOutput,
@@ -100,10 +97,10 @@ function createRoonBoundary(
           lyricsEnabled: true,
         }
       : (configuredOutput ?? null);
-  const displayConfigurationStore: DisplayConfigurationStore = {
-    load: () => displayConfiguration,
+  const configurationStore: ConfigurationStore = {
+    load: () => persistedConfiguration,
     save: (configuration) => {
-      displayConfiguration = configuration;
+      persistedConfiguration = configuration;
       savedConfigurations.push(configuration);
     },
   };
@@ -145,7 +142,7 @@ function createRoonBoundary(
   const bridge = startRoonBridge({
     authorizationStore,
     artworkFiles,
-    displayConfigurationStore,
+    configurationStore,
     createRoonServices: (options) => {
       capturedOptions = options;
       return {
@@ -211,7 +208,7 @@ function createRoonBoundary(
     statusUpdates,
     publicationDiagnostics,
     savedConfigurations,
-    displayConfigurationStore,
+    configurationStore,
     currentSnapshot: () => bridge.currentSnapshot(),
     lyricsVisible: (revision) => bridge.lyricsVisible(revision),
     stop: () => bridge.stop(),
@@ -430,7 +427,7 @@ function unusedArtworkFiles(): ArtworkFiles {
 }
 
 interface ArtworkTestContext {
-  artwork: NonNullable<PresentationSnapshot["artwork"]>;
+  artwork: NonNullable<PlaybackSnapshot["artwork"]>;
   artworkDirectory: string;
   boundary: RoonBoundary;
   cleanup(): Promise<void>;
@@ -515,7 +512,7 @@ test("publishes truthful availability across authorization and connection events
   assert.deepEqual(
     boundary.snapshots,
     [
-      "pairingRequired",
+      "authorizationRequired",
       "outputUnavailable",
       "disconnected",
       "outputUnavailable",
@@ -1065,7 +1062,7 @@ test("ignores a volume-only Tracked Zone update", async () => {
   }
 });
 
-test("publishes changed Now Playing and artwork as one Presentation Snapshot", async () => {
+test("publishes changed Now Playing and artwork as one Playback Snapshot", async () => {
   const context = await prepareArtworkTestContext({
     image: "first artwork",
     imageKey: "first-artwork-key",
@@ -1735,7 +1732,7 @@ test("merges a seek-position-only delta before publishing a complete snapshot", 
 });
 
 for (const port of [9330, "9330"]) {
-  test(`publishes lyrics from a paired server with ${typeof port} transport port`, async () => {
+  test(`publishes lyrics from an authorized server with ${typeof port} transport port`, async () => {
     let emitLyrics:
       Parameters<LyricFeedConnectionFactory>[0]["onEvent"] | undefined;
     const boundary = createRoonBoundary(
@@ -2292,7 +2289,7 @@ test("registers the public extension identity and only observer services", () =>
   startRoonBridge({
     authorizationStore: boundary.authorizationStore,
     artworkFiles: unusedArtworkFiles(),
-    displayConfigurationStore: {
+    configurationStore: {
       load: () => null,
       save: () => undefined,
     },
@@ -2355,11 +2352,11 @@ test("reports each availability condition through Roon extension status", () => 
 
   assert.deepEqual(boundary.statusUpdates, [
     {
-      message: "Pairing required: enable RoonScape in a Roon client",
+      message: "Authorization required: enable RoonScape in a Roon client",
       isError: false,
     },
     {
-      message: "Connected: Tracked Output unavailable",
+      message: "Connected: selected output unavailable",
       isError: false,
     },
     { message: "Disconnected from Roon", isError: true },
@@ -2641,7 +2638,7 @@ for (const lyricsEnabled of [false, true]) {
     const updated = { ...configuration, lyricsEnabled: !lyricsEnabled };
     try {
       boundary.extensionOptions().core_paired(boundary.core());
-      boundary.displayConfigurationStore.save(updated);
+      boundary.configurationStore.save(updated);
       boundary.extensionOptions().core_unpaired(boundary.core());
       boundary.extensionOptions().core_paired(boundary.core());
       assert.equal(connections, lyricsEnabled ? 2 : 0);

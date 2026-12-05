@@ -26,7 +26,7 @@ import {
   parseResolution,
 } from "../.agents/skills/capture-live-session/scripts/live-capture-session.mjs";
 import { ensureScratchRoot, scratchRoot } from "./scratch-root.mjs";
-import { loadPresentationCaptureSnapshot } from "./presentation-snapshot.mjs";
+import { loadFixtureScreenshotSnapshot } from "./playback-snapshot.mjs";
 import { createNativeSession, waitForNativeWindow } from "./native-session.mjs";
 import {
   assertProcessRunning,
@@ -278,11 +278,7 @@ const examples = {
       },
     ],
     reviewFrames: [
-      reviewFrame(
-        0.4,
-        "lyric-source",
-        "Established outgoing lyric composition.",
-      ),
+      reviewFrame(0.4, "lyric-source", "Established outgoing Lyrics Layout."),
       reviewFrame(
         0.85,
         "lyric-to-lyric",
@@ -597,7 +593,7 @@ const examples = {
       reviewFrame(
         8.65,
         "lyrics-entry",
-        "Existing Lyric Composition Transition retains its movement.",
+        "Existing Lyrics Layout transition retains its movement.",
       ),
       reviewFrame(
         10.15,
@@ -733,7 +729,7 @@ const examples = {
       ),
       reviewFrame(
         4.5,
-        "lyric-composition",
+        "lyrics-layout",
         "The compact masthead fits above live lyrics.",
       ),
       reviewFrame(
@@ -1031,7 +1027,7 @@ const examples = {
       reviewFrame(
         15.5,
         "blank-context",
-        "Intentional Blank retains available Lyric Reel context.",
+        "Blank Cue retains available Lyric Reel context.",
       ),
       reviewFrame(
         17.25,
@@ -1051,7 +1047,7 @@ const examples = {
       reviewFrame(
         18.6,
         "lyric-recovery-settled",
-        "Recovered timing and stable lyric composition.",
+        "Recovered timing and stable Lyrics Layout.",
       ),
       reviewFrame(
         19.25,
@@ -1086,7 +1082,7 @@ const examples = {
       reviewFrame(
         24.2,
         "disconnected-final",
-        "No competing Full-field messages before the swap.",
+        "No competing Status Screen messages before the swap.",
       ),
       reviewFrame(
         24.3,
@@ -1119,7 +1115,7 @@ const examples = {
       reviewFrame(
         6.05,
         "100ms-blank-entry",
-        "The short Intentional Blank starts at its own timestamp.",
+        "The short Blank Cue starts at its own timestamp.",
       ),
       reviewFrame(
         6.35,
@@ -1267,16 +1263,16 @@ const examples = {
         "lyrics-entry-before",
         "Last frame expected before lyric entry.",
       ),
-      reviewFrame(0.55, "lyrics-entry-early", "Early lyric composition entry."),
+      reviewFrame(0.55, "lyrics-entry-early", "Early Lyrics Layout entry."),
       reviewFrame(
         0.79,
         "lyrics-entry-midpoint",
-        "Midpoint of lyric composition entry.",
+        "Midpoint of Lyrics Layout entry.",
       ),
       reviewFrame(
         1.1,
         "lyrics-entry-settled",
-        "Lyric composition settled while the first cue remains upcoming.",
+        "Lyrics Layout settled while the first cue remains upcoming.",
       ),
       reviewFrame(
         3.5,
@@ -1303,36 +1299,20 @@ const examples = {
         "natural-cue-handoff-settled",
         "Second cue settled after the Natural Cue Handoff.",
       ),
-      reviewFrame(
-        5.6,
-        "intentional-blank-before",
-        "Second cue before the Intentional Blank.",
-      ),
-      reviewFrame(
-        5.85,
-        "intentional-blank-midpoint",
-        "Transition into the Intentional Blank.",
-      ),
-      reviewFrame(
-        6.0,
-        "intentional-blank-settled",
-        "Intentional Blank settled.",
-      ),
+      reviewFrame(5.6, "blank-cue-before", "Second cue before the Blank Cue."),
+      reviewFrame(5.85, "blank-cue-midpoint", "Transition into the Blank Cue."),
+      reviewFrame(6.0, "blank-cue-settled", "Blank Cue settled."),
       reviewFrame(
         7.5,
-        "intentional-blank-exit-before",
-        "Intentional Blank before the next cue.",
+        "blank-cue-exit-before",
+        "Blank Cue before the next cue.",
       ),
       reviewFrame(
         7.75,
-        "intentional-blank-exit-midpoint",
-        "Transition out of the Intentional Blank.",
+        "blank-cue-exit-midpoint",
+        "Transition out of the Blank Cue.",
       ),
-      reviewFrame(
-        8.0,
-        "intentional-blank-exit-settled",
-        "Final lyric cue settled.",
-      ),
+      reviewFrame(8.0, "blank-cue-exit-settled", "Final lyric cue settled."),
       reviewFrame(
         10.95,
         "lyrics-exit-before",
@@ -1341,7 +1321,7 @@ const examples = {
       reviewFrame(
         11.35,
         "lyrics-exit-midpoint",
-        "Midpoint of lyric composition exit.",
+        "Midpoint of Lyrics Layout exit.",
       ),
       reviewFrame(
         11.7,
@@ -1457,18 +1437,18 @@ const examples = {
     reviewFrames: [
       reviewFrame(
         0.9,
-        "leading-intentional-blank-settled",
+        "leading-blank-cue-settled",
         "Leading blanks retain ordinary Now Playing until preparation for the first nonblank cue.",
       ),
       reviewFrame(
         1.4,
-        "consecutive-intentional-blank-settled",
+        "consecutive-blank-cue-settled",
         "Consecutive leading blanks do not advance composition entry.",
       ),
       reviewFrame(
         5.15,
         "first-cue-settled",
-        "First nonblank cue after the leading Intentional Blanks.",
+        "First nonblank cue after the leading Blank Cues.",
       ),
       reviewFrame(
         5.68,
@@ -1482,13 +1462,13 @@ const examples = {
       ),
       reviewFrame(
         6.72,
-        "middle-intentional-blank-midpoint",
-        "A middle Intentional Blank retains context around an empty Primary Position.",
+        "middle-blank-cue-midpoint",
+        "A middle Blank Cue retains context around an empty Primary Position.",
       ),
       reviewFrame(
         7.75,
-        "intentional-blank-exit-midpoint",
-        "A nonblank cue returns from the Intentional Blank interval.",
+        "blank-cue-exit-midpoint",
+        "A nonblank cue returns from the Blank Cue interval.",
       ),
       reviewFrame(
         9.8,
@@ -1497,8 +1477,8 @@ const examples = {
       ),
       reviewFrame(
         12.25,
-        "trailing-intentional-blank-settled",
-        "A trailing Intentional Blank remains inside the Synchronized Lyric Composition.",
+        "trailing-blank-cue-settled",
+        "A trailing Blank Cue remains inside the Lyrics Layout.",
       ),
     ],
   },
@@ -1533,11 +1513,7 @@ const examples = {
         "late-timeline-entry",
         "Late lyric availability begins in-place entry.",
       ),
-      reviewFrame(
-        1.2,
-        "late-timeline-settled",
-        "Late lyric composition settled.",
-      ),
+      reviewFrame(1.2, "late-timeline-settled", "Late Lyrics Layout settled."),
       reviewFrame(
         2.55,
         "timeline-loss-exit",
@@ -1637,7 +1613,7 @@ const examples = {
       reviewFrame(
         0.65,
         "seek-across-composition-start-entry",
-        "The seek across the first cue boundary begins lyric composition entry.",
+        "The seek across the first cue boundary begins Lyrics Layout entry.",
       ),
       reviewFrame(
         1.2,
@@ -1662,7 +1638,7 @@ const examples = {
       reviewFrame(
         4.35,
         "seek-past-composition-end",
-        "A seek past the final hold begins lyric composition exit.",
+        "A seek past the final hold begins Lyrics Layout exit.",
       ),
       reviewFrame(
         4.9,
@@ -1672,7 +1648,7 @@ const examples = {
       reviewFrame(
         5.55,
         "seek-across-composition-start",
-        "A seek back across the first cue begins lyric composition entry.",
+        "A seek back across the first cue begins Lyrics Layout entry.",
       ),
       reviewFrame(
         6.15,
@@ -2506,10 +2482,7 @@ async function loadCaptureFixtures(plan) {
   ]);
   const fixtures = new Map();
   for (const fixturePath of paths) {
-    fixtures.set(
-      fixturePath,
-      await loadPresentationCaptureSnapshot(fixturePath),
-    );
+    fixtures.set(fixturePath, await loadFixtureScreenshotSnapshot(fixturePath));
   }
   return fixtures;
 }

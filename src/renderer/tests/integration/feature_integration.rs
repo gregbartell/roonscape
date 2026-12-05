@@ -65,7 +65,7 @@ fn oled_protection() -> OledProtectionConfiguration {
     .expect("integration inactivity configuration should be valid")
 }
 
-fn snapshot(fixture_name: &str, revision: u64) -> roonscape_renderer::PresentationSnapshot {
+fn snapshot(fixture_name: &str, revision: u64) -> roonscape_renderer::PlaybackSnapshot {
     let mut snapshot = parse_snapshot(&support::fixture(fixture_name))
         .expect("integration fixture should be a valid snapshot");
     snapshot.revision = revision;
@@ -178,7 +178,7 @@ fn local_disconnect_transitions_and_reconnect_keeps_resources_bounded() {
     assert_eq!(disconnected.inactivity_opacity, 1.0);
     assert!(matches!(
         &disconnected.presentation,
-        Presentation::FullField(_)
+        Presentation::StatusScreen(_)
     ));
     let discarded = transition.begin(
         state.revision(),

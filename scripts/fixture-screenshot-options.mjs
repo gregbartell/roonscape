@@ -1,8 +1,8 @@
-import { presentationCaptureResolution } from "./presentation-captures.mjs";
+import { fixtureScreenshotResolution } from "./fixture-screenshots.mjs";
 
 const maximumCaptureDimension = 32_767;
 
-export function parsePresentationCaptureRequest(arguments_) {
+export function parseFixtureScreenshotRequest(arguments_) {
   const parsed = {
     all: false,
     artwork: undefined,
@@ -92,7 +92,7 @@ function validateRequest(parsed, argumentCount) {
     !parsed.listScenarios
   ) {
     throw new Error(
-      "a Presentation Capture selector is required: use --scenario, --all, or --profile visual-acceptance",
+      "a Fixture Screenshot selector is required: use --scenario, --all, or --profile visual-acceptance",
     );
   }
 }
@@ -123,7 +123,7 @@ function parseResolution(value) {
       `--resolution exceeds the supported maximum of ${maximumCaptureDimension}`,
     );
   }
-  return presentationCaptureResolution(width, height);
+  return fixtureScreenshotResolution(width, height);
 }
 
 function rejectDuplicateOption(duplicate, option) {

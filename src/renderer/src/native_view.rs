@@ -1,10 +1,9 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    IdentityNames, IdentityRowVisibility, NowPlayingIdentityRow, NowPlayingLayout,
-    NowPlayingOrientation, NowPlayingPresentation, Presentation, PresentationActivity,
-    PresentationBehavior, PresentationPalette, PresentationStatus, PresentationStatusSymbol,
-    ReplacementFade,
+    IdentityNames, IdentityRowVisibility, LayoutFlip, NowPlayingIdentityRow, NowPlayingLayout,
+    NowPlayingPresentation, Presentation, PresentationActivity, PresentationBehavior,
+    PresentationPalette, ReplacementFade, StatusIndicator, StatusIndicatorSymbol,
 };
 
 use crate::lyric_motion::LyricMotion;
@@ -31,14 +30,14 @@ fn metadata(presentation: &Presentation) -> Metadata {
             value.artist.clone(),
             value.album.clone(),
         ),
-        Presentation::FullField(_) => (None, None, None),
+        Presentation::StatusScreen(_) => (None, None, None),
     }
 }
 
-fn status(presentation: &Presentation) -> PresentationStatus {
+fn status(presentation: &Presentation) -> StatusIndicator {
     match presentation {
         Presentation::NowPlaying(value) => value.status,
-        Presentation::FullField(value) => value.status,
+        Presentation::StatusScreen(value) => value.status,
     }
 }
 
@@ -56,7 +55,7 @@ fn timing(presentation: &Presentation) -> Timing {
             .activity
             .clone()
             .map_or(Timing::Quiet, Timing::Activity),
-        Presentation::FullField(_) => Timing::Quiet,
+        Presentation::StatusScreen(_) => Timing::Quiet,
     }
 }
 
@@ -127,7 +126,7 @@ impl<'window> Graphics<'window> {
                             scene::composition_geometry(progress),
                         ))
                     }
-                    Presentation::FullField(_) => None,
+                    Presentation::StatusScreen(_) => None,
                 };
                 output.push(prepared.graphic(layout.as_ref(), weight));
             }
@@ -189,7 +188,7 @@ struct Reveal<'window> {
     previous: Graphics<'window>,
     previous_composition: f64,
     started: Duration,
-    full_field: bool,
+    status_screen: bool,
     identity_enters: bool,
     same_art: bool,
     whole_foreground: bool,
@@ -208,7 +207,7 @@ pub(crate) struct NativeView<'window> {
         )>,
     >,
     graphics: Graphics<'window>,
-    status: ReplacementFade<PresentationStatus>,
+    status: ReplacementFade<StatusIndicator>,
     timing: ReplacementFade<Timing>,
     last_progress: Option<roonscape_renderer::PresentationProgress>,
     progress: ProgressMotion,
@@ -221,7 +220,7 @@ pub(crate) struct NativeView<'window> {
     text_opacity: f32,
     lyric_opacity: f32,
     revision: u64,
-    orientation: NowPlayingOrientation,
+    layout_flip: LayoutFlip,
 }
 
 impl<'window> NativeView<'window> {
@@ -242,9 +241,9 @@ impl<'window> NativeView<'window> {
             Presentation::NowPlaying(value) => value.lyrics.as_deref(),
             _ => None,
         };
-        let orientation = match &prepared.presentation {
-            Presentation::NowPlaying(value) => value.orientation,
-            Presentation::FullField(_) => NowPlayingOrientation::default(),
+        let layout_flip = match &prepared.presentation {
+            Presentation::NowPlaying(value) => value.layout_flip,
+            Presentation::StatusScreen(_) => LayoutFlip::default(),
         };
         Self {
             latest: prepared.presentation.clone(),
@@ -267,12 +266,12 @@ impl<'window> NativeView<'window> {
             text_opacity: 1.0,
             lyric_opacity: 1.0,
             revision,
-            orientation,
+            layout_flip,
         }
     }
 
     fn fades_whole_foreground(&self, destination: &Presentation) -> bool {
-        matches!(destination, Presentation::NowPlaying(value) if value.orientation != self.orientation)
+        matches!(destination, Presentation::NowPlaying(value) if value.layout_flip != self.layout_flip)
             || self
                 .departure
                 .as_ref()
@@ -440,12 +439,12 @@ impl<'window> NativeView<'window> {
             );
         let mut incoming = Self::with_identity_row(prepared, revision, self.identity_row.clone());
         if !now_playing_replacement {
-            incoming.observe_full_field();
+            incoming.observe_status_screen();
         }
         let identity_enters = incoming.identity_row.entry_pending()
             && matches!(presentation, Presentation::NowPlaying(_));
-        if matches!(presentation, Presentation::FullField(_)) {
-            incoming.orientation = self.orientation;
+        if matches!(presentation, Presentation::StatusScreen(_)) {
+            incoming.layout_flip = self.layout_flip;
         }
         if now_playing_replacement {
             incoming.progress = std::mem::take(&mut self.progress);
@@ -513,7 +512,7 @@ impl<'window> NativeView<'window> {
                 previous,
                 previous_composition,
                 started: now,
-                full_field: matches!(presentation, Presentation::FullField(_)),
+                status_screen: matches!(presentation, Presentation::StatusScreen(_)),
                 identity_enters,
                 same_art,
                 whole_foreground,
@@ -579,8 +578,8 @@ impl<'window> NativeView<'window> {
         self.revision = revision;
     }
 
-    pub fn observe_full_field(&mut self) {
-        self.identity_row.observe_full_field();
+    pub fn observe_status_screen(&mut self) {
+        self.identity_row.observe_status_screen();
     }
 
     pub fn render(&mut self, now: Duration, animated: bool) -> Scene<'window> {
@@ -630,7 +629,7 @@ impl<'window> NativeView<'window> {
             self.lyrics.observe_playback(
                 self.revision,
                 value.playback_position_seconds,
-                value.status.symbol == PresentationStatusSymbol::Playing,
+                value.status.symbol == StatusIndicatorSymbol::Playing,
                 now,
             );
             self.lyrics.update_with_information(
@@ -662,7 +661,7 @@ impl<'window> NativeView<'window> {
                     }
                 }
             }
-            opacity = if reveal.full_field {
+            opacity = if reveal.status_screen {
                 phase(now, reveal.started + PHASE, PHASE) as f32
             } else {
                 weight
@@ -673,7 +672,11 @@ impl<'window> NativeView<'window> {
             whole_foreground = reveal.whole_foreground;
             identity_enters = reveal.identity_enters;
             if now.saturating_sub(reveal.started)
-                >= if reveal.full_field { PHASE * 2 } else { PHASE }
+                >= if reveal.status_screen {
+                    PHASE * 2
+                } else {
+                    PHASE
+                }
             {
                 self.reveal = None;
             }
@@ -741,8 +744,8 @@ impl<'window> NativeView<'window> {
                     .then(|| identity_names(value));
                 self.identity_row.update_visibility(now, animated, names)
             }
-            Presentation::FullField(_) => {
-                self.observe_full_field();
+            Presentation::StatusScreen(_) => {
+                self.observe_status_screen();
                 IdentityRowVisibility::Visible
             }
         };
@@ -887,7 +890,7 @@ fn same_artwork(a: &Presentation, b: &Presentation) -> bool {
         (Presentation::NowPlaying(a), Presentation::NowPlaying(b)) => {
             a.artwork_path == b.artwork_path && a.artwork_revision == b.artwork_revision
         }
-        (Presentation::FullField(_), Presentation::FullField(_)) => true,
+        (Presentation::StatusScreen(_), Presentation::StatusScreen(_)) => true,
         _ => false,
     }
 }

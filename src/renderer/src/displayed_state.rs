@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use roonscape_renderer::{Presentation, PresentationError, PresentationFrame, PresentationState};
 
-/// Retain the visible song's authoritative timeline while a replacement's
+/// Retain the visible song's reported timeline while a replacement's
 /// graphics are unavailable. Same-song live updates remain independent of art.
 pub(crate) struct DisplayedState {
     state: PresentationState,
@@ -88,7 +88,7 @@ fn artwork(presentation: &Presentation) -> Option<(String, Option<u64>)> {
             .artwork_path
             .as_ref()
             .map(|path| (path.clone(), presentation.artwork_revision)),
-        Presentation::FullField(_) => None,
+        Presentation::StatusScreen(_) => None,
     }
 }
 
@@ -96,7 +96,7 @@ fn artwork(presentation: &Presentation) -> Option<(String, Option<u64>)> {
 mod tests {
     use super::*;
     use roonscape_renderer::{
-        Playback, PresentationSnapshot, PresentationStatusSymbol, PresentationTime, parse_snapshot,
+        Playback, PlaybackSnapshot, PresentationTime, StatusIndicatorSymbol, parse_snapshot,
     };
     use std::time::UNIX_EPOCH;
 
@@ -107,7 +107,7 @@ mod tests {
         )
     }
 
-    fn snapshot() -> PresentationSnapshot {
+    fn snapshot() -> PlaybackSnapshot {
         parse_snapshot(include_str!("../../shared/fixtures/playing.json")).unwrap()
     }
 
@@ -127,7 +127,7 @@ mod tests {
         let Presentation::NowPlaying(paused) = paused.frame.presentation else {
             panic!("displayed song");
         };
-        assert_eq!(paused.status.symbol, PresentationStatusSymbol::Paused);
+        assert_eq!(paused.status.symbol, StatusIndicatorSymbol::Paused);
         assert_eq!(
             paused.artwork_path.as_deref(),
             Some("src/shared/fixtures/artwork/playing.jpg")
@@ -143,7 +143,7 @@ mod tests {
         let Presentation::NowPlaying(waiting) = waiting.frame.presentation else {
             panic!("outgoing song");
         };
-        assert_eq!(waiting.status.symbol, PresentationStatusSymbol::Paused);
+        assert_eq!(waiting.status.symbol, StatusIndicatorSymbol::Paused);
         assert_eq!(waiting.progress, paused.progress);
         assert_eq!(waiting.artwork_path, paused.artwork_path);
         assert_eq!(waiting.title, paused.title);
@@ -175,7 +175,7 @@ mod tests {
         assert_eq!(waiting.frame.presentation, disconnected.frame.presentation);
         assert!(matches!(
             waiting.frame.presentation,
-            Presentation::FullField(_)
+            Presentation::StatusScreen(_)
         ));
     }
 
@@ -265,7 +265,7 @@ mod tests {
         let Presentation::NowPlaying(waiting) = waiting.frame.presentation else {
             panic!("Now Playing")
         };
-        assert_eq!(waiting.status.symbol, PresentationStatusSymbol::Paused);
+        assert_eq!(waiting.status.symbol, StatusIndicatorSymbol::Paused);
         assert!(waiting.playback_position_seconds.unwrap() < 200.0);
         let paused = displayed
             .frame_at(&incoming, Duration::from_secs(2), |_| (false, false))

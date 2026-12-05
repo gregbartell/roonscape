@@ -540,7 +540,7 @@ fn uses_tighter_leading_for_two_line_titles() {
 }
 
 #[test]
-fn balances_three_line_titles_below_presentation_status() {
+fn balances_three_line_titles_below_status_indicator() {
     let mut presentation = now_playing("playing.json");
     presentation.title = Some("Alpha beta gamma delta epsilon zeta".to_owned());
     let title = metadata_layout(&presentation, Viewport::new(1600, 900))

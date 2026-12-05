@@ -62,7 +62,7 @@ test("accepts supported timing shapes and rejects invalid timing", async () => {
   ]) {
     await assert.rejects(
       validateSnapshot(candidate),
-      /Invalid presentation snapshot/,
+      /Invalid playback snapshot/,
     );
   }
 });
@@ -119,7 +119,7 @@ test("rejects synchronized lyric timelines beyond defensive bounds", async () =>
         })),
       },
     }),
-    /Invalid presentation snapshot/,
+    /Invalid playback snapshot/,
   );
   await assert.rejects(
     validateSnapshot({
@@ -130,7 +130,7 @@ test("rejects synchronized lyric timelines beyond defensive bounds", async () =>
         ],
       },
     }),
-    /Invalid presentation snapshot/,
+    /Invalid playback snapshot/,
   );
   await assert.rejects(
     validateSnapshot({
@@ -430,7 +430,7 @@ test("loads non-square artwork and long identity edge-case fixtures", async () =
 
 test("loads every shared unavailable fixture without stale Now Playing", async () => {
   const fixtures = [
-    ["pairing-required.json", "pairingRequired"],
+    ["authorization-required.json", "authorizationRequired"],
     ["disconnected.json", "disconnected"],
     ["output-unavailable.json", "outputUnavailable"],
   ] as const;
@@ -481,9 +481,12 @@ test("rejects identities that are not authoritative for unavailable states", asy
       trackedOutput: { name: "Speaker System" },
       trackedZone: { id: "zone-living-room", name: "Living Room" },
     }),
-    /Invalid presentation snapshot/,
+    /Invalid playback snapshot/,
   );
-  for (const availability of ["pairingRequired", "disconnected"] as const) {
+  for (const availability of [
+    "authorizationRequired",
+    "disconnected",
+  ] as const) {
     await assert.rejects(
       validateSnapshot({
         ...unavailable,
@@ -491,7 +494,7 @@ test("rejects identities that are not authoritative for unavailable states", asy
         trackedOutput: { name: "Speaker System" },
         trackedZone: null,
       }),
-      /Invalid presentation snapshot/,
+      /Invalid playback snapshot/,
     );
   }
 });
@@ -540,7 +543,7 @@ test("loads indeterminate progress as absent and permits clamping samples", asyn
 test("rejects the shared invalid fixture", async () => {
   await assert.rejects(
     loadSnapshot("src/shared/fixtures/invalid.json"),
-    /Invalid presentation snapshot/,
+    /Invalid playback snapshot/,
   );
 });
 
@@ -553,11 +556,11 @@ test("requires both Tracked Output and Tracked Zone for available snapshots", as
 
   await assert.rejects(
     validateSnapshot(missingTrackedOutput),
-    /Invalid presentation snapshot/,
+    /Invalid playback snapshot/,
   );
   await assert.rejects(
     validateSnapshot(missingTrackedZone),
-    /Invalid presentation snapshot/,
+    /Invalid playback snapshot/,
   );
 });
 
@@ -567,7 +570,7 @@ test("rejects invalid timing and stopped snapshots with stale Now Playing", asyn
       async (fixture) =>
         assert.rejects(
           loadSnapshot(`src/shared/fixtures/${fixture}`),
-          /Invalid presentation snapshot/,
+          /Invalid playback snapshot/,
         ),
     ),
   );

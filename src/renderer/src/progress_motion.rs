@@ -3,7 +3,7 @@ use std::time::Duration;
 use roonscape_renderer::NowPlayingPresentation;
 
 /// Visual fill travel only. Playback position, numerals and lyrics stay with
-/// the Presentation Snapshot's timeline, including while travel is unfinished.
+/// the Playback Snapshot's timeline, including while travel is unfinished.
 #[derive(Default)]
 pub(super) struct ProgressMotion {
     destination: f64,
@@ -117,7 +117,7 @@ impl ProgressMotion {
             revision,
             position: value.playback_position_seconds,
             fraction,
-            advancing: value.status.symbol == roonscape_renderer::PresentationStatusSymbol::Playing,
+            advancing: value.status.symbol == roonscape_renderer::StatusIndicatorSymbol::Playing,
             at: now,
         });
     }
@@ -189,7 +189,7 @@ mod tests {
         close(motion.fraction(ms(145.0)), 0.80135);
         assert!(!motion.active(ms(145.0)));
         let mut paused = value(0.1);
-        paused.status.symbol = roonscape_renderer::PresentationStatusSymbol::Paused;
+        paused.status.symbol = roonscape_renderer::StatusIndicatorSymbol::Paused;
         motion.update(&paused, 4, ms(150.0), true);
         assert!(motion.active(ms(150.0)));
         let visible = motion.fraction(ms(190.0));

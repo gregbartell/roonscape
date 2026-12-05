@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { repositoryRoot } from "./repository-root.js";
-import { loadSnapshot, type PresentationSnapshot } from "./snapshot.js";
+import { loadSnapshot, type PlaybackSnapshot } from "./snapshot.js";
 
 const defaultCatalogPath = "src/shared/fixtures/fixture-scenario-catalog.json";
 
@@ -19,7 +19,7 @@ export interface FixtureScenario {
   label: string;
   fixture: string;
   palette: FixturePalette;
-  snapshot: PresentationSnapshot;
+  snapshot: PlaybackSnapshot;
 }
 
 export interface FixtureScenarioEntry {

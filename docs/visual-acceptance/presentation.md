@@ -14,13 +14,13 @@ Prepare the worktree using the
 and confirm capture prerequisites with `npm run dev:diagnose`. No browser
 engine is involved.
 
-Generate targeted captures with `npm run capture:presentations`, or use a
-maintained capture scope with `npm run review:presentations`:
+Generate targeted Fixture Screenshots with `npm run capture:screenshots`, or use a
+maintained capture scope with `npm run review:screenshots`:
 
 ```sh
-npm run review:presentations -- --output /path/to/review-output --scope focused --scenario paused --scenario playing
-npm run review:presentations -- --output /path/to/review-output --scope complete
-npm run review:presentations -- --list
+npm run review:screenshots -- --output /path/to/review-output --scope focused --scenario paused --scenario playing
+npm run review:screenshots -- --output /path/to/review-output --scope complete
+npm run review:screenshots -- --list
 ```
 
 - `focused`: selected scenarios at all seven maintained viewports.
@@ -47,7 +47,7 @@ Actual Live Capture Sessions require Roon and human-caused events.
 
 The canonical sources are
 [`fixture-scenario-catalog.json`](../../src/shared/fixtures/fixture-scenario-catalog.json)
-and [`presentation-captures.mjs`](../../scripts/presentation-captures.mjs).
+and [`fixture-screenshots.mjs`](../../scripts/fixture-screenshots.mjs).
 Capture scopes derive their scenarios, seven peer viewports, and complete
 profile from those sources. Treat all seven viewports as peers; no single size
 is the visual authority.
@@ -89,13 +89,13 @@ useful comparisons for affected behavior.
 | --- | --- |
 | Composition and responsive bounds | Compare ordinary and ultrawide captures for rail alignment, negative space, and clipping of artwork, metadata, shadows, and diagnostics. Check [composition and hierarchy](../design/presentation.md#composition-and-hierarchy) and the [foreground pixel-shift envelope](../design/presentation.md#motion-and-inactivity). |
 | Metadata hierarchy and fitting | Compare short, long, extreme, punctuation-heavy, and missing-field metadata using [composition and hierarchy](../design/presentation.md#composition-and-hierarchy) and [typography](../design/presentation.md#typography). Look for orphan lines, crowding, incorrect font tiers, and ellipsis. |
-| Synchronized lyrics | Compare Lyric Reel capacity and repeated cues, cue lengths, Intentional Blanks, missing artwork, and long mastheads against the [Synchronized Lyric Composition](../design/presentation.md#synchronized-lyric-composition). |
+| Synchronized lyrics | Compare Lyric Reel capacity and repeated cues, cue lengths, Blank Cues, missing artwork, and long mastheads against the [Lyrics Layout](../design/presentation.md#lyrics-layout). |
 | Artwork fit and decoration | Compare square, non-square, missing, and unusable artwork against [artwork and palette](../design/presentation.md#artwork-and-palette). Inspect visible image bounds, border, shadow, plate alignment, and transparent reservation space without movement of the information rail. |
 | Palette and determinate progress | Compare dark, light, fixed-no-art, matte, and progress representatives against [artwork and palette](../design/presentation.md#artwork-and-palette). Check text readability, fill/track separation, bright-field restraint, and retained artwork hue. |
-| Presentation Status | Compare Playing, Paused, Starting, and Full-field symbols, emphasis, and anchors against [Presentation Status](../design/presentation.md#presentation-status). |
+| Status Indicator | Compare Playing, Paused, Starting, and Status Screen symbols, emphasis, and anchors against [Status Indicator](../design/presentation.md#status-indicator). |
 | Footer and indeterminate activity | Compare determinate progress with indeterminate activity against [composition and hierarchy](../design/presentation.md#composition-and-hierarchy) and [typography](../design/presentation.md#typography). Check rail width, timing stability, waveform symmetry, and legibility. |
-| Identities | Compare ordinary, long-name, output-only, and absent identities against [composition and hierarchy](../design/presentation.md#composition-and-hierarchy) and [Full-field states](../design/presentation.md#full-field-states). Inspect baselines, separator position, independent ellipsis, and stable footer geometry. |
-| Full-field grammar | Compare every condition with the copy and geometry in [Full-field states](../design/presentation.md#full-field-states). Check complete lines, stable slots, and independent identities; inspect the lower edge of `Nothing is playing` for clipping. Renew visual fit review whenever approved copy changes. |
+| Identities | Compare ordinary, long-name, output-only, and absent identities against [composition and hierarchy](../design/presentation.md#composition-and-hierarchy) and [Status Screens](../design/presentation.md#status-screens). Inspect baselines, separator position, independent ellipsis, and stable footer geometry. |
+| Status Screen grammar | Compare every condition with the copy and geometry in [Status Screens](../design/presentation.md#status-screens). Check complete lines, stable slots, and independent identities; inspect the lower edge of `Nothing is playing` for clipping. Renew visual fit review whenever approved copy changes. |
 | Diagnostics | Compare the three overlay representatives for legibility, containment, and non-displacement. Ordinary matrix captures must remain overlay-free. |
 
 ## Motion inspection
@@ -125,11 +125,11 @@ both normal and `--reduced-animation` runs:
 | --- | --- |
 | `lyrics-reel-capacity`, `lyrics-four-lines`, `lyrics-one-line` (all 7 viewports) | First-line Primary Position, modest inter-cue gaps, partial cues at faded edges, oversized text clearing the bottom fade with earlier context packed above, and unchanged normal focal size |
 | `wrapping-progression` (motion, both directions) | Stable wrapping and continuous upward departure around oversized cues; intact `D-Rock`, `self-made`, and `mother‐in‐law` compounds when they fit an empty line |
-| `lyrics-blank-cue` (all 7 viewports); `blank-lifecycle`, `short-blanks`, `timeline-edge-cases` (motion) | Empty Primary Position with packed context on Intentional Blanks, stable consecutive-blank holds, destination-relative seek context, and continuous promotion on lyric return |
+| `lyrics-blank-cue` (all 7 viewports); `blank-lifecycle`, `short-blanks`, `timeline-edge-cases` (motion) | Empty Primary Position with packed context on Blank Cues, stable consecutive-blank holds, destination-relative seek context, and continuous promotion on lyric return |
 | `artwork-updates` (motion) | Fallback arrival, repeated artwork changes, removal/failure, continuous artwork/background blending during Now Playing Transitions, and uninterrupted timing and Lyric Reel motion |
 | `metadata-updates` (motion) | Missing-to-known enrichment, long grouped fitting, interrupted departure/reveal, and fading only changed ordinary or compact-masthead fields while retained fields, status, timing, and lyrics stay live |
 | `selective-fields` (motion) | Same-Album replacements, Title wrapping, changed Artist/Album, palette changes, Output/Zone renaming/grouping, smooth retained-text movement, and coordinated changed-text/artwork reveals |
-| `opening-lyrics` (motion) | Song replacement with lyrics present immediately or discovered mid-reveal, overlapping Now Playing and Lyric Composition Transitions, and live cue selection after short opening cues pass |
+| `opening-lyrics` (motion) | Song replacement with lyrics present immediately or discovered mid-reveal, overlapping Now Playing and Lyrics Layout transitions, and live cue selection after short opening cues pass |
 
 Automated checks belong at the shared fixture, layout, typography,
 palette-contrast, transition, and preserved-behavior seams; do not commit PNG

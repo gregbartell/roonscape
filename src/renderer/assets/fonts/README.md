@@ -4,7 +4,7 @@ RoonScape packages its open Libre Baskerville and IBM Plex Sans faces. Libre
 Baskerville is the Now Playing Title fallback, while IBM Plex Sans supplies
 every Now Playing supporting role. The preferred Sitka Display Title face is
 host-provided. Palatino Linotype and Segoe UI remain host-provided choices for
-existing Full-field typography. None of those proprietary faces may be copied
+existing Status Screen typography. None of those proprietary faces may be copied
 into this directory or redistributed with RoonScape.
 
 The four variable TrueType files were copied without modification, with their

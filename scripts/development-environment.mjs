@@ -171,7 +171,7 @@ try {
       "Host glyph fallback for 月 is unavailable. Install Noto CJK fonts; see docs/development.md.",
     );
   report("Automated checks", [...required, ...packaged]);
-  report("Packaged-fallback Presentation Captures", [...required, ...capture]);
+  report("Packaged-fallback Fixture Screenshots", [...required, ...capture]);
   report("Complete typography/profile", [
     ...required,
     ...capture,

@@ -5,11 +5,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  buildPresentationCapturePlan,
-  presentationCaptureResolution,
-  selectFocusedPresentationCapture,
-} from "./presentation-captures.mjs";
-import { loadPresentationCaptureSnapshot } from "./presentation-snapshot.mjs";
+  buildFixtureScreenshotPlan,
+  fixtureScreenshotResolution,
+  selectFocusedFixtureScreenshot,
+} from "./fixture-screenshots.mjs";
+import { loadFixtureScreenshotSnapshot } from "./playback-snapshot.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const captureFontPaths = [
@@ -41,13 +41,13 @@ const ordinaryScenarioOmissions = new Set([
   "non-square-artwork",
 ]);
 
-export async function planPresentationCaptures(
+export async function planFixtureScreenshots(
   request,
   { workingDirectory = process.cwd(), environment = process.env } = {},
 ) {
   if (request.profile !== undefined) {
-    const captures = await preflightPresentationCapturePlan(
-      buildPresentationCapturePlan(),
+    const captures = await preflightFixtureScreenshotPlan(
+      buildFixtureScreenshotPlan(),
       request,
       {
         workingDirectory,
@@ -83,7 +83,7 @@ export async function planPresentationCaptures(
   };
 }
 
-export async function preflightPresentationCapturePlan(
+export async function preflightFixtureScreenshotPlan(
   plan,
   { output, overwrite = false },
   context = { workingDirectory: process.cwd(), environment: process.env },
@@ -99,7 +99,7 @@ export async function preflightPresentationCapturePlan(
       continue;
     }
     try {
-      const snapshot = await loadPresentationCaptureSnapshot(fixture);
+      const snapshot = await loadFixtureScreenshotSnapshot(fixture);
       snapshots.set(fixture, snapshot);
       if (typeof snapshot.artwork?.path === "string") {
         runtimeInputPaths.add(snapshot.artwork.path);
@@ -127,8 +127,8 @@ async function preflightFocusedCapture(
   { artwork, output, overwrite, resolutions, scenario },
   context,
 ) {
-  const selected = selectFocusedPresentationCapture(
-    buildPresentationCapturePlan(),
+  const selected = selectFocusedFixtureScreenshot(
+    buildFixtureScreenshotPlan(),
     scenario,
   );
   if (artwork !== undefined && !customArtworkScenarios.has(selected.scenario)) {
@@ -160,7 +160,7 @@ async function preflightFocusedCapture(
   const runtimeInputPaths = [...captureFontPaths, selected.fixture];
   let selectedSnapshot;
   try {
-    selectedSnapshot = await loadPresentationCaptureSnapshot(selected.fixture);
+    selectedSnapshot = await loadFixtureScreenshotSnapshot(selected.fixture);
     if (
       customArtwork === undefined &&
       typeof selectedSnapshot.artwork?.path === "string"
@@ -186,7 +186,7 @@ async function preflightOrdinaryScenarioSet(
   { artwork, output, overwrite, resolutions },
   context,
 ) {
-  const selectedScenarios = buildPresentationCapturePlan().filter(
+  const selectedScenarios = buildFixtureScreenshotPlan().filter(
     (capture) =>
       capture.variant === "matrix" &&
       capture.viewport === "3840x2160" &&
@@ -205,7 +205,7 @@ async function preflightOrdinaryScenarioSet(
   for (const selected of selectedScenarios) {
     runtimeInputPaths.add(selected.fixture);
     try {
-      const snapshot = await loadPresentationCaptureSnapshot(selected.fixture);
+      const snapshot = await loadFixtureScreenshotSnapshot(selected.fixture);
       snapshots.set(selected.fixture, snapshot);
       if (
         (!customArtworkScenarios.has(selected.scenario) ||
@@ -251,7 +251,7 @@ async function preflightOrdinaryScenarioSet(
 function normalizeCaptureResolutions(resolutions) {
   const requestedResolutions =
     resolutions.length === 0
-      ? [presentationCaptureResolution(3840, 2160)]
+      ? [fixtureScreenshotResolution(3840, 2160)]
       : resolutions;
   const duplicateResolution = requestedResolutions.find(
     ({ viewport }, index) =>
@@ -385,7 +385,7 @@ async function addDestinationFailures(
 function assertCapturePreflightSucceeded(failures) {
   if (failures.length > 0) {
     throw new Error(
-      `Presentation Capture preflight failed:\n${failures.map((failure) => `- ${failure}`).join("\n")}`,
+      `Fixture Screenshot preflight failed:\n${failures.map((failure) => `- ${failure}`).join("\n")}`,
     );
   }
 }

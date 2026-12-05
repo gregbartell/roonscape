@@ -14,9 +14,9 @@ const SEEK_DISCONTINUITY_SECONDS: f64 = 0.5;
 pub(crate) enum LyricMotionCause {
     Settled,
     NaturalCueHandoff,
-    IntentionalBlankEntry,
-    IntentionalBlankExit,
-    IntentionalBlankContinuation,
+    BlankCueEntry,
+    BlankCueExit,
+    BlankCueContinuation,
     SkippedCueDestination,
     ExternalSeek,
     TimelineRevision,
@@ -387,11 +387,11 @@ fn cue_change_cause(source: &LyricPresentation, target: &LyricPresentation) -> L
     if !adjacent {
         LyricMotionCause::SkippedCueDestination
     } else if source_is_blank && target_is_blank {
-        LyricMotionCause::IntentionalBlankContinuation
+        LyricMotionCause::BlankCueContinuation
     } else if target_is_blank {
-        LyricMotionCause::IntentionalBlankEntry
+        LyricMotionCause::BlankCueEntry
     } else if source_is_blank {
-        LyricMotionCause::IntentionalBlankExit
+        LyricMotionCause::BlankCueExit
     } else {
         LyricMotionCause::NaturalCueHandoff
     }
@@ -788,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn intentional_blank_context_keeps_one_row_throughout_handoffs() {
+    fn blank_cue_context_keeps_one_row_throughout_handoffs() {
         let mut presentation = LyricPresentation {
             timeline_signature: 1,
             timeline: ["Before", "", " \n ", "After", "", "Later"]
@@ -875,7 +875,7 @@ mod tests {
         next_song.update_with_information(4, None, false, replaced_at, true);
         assert_eq!(next_song.frame_at(replaced_at).composition_progress, before);
         assert!(next_song.frame_at(replaced_at).cues.is_empty());
-        // Pauses and authoritative timing updates cannot end or refresh discovery.
+        // Pauses and reported timing updates cannot end or refresh discovery.
         for millis in [2_500, 4_999, 5_100, 7_389] {
             let now = Duration::from_millis(millis);
             next_song.observe_playback(5, Some(0.0), false, now);
@@ -940,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn authoritative_restart_clears_the_reel_without_cutting_composition_motion() {
+    fn reported_restart_clears_the_reel_without_cutting_composition_motion() {
         let current = lyrics(1, Some("Earlier"), "Later passage", Some("Upcoming"));
         let mut motion = LyricMotion::new(1, Some(&current));
         motion.observe_playback(1, Some(30.0), true, Duration::ZERO);

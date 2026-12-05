@@ -80,9 +80,9 @@
       "palette": "fixed-no-art"
     },
     {
-      "scenario": "pairing-required",
+      "scenario": "authorization-required",
       "label": "Awaiting Roon Authorization",
-      "fixture": "src/shared/fixtures/pairing-required.json",
+      "fixture": "src/shared/fixtures/authorization-required.json",
       "palette": "fixed-no-art"
     },
     {

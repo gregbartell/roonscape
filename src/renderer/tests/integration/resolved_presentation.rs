@@ -5,90 +5,90 @@ use std::time::Duration;
 
 use roonscape_renderer::{
     ArtworkContent, ArtworkDecoration, ArtworkLayout, ArtworkReference, Presentation,
-    PresentationActivityMotion, PresentationPalette, PresentationStatusEmphasis,
-    PresentationStatusMotion, PresentationStatusSymbol, parse_snapshot, presentation_from_snapshot,
+    PresentationActivityMotion, PresentationPalette, StatusIndicatorEmphasis,
+    StatusIndicatorMotion, StatusIndicatorSymbol, parse_snapshot, presentation_from_snapshot,
     resolve_presentation,
 };
 
 #[test]
-fn resolves_canonical_presentation_status_for_every_fixture_condition_and_form() {
+fn resolves_canonical_status_indicator_for_every_fixture_condition_and_form() {
     let expected = [
         (
             "playing.json",
             "PLAYING",
-            PresentationStatusSymbol::Playing,
-            PresentationStatusMotion::Static,
-            PresentationStatusEmphasis::FullAccent,
+            StatusIndicatorSymbol::Playing,
+            StatusIndicatorMotion::Static,
+            StatusIndicatorEmphasis::FullAccent,
             false,
         ),
         (
             "paused.json",
             "PAUSED",
-            PresentationStatusSymbol::Paused,
-            PresentationStatusMotion::Static,
-            PresentationStatusEmphasis::MutedAccent,
+            StatusIndicatorSymbol::Paused,
+            StatusIndicatorMotion::Static,
+            StatusIndicatorEmphasis::MutedAccent,
             false,
         ),
         (
             "loading.json",
             "STARTING",
-            PresentationStatusSymbol::Starting,
-            PresentationStatusMotion::ContinuousRotation {
+            StatusIndicatorSymbol::Starting,
+            StatusIndicatorMotion::ContinuousRotation {
                 period: Duration::from_millis(1_800),
             },
-            PresentationStatusEmphasis::FullAccent,
+            StatusIndicatorEmphasis::FullAccent,
             false,
         ),
         (
             "loading-empty.json",
             "STARTING",
-            PresentationStatusSymbol::Starting,
-            PresentationStatusMotion::ContinuousRotation {
+            StatusIndicatorSymbol::Starting,
+            StatusIndicatorMotion::ContinuousRotation {
                 period: Duration::from_millis(1_800),
             },
-            PresentationStatusEmphasis::FullAccent,
+            StatusIndicatorEmphasis::FullAccent,
             true,
         ),
         (
             "stopped.json",
             "IDLE",
-            PresentationStatusSymbol::Idle,
-            PresentationStatusMotion::Static,
-            PresentationStatusEmphasis::MutedAccent,
+            StatusIndicatorSymbol::Idle,
+            StatusIndicatorMotion::Static,
+            StatusIndicatorEmphasis::MutedAccent,
             true,
         ),
         (
-            "pairing-required.json",
-            "PAIRING REQUIRED",
-            PresentationStatusSymbol::PairingRequired,
-            PresentationStatusMotion::Static,
-            PresentationStatusEmphasis::FullAccent,
+            "authorization-required.json",
+            "AUTHORIZATION REQUIRED",
+            StatusIndicatorSymbol::AuthorizationRequired,
+            StatusIndicatorMotion::Static,
+            StatusIndicatorEmphasis::FullAccent,
             true,
         ),
         (
             "disconnected.json",
             "DISCONNECTED",
-            PresentationStatusSymbol::Disconnected,
-            PresentationStatusMotion::Static,
-            PresentationStatusEmphasis::FullAccent,
+            StatusIndicatorSymbol::Disconnected,
+            StatusIndicatorMotion::Static,
+            StatusIndicatorEmphasis::FullAccent,
             true,
         ),
         (
             "output-unavailable.json",
             "OUTPUT UNAVAILABLE",
-            PresentationStatusSymbol::OutputUnavailable,
-            PresentationStatusMotion::Static,
-            PresentationStatusEmphasis::FullAccent,
+            StatusIndicatorSymbol::OutputUnavailable,
+            StatusIndicatorMotion::Static,
+            StatusIndicatorEmphasis::FullAccent,
             true,
         ),
     ];
     let repository_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
-    for (fixture_name, label, symbol, motion, emphasis, is_full_field) in expected {
+    for (fixture_name, label, symbol, motion, emphasis, is_status_screen) in expected {
         let snapshot = parse_snapshot(&support::fixture(fixture_name))
-            .expect("Presentation Status fixture should be valid");
+            .expect("Status Indicator fixture should be valid");
         let presentation = presentation_from_snapshot(&snapshot)
-            .expect("Presentation Status fixture should produce a presentation");
+            .expect("Status Indicator fixture should produce a presentation");
 
         let resolved = resolve_presentation(&presentation, &repository_root);
 
@@ -97,15 +97,15 @@ fn resolves_canonical_presentation_status_for_every_fixture_condition_and_form()
         assert_eq!(resolved.status().motion, motion, "{fixture_name}");
         assert_eq!(resolved.status().emphasis, emphasis, "{fixture_name}");
         assert_eq!(
-            matches!(resolved.presentation, Presentation::FullField(_)),
-            is_full_field,
+            matches!(resolved.presentation, Presentation::StatusScreen(_)),
+            is_status_screen,
             "{fixture_name}",
         );
     }
 }
 
 #[test]
-fn resolves_every_full_field_snapshot_with_truthful_copy_identity_and_fallback_palette() {
+fn resolves_every_status_screen_snapshot_with_truthful_copy_identity_and_fallback_palette() {
     let expected = [
         ("stopped.json", "IDLE", "Nothing is playing", None, true),
         (
@@ -130,8 +130,8 @@ fn resolves_every_full_field_snapshot_with_truthful_copy_identity_and_fallback_p
             true,
         ),
         (
-            "pairing-required.json",
-            "PAIRING REQUIRED",
+            "authorization-required.json",
+            "AUTHORIZATION REQUIRED",
             "Enable RoonScape",
             Some("In a Roon client, open Settings → Extensions and enable RoonScape."),
             false,
@@ -148,7 +148,7 @@ fn resolves_every_full_field_snapshot_with_truthful_copy_identity_and_fallback_p
             "OUTPUT UNAVAILABLE",
             "Check the selected output",
             Some(
-                "Open RoonScape setup to choose another Tracked Output, or make the selected output available in Roon.",
+                "Open RoonScape setup to choose another output, or make the selected output available in Roon.",
             ),
             true,
         ),
@@ -157,20 +157,20 @@ fn resolves_every_full_field_snapshot_with_truthful_copy_identity_and_fallback_p
 
     for (fixture_name, status, heading, explanation, has_identity) in expected {
         let snapshot = parse_snapshot(&support::fixture(fixture_name))
-            .expect("full-field fixture should be valid");
+            .expect("Status Screen fixture should be valid");
         let presentation = presentation_from_snapshot(&snapshot)
-            .expect("full-field fixture should produce a presentation");
+            .expect("Status Screen fixture should produce a presentation");
 
         let resolved = resolve_presentation(&presentation, &repository_root);
-        let Presentation::FullField(full_field) = resolved.presentation else {
-            panic!("{fixture_name} should resolve to a full-field presentation");
+        let Presentation::StatusScreen(status_screen) = resolved.presentation else {
+            panic!("{fixture_name} should resolve to a Status Screen presentation");
         };
 
-        assert_eq!(full_field.status.label, status, "{fixture_name}");
-        assert_eq!(full_field.heading, heading, "{fixture_name}");
-        assert_eq!(full_field.explanation, explanation, "{fixture_name}");
+        assert_eq!(status_screen.status.label, status, "{fixture_name}");
+        assert_eq!(status_screen.heading, heading, "{fixture_name}");
+        assert_eq!(status_screen.explanation, explanation, "{fixture_name}");
         assert_eq!(
-            full_field.identity.is_some(),
+            status_screen.identity.is_some(),
             has_identity,
             "{fixture_name}",
         );
@@ -197,13 +197,13 @@ fn unreadable_artwork_without_metadata_resolves_to_details_unavailable() {
         .expect("artwork-referencing snapshot should produce a presentation");
 
     let resolved = resolve_presentation(&presentation, repository_root.path());
-    let Presentation::FullField(full_field) = resolved.presentation else {
+    let Presentation::StatusScreen(status_screen) = resolved.presentation else {
         panic!("unreadable artwork without metadata should not retain Now Playing layout");
     };
 
-    assert_eq!(full_field.status.label, "PLAYING");
-    assert_eq!(full_field.heading, "Now Playing details unavailable");
-    assert!(full_field.identity.is_some());
+    assert_eq!(status_screen.status.label, "PLAYING");
+    assert_eq!(status_screen.heading, "Now Playing details unavailable");
+    assert!(status_screen.identity.is_some());
     assert_eq!(resolved.palette, PresentationPalette::fallback());
 }
 

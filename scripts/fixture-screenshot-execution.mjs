@@ -1,4 +1,4 @@
-export async function executePresentationCapturePlan(
+export async function executeFixtureScreenshotPlan(
   plan,
   {
     sessionAdapter,
@@ -33,7 +33,7 @@ export async function executePresentationCapturePlan(
       activeCapture === undefined
         ? "before the first Fixture Scenario started"
         : `while capturing Fixture Scenario ${activeCapture.scenario} at ${activeCapture.viewport}`;
-    const setName = plan.incompleteSetName ?? "Presentation Capture";
+    const setName = plan.incompleteSetName ?? "Fixture Screenshot";
     const executionError = new Error(
       `${setName} is incomplete (${completedPaths.length}/${plan.captures.length} captures completed) ${active}.\nCompleted captures:\n${completed}\nFailure: ${errorMessage(error)}`,
       { cause: error },

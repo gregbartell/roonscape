@@ -126,7 +126,7 @@ async function checkIdentityRow(reduced) {
         { timeoutMilliseconds },
       );
 
-    await observe("initial Full-field Presentation", (events) => {
+    await observe("initial Status Screen", (events) => {
       const received = receivedMicrosFor(events, 1);
       assert.ok(
         events.some(

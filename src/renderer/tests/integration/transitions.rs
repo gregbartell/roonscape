@@ -101,7 +101,7 @@ fn coordinated(fixture_name: &str) -> (u64, CoordinatedPresentation) {
         .expect("transition fixture should produce a presentation");
     let artwork_path = match &presentation {
         Presentation::NowPlaying(now_playing) => now_playing.artwork_path.clone(),
-        Presentation::FullField(_) => None,
+        Presentation::StatusScreen(_) => None,
     };
     let resolved_artwork = artwork_path.as_deref().map(|path| {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -254,7 +254,7 @@ fn crossfades_light_now_playing_into_missing_content_as_complete_layers() {
     let resolved = resolve_presentation(&presentation, Path::new(""));
     let artwork_path = match &resolved.presentation {
         Presentation::NowPlaying(now_playing) => now_playing.artwork_path.clone(),
-        Presentation::FullField(_) => panic!("light artwork should retain Now Playing layout"),
+        Presentation::StatusScreen(_) => panic!("light artwork should retain Now Playing layout"),
     };
     let light = CoordinatedPresentation {
         presentation: resolved.presentation,
@@ -276,7 +276,7 @@ fn crossfades_light_now_playing_into_missing_content_as_complete_layers() {
 
     assert!(matches!(
         transition.current().value().presentation,
-        Presentation::FullField(_)
+        Presentation::StatusScreen(_)
     ));
     assert_eq!(
         transition.current().value().palette,

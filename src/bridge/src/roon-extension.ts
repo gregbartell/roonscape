@@ -1,4 +1,4 @@
-import type { DiagnosticCapture } from "./diagnostic-capture.js";
+import type { BridgeCapture } from "./bridge-capture.js";
 import type {
   AuthorizationStore,
   CreateRoonServices,
@@ -48,7 +48,7 @@ export function initializeRoonExtension({
 export function connectRoonExtension(
   extension: RoonServices["extension"],
   roonServerHost?: RoonServerHost,
-  diagnosticCapture?: DiagnosticCapture,
+  bridgeCapture?: BridgeCapture,
 ): { stop(): void } {
   if (roonServerHost === undefined) {
     extension.start_discovery();
@@ -61,7 +61,7 @@ export function connectRoonExtension(
   if (extension.ws_connect === undefined) {
     throw new Error("This Roon API does not support direct connections");
   }
-  diagnosticCapture?.record("discovery", {
+  bridgeCapture?.record("discovery", {
     role: "ordinary",
     state: "started",
     roonServerHost,
@@ -74,7 +74,7 @@ export function connectRoonExtension(
       if (cancellation.signal.aborted) {
         return;
       }
-      diagnosticCapture?.record("discovery", {
+      bridgeCapture?.record("discovery", {
         role: "ordinary",
         state: "resolved",
         roonServerHost,
@@ -86,7 +86,7 @@ export function connectRoonExtension(
       });
     })
     .catch(() => {
-      diagnosticCapture?.record("discovery", {
+      bridgeCapture?.record("discovery", {
         role: "ordinary",
         state: cancellation.signal.aborted ? "cancelled" : "failed",
         roonServerHost,

@@ -6,9 +6,9 @@ the [verification policy](verification.md#executable-checks-and-presentation-wor
 
 ## Isolation and registration
 
-Headless Fixture Mode, Presentation Captures, and verification use
+Headless Fixture Mode, Fixture Screenshots, and verification use
 [`native-session.mjs`](../../scripts/native-session.mjs). Each session owns a
-temporary Display Configuration, private home/XDG directories, an Xvfb display,
+temporary Configuration, private home/XDG directories, an Xvfb display,
 a D-Bus session bus, and monitored child processes. Inherited desktop and fixture
 overrides are cleared before the isolated environment is configured.
 
@@ -30,7 +30,7 @@ plugin, rendering, and per-screen scale overrides.
 
 The separately invoked physical presentation command can borrow an explicitly
 selected X11 display. Its native session still owns a private home/XDG tree,
-Display Configuration, D-Bus session, and application processes. It neither
+Configuration, D-Bus session, and application processes. It neither
 starts nor stops the borrowed display, and it passes only the selected X
 authority to access it. Read [physical acceptance](physical-presentation.md)
 for the capability restrictions and evidence limits.
@@ -39,7 +39,7 @@ for the capability restrictions and evidence limits.
 
 Native-session startup and window readiness waits have five-second bounds. Window
 readiness checks require a mapped window at the requested dimensions. The
-[Presentation Capture renderer](../../scripts/presentation-capture-renderer.mjs)
+[Fixture Screenshot renderer](../../scripts/fixture-screenshot-renderer.mjs)
 allows thirty seconds for each painted-revision acknowledgement and separately
 for PNG encoding. Painted readiness includes presentation work and a matching
 painted frame, which can exceed five seconds under concurrent rendering load.

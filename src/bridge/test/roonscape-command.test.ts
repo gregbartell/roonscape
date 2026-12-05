@@ -24,10 +24,10 @@ import {
   type RunningChild,
   runRoonScapeCommand,
 } from "../src/roonscape-command.js";
-import { FileDisplayConfigurationStore } from "../src/display-configuration.js";
+import { FileConfigurationStore } from "../src/configuration.js";
 import type { SetupKey } from "../src/first-time-setup.js";
 import { openRuntimeSession } from "../src/runtime-session.js";
-import type { PresentationSnapshot } from "../src/snapshot.js";
+import type { PlaybackSnapshot } from "../src/snapshot.js";
 import { withTaskDirectory } from "./support.js";
 
 const bridgeEntry = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -53,7 +53,7 @@ test("help describes the owner-facing command", async () => {
   assert.match(output.join("\n"), /--setup/);
   assert.match(
     output.join("\n"),
-    /--roon-server HOST\n {17}Discover this Roon Server Host directly/,
+    /--roon-server HOST\n {17}Discover this Roon Server directly/,
   );
   assert.match(output.join("\n"), /--help/);
   assert.match(output.join("\n"), /--version/);
@@ -180,7 +180,7 @@ for (const invalidArguments of [
   });
 }
 
-test("Roon Server Host remains absent from Display Configuration", async () => {
+test("Roon Server remains absent from Configuration", async () => {
   let bridgeOptions:
     Parameters<RoonScapeCommandDependencies["launchBridge"]>[0] | undefined;
   let savedConfiguration:
@@ -263,7 +263,7 @@ test("--config takes precedence over the standard XDG path", async () => {
 });
 
 test(
-  "valid --config without Roon Authorization presents pairing required",
+  "valid --config without Roon Authorization presents authorization required",
   { timeout: 30_000 },
   async (context) => {
     await withTaskDirectory(async (taskDirectory) => {
@@ -287,8 +287,7 @@ test(
         commandDependencies({
           currentDirectory: taskDirectory,
           authorizationFile: () => authorizationFile,
-          loadConfiguration: (file) =>
-            new FileDisplayConfigurationStore(file).load(),
+          loadConfiguration: (file) => new FileConfigurationStore(file).load(),
           openRuntime: async () => ({
             socketPath,
             cleanup: async () => undefined,
@@ -318,7 +317,7 @@ test(
       );
 
       let commandExit: number;
-      let snapshot: PresentationSnapshot;
+      let snapshot: PlaybackSnapshot;
       try {
         snapshot = await readFirstSnapshot(
           socketPath,
@@ -331,12 +330,12 @@ test(
       }
 
       assert.equal(commandExit, 0);
-      assert.equal(snapshot.availability, "pairingRequired");
+      assert.equal(snapshot.availability, "authorizationRequired");
     });
   },
 );
 
-test("missing Display Configuration fails promptly without an interactive terminal", async () => {
+test("missing Configuration fails promptly without an interactive terminal", async () => {
   const errors: string[] = [];
   const dependencies = commandDependencies({
     writeError: (line) => errors.push(line),
@@ -345,7 +344,7 @@ test("missing Display Configuration fails promptly without an interactive termin
   const result = await runRoonScapeCommand([], dependencies);
 
   assert.equal(result, 1);
-  assert.match(errors.join("\n"), /Display Configuration is missing/);
+  assert.match(errors.join("\n"), /Configuration is missing/);
   assert.match(errors.join("\n"), /interactive terminal/);
   assert.match(errors.join("\n"), /--config PATH/);
 });
@@ -399,7 +398,7 @@ test("first-time setup saves OLED defaults and continues into the presentation",
   assert.match(output.join("\n"), /5 minutes/);
   assert.match(output.join("\n"), /35 percent/);
   assert.match(output.join("\n"), /1 minute/);
-  assert.match(output.join("\n"), /Layout mirroring dwell: 15 minutes/);
+  assert.match(output.join("\n"), /Layout flip dwell: 15 minutes/);
   assert.match(output.join("\n"), /Dark palette only: no/);
   assert.match(output.join("\n"), /Ctrl-C.*cancel without saving/);
   assert.doesNotMatch(output.join("\n"), /Retry|Quit|Press Q/);
@@ -478,7 +477,7 @@ test("--setup preserves the saved choices and exits without launching", async ()
   assert.match(output.join("\n"), /4 minutes/);
   assert.match(output.join("\n"), /30 percent/);
   assert.match(output.join("\n"), /45 seconds/);
-  assert.match(output.join("\n"), /Layout mirroring dwell: 20 minutes/);
+  assert.match(output.join("\n"), /Layout flip dwell: 20 minutes/);
   assert.match(output.join("\n"), /Dark palette only: yes/);
   assert.deepEqual(saved, savedConfiguration);
 });
@@ -609,11 +608,11 @@ test("--setup prefills OLED values and corrects invalid custom entries", async (
     { prompt: "Pixel-shift cadence in seconds:", initialValue: "45" },
     { prompt: "Pixel-shift cadence in seconds:", initialValue: "45" },
     {
-      prompt: "Layout mirroring dwell in seconds (or off):",
+      prompt: "Layout flip dwell in seconds (or off):",
       initialValue: "1200",
     },
     {
-      prompt: "Layout mirroring dwell in seconds (or off):",
+      prompt: "Layout flip dwell in seconds (or off):",
       initialValue: "1200",
     },
     { prompt: "Dark palette only (y/n):", initialValue: "y" },
@@ -630,7 +629,7 @@ test("--setup prefills OLED values and corrects invalid custom entries", async (
   );
   assert.match(
     errors.join("\n"),
-    /Layout mirroring dwell must be a positive whole number of seconds or off/,
+    /Layout flip dwell must be a positive whole number of seconds or off/,
   );
   assert.match(errors.join("\n"), /Enter y for yes or n for no/);
   assert.deepEqual(savedConfiguration, {
@@ -700,9 +699,7 @@ test("--setup --config changes only the Tracked Output with a private atomic rep
       '{"trackedOutputId":"output-speaker-system","lyricsEnabled":true,"trackedOutputName":"Speaker System","oledProtection":{"inactivityGracePeriodSeconds":240,"inactivityDimmedOpacity":0.3,"pixelShiftCadenceSeconds":45,"layoutFlipDwellSeconds":1200,"darkPaletteOnly":true}}\n',
       { mode: 0o644 },
     );
-    const configurationStore = new FileDisplayConfigurationStore(
-      configurationFile,
-    );
+    const configurationStore = new FileConfigurationStore(configurationFile);
     const result = await runRoonScapeCommand(
       ["--setup", "--config", "settings/display.json"],
       commandDependencies({
@@ -759,7 +756,7 @@ test("--setup --config changes only the Tracked Output with a private atomic rep
 });
 
 for (const cancelAt of ["lyrics", "OLED"]) {
-  test(`cancelling ${cancelAt} reconfiguration leaves the Display Configuration byte-for-byte intact`, async () => {
+  test(`cancelling ${cancelAt} reconfiguration leaves the Configuration byte-for-byte intact`, async () => {
     await withTaskDirectory(async (taskDirectory) => {
       const configurationFile = path.join(taskDirectory, "display.json");
       const original = `{
@@ -776,9 +773,7 @@ for (const cancelAt of ["lyrics", "OLED"]) {
 }
 `;
       await writeFile(configurationFile, original, { mode: 0o600 });
-      const configurationStore = new FileDisplayConfigurationStore(
-        configurationFile,
-      );
+      const configurationStore = new FileConfigurationStore(configurationFile);
       const result = await runRoonScapeCommand(
         ["--setup", "--config", configurationFile],
         commandDependencies({
@@ -812,16 +807,14 @@ for (const cancelAt of ["lyrics", "OLED"]) {
   });
 }
 
-test("failed reconfiguration leaves the Display Configuration byte-for-byte intact", async () => {
+test("failed reconfiguration leaves the Configuration byte-for-byte intact", async () => {
   await withTaskDirectory(async (taskDirectory) => {
     const configurationFile = path.join(taskDirectory, "config/display.json");
     const original =
       '{"trackedOutputId":"output-study","lyricsEnabled":true,"trackedOutputName":"Speaker System","oledProtection":{"inactivityGracePeriodSeconds":240,"inactivityDimmedOpacity":0.3,"pixelShiftCadenceSeconds":45,"layoutFlipDwellSeconds":1200,"darkPaletteOnly":true}}\n';
     await mkdir(path.dirname(configurationFile), { recursive: true });
     await writeFile(configurationFile, original, { mode: 0o600 });
-    const configurationStore = new FileDisplayConfigurationStore(
-      configurationFile,
-    );
+    const configurationStore = new FileConfigurationStore(configurationFile);
     const errors: string[] = [];
     await chmod(path.dirname(configurationFile), 0o500);
 
@@ -855,14 +848,12 @@ test("failed reconfiguration leaves the Display Configuration byte-for-byte inta
   });
 });
 
-test("setup atomically publishes a private Display Configuration before launch", async () => {
+test("setup atomically publishes a private Configuration before launch", async () => {
   await withTaskDirectory(async (taskDirectory) => {
     const configurationFile = path.join(taskDirectory, "config/display.json");
-    const configurationStore = new FileDisplayConfigurationStore(
-      configurationFile,
-    );
+    const configurationStore = new FileConfigurationStore(configurationFile);
     let configurationAtLaunch:
-      ReturnType<FileDisplayConfigurationStore["load"]> | undefined;
+      ReturnType<FileConfigurationStore["load"]> | undefined;
     const bridge = pendingChild(() => undefined);
 
     const result = await runRoonScapeCommand(
@@ -964,7 +955,7 @@ test("waiting for Roon Authorization keeps one discovery attempt active", async 
   assert.doesNotMatch(output.join("\n"), /Retry|Quit/);
 });
 
-test("Ctrl-C while waiting for Roon Authorization leaves Display Configuration untouched", async () => {
+test("Ctrl-C while waiting for Roon Authorization leaves Configuration untouched", async () => {
   let discoveryCancelled = false;
   let saved = false;
   let launched = false;
@@ -1050,8 +1041,7 @@ test("arrow-key selection disambiguates identical Tracked Output choices", async
   assert.equal(result, 0);
   assert.equal(selectedTrackedOutput, "output-usb-dac-right");
   assert.equal(
-    output.filter((line) => line.startsWith("Choose the Tracked Output"))
-      .length,
+    output.filter((line) => line.startsWith("Choose the output")).length,
     1,
   );
   assert.match(output.join("\n"), /USB DAC.*Living Room.*output-usb-dac-left/);
@@ -1114,7 +1104,7 @@ test("empty discovery exits with guidance to rerun setup", async () => {
   assert.equal(result, 1);
   assert.equal(discoveryAttempt, 1);
   assert.equal(saved, false);
-  assert.match(errors.join("\n"), /No Tracked Outputs/);
+  assert.match(errors.join("\n"), /No outputs are available/);
   assert.match(errors.join("\n"), /rerun roonscape --setup/);
 });
 
@@ -1136,7 +1126,7 @@ test("failed discovery exits with guidance to rerun setup", async () => {
   assert.match(errors.join("\n"), /Rerun roonscape --setup to try again/);
 });
 
-test("malformed interactive Display Configuration is reported before repair is offered", async () => {
+test("malformed interactive Configuration is reported before repair is offered", async () => {
   const events: string[] = [];
   let saved = false;
   const result = await runRoonScapeCommand(
@@ -1157,11 +1147,11 @@ test("malformed interactive Display Configuration is reported before repair is o
 
   assert.equal(result, 130);
   assert.equal(saved, false);
-  assert.match(events[0] ?? "", /Display Configuration is invalid/);
+  assert.match(events[0] ?? "", /Configuration is invalid/);
   assert.match(events[1] ?? "", /repair/);
 });
 
-test("malformed noninteractive Display Configuration never enters setup", async () => {
+test("malformed noninteractive Configuration never enters setup", async () => {
   const errors: string[] = [];
   let inputRead = false;
   const result = await runRoonScapeCommand(
@@ -1693,7 +1683,7 @@ function commandDependencies(
     },
     readSetupValue: async (_prompt, initialValue) => initialValue,
     saveConfiguration: () => {
-      throw new Error("Display Configuration should not be saved");
+      throw new Error("Configuration should not be saved");
     },
     openRuntime: async () => {
       throw new Error("runtime should not be opened");
@@ -1717,7 +1707,7 @@ async function readFirstSnapshot(
   socketPath: string,
   bridgeResult: Promise<ChildResult>,
   testSignal: AbortSignal,
-): Promise<PresentationSnapshot> {
+): Promise<PlaybackSnapshot> {
   const stopSnapshotObservation = new AbortController();
   const snapshotSignal = AbortSignal.any([
     testSignal,
@@ -1728,7 +1718,7 @@ async function readFirstSnapshot(
       readSnapshotWhenAvailable(socketPath, snapshotSignal),
       bridgeResult.then((result) => {
         throw new Error(
-          `RoonScape Bridge exited before publishing a snapshot (${result.exitCode ?? result.signal})`,
+          `Bridge exited before publishing a snapshot (${result.exitCode ?? result.signal})`,
         );
       }),
     ]);
@@ -1740,7 +1730,7 @@ async function readFirstSnapshot(
 async function readSnapshotWhenAvailable(
   socketPath: string,
   signal: AbortSignal,
-): Promise<PresentationSnapshot> {
+): Promise<PlaybackSnapshot> {
   for (;;) {
     signal.throwIfAborted();
     try {
@@ -1749,7 +1739,7 @@ async function readSnapshotWhenAvailable(
       const lines = createInterface({ input: client });
       try {
         const [line] = (await once(lines, "line", { signal })) as [string];
-        return JSON.parse(line) as PresentationSnapshot;
+        return JSON.parse(line) as PlaybackSnapshot;
       } finally {
         client.destroy();
       }
@@ -1901,7 +1891,7 @@ for (const [arguments_, expected] of [
     { directory: "/evidence", budgetBytes: 8388608 },
   ],
 ] as const) {
-  test(`Bridge Diagnostic Capture launch options: ${JSON.stringify(arguments_)}`, async () => {
+  test(`Bridge Capture launch options: ${JSON.stringify(arguments_)}`, async () => {
     let launched: unknown;
     const result = await runRoonScapeCommand(
       [...arguments_],
@@ -1925,7 +1915,7 @@ for (const [arguments_, expected] of [
     );
     assert.equal(result, 0);
     assert.deepEqual(
-      (launched as { diagnosticCapture?: unknown }).diagnosticCapture,
+      (launched as { bridgeCapture?: unknown }).bridgeCapture,
       expected,
     );
   });

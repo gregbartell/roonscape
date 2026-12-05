@@ -129,11 +129,7 @@ exit 1
       });
 
       await waitFor(
-        () =>
-          assert.match(
-            child.capturedStandardOutput,
-            /RoonScape Bridge listening at/,
-          ),
+        () => assert.match(child.capturedStandardOutput, /Bridge listening at/),
         child,
         "Bridge readiness",
       );
@@ -165,7 +161,7 @@ exit 1
         assert.equal(
           records.find((record) => record.type === "snapshot").data.snapshot
             .availability,
-          "pairingRequired",
+          "authorizationRequired",
         );
         assert.ok(
           records.some(

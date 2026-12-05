@@ -1,15 +1,12 @@
 import type {
-  DiagnosticCapture,
+  BridgeCapture,
   DiagnosticSource,
   DiagnosticContributors,
-} from "./diagnostic-capture.js";
-import type { Availability, PresentationSnapshot } from "./snapshot.js";
+} from "./bridge-capture.js";
+import type { RoonAvailability, PlaybackSnapshot } from "./snapshot.js";
 import type { ArtworkFiles } from "./artwork-file-store.js";
 import { attemptAllCleanup } from "./cleanup.js";
-import type {
-  DisplayConfiguration,
-  DisplayConfigurationStore,
-} from "./display-configuration.js";
+import type { Configuration, ConfigurationStore } from "./configuration.js";
 import {
   SnapshotPublicationError,
   assertSnapshotPublishable,
@@ -31,8 +28,8 @@ import {
 } from "./roon-extension.js";
 import type { RoonServerHost } from "./roon-server-host.js";
 
-type Unavailable = Exclude<Availability, "available">;
-type SnapshotState = Omit<PresentationSnapshot, "revision">;
+type Unavailable = Exclude<RoonAvailability, "available">;
+type SnapshotState = Omit<PlaybackSnapshot, "revision">;
 type PublishState = (
   state: SnapshotState,
   contributors?: DiagnosticContributors,
@@ -96,7 +93,7 @@ export interface RoonNowPlaying {
 export interface RoonZone {
   zone_id: string;
   display_name: string;
-  state: NonNullable<PresentationSnapshot["playback"]>;
+  state: NonNullable<PlaybackSnapshot["playback"]>;
   outputs: RoonOutput[];
   now_playing?: RoonNowPlaying;
 }
@@ -170,24 +167,24 @@ export interface RoonServices {
 }
 
 export interface RoonBridge {
-  currentSnapshot(): PresentationSnapshot;
+  currentSnapshot(): PlaybackSnapshot;
   lyricsVisible(revision: number): void;
   stop(): Promise<void>;
 }
 
 export type CreateRoonServices = (
   options: RoonExtensionOptions,
-  diagnosticCapture?: DiagnosticCapture,
+  bridgeCapture?: BridgeCapture,
 ) => RoonServices;
 
 interface StartRoonBridgeOptions {
-  diagnosticCapture?: DiagnosticCapture;
+  bridgeCapture?: BridgeCapture;
   authorizationStore: AuthorizationStore;
   artworkFiles: ArtworkFiles;
-  displayConfigurationStore: DisplayConfigurationStore;
+  configurationStore: ConfigurationStore;
   createRoonServices: CreateRoonServices;
   roonServerHost?: RoonServerHost;
-  publish(snapshot: PresentationSnapshot): void;
+  publish(snapshot: PlaybackSnapshot): void;
   reportPublicationFailure?: (reason: string) => void;
   scheduleArtworkRetry?: ScheduleArtworkRetry;
   now?: () => Date;
@@ -204,10 +201,10 @@ interface TrackedZoneState extends RetainedZone {
 }
 
 export function startRoonBridge({
-  diagnosticCapture,
+  bridgeCapture,
   authorizationStore,
   artworkFiles,
-  displayConfigurationStore,
+  configurationStore,
   createRoonServices,
   roonServerHost,
   publish,
@@ -215,24 +212,23 @@ export function startRoonBridge({
   scheduleArtworkRetry = scheduleRetryWithTimeout,
   now = () => new Date(),
   createLyricFeedConnection = (options) =>
-    createPrivateLyricFeedConnection(options, undefined, diagnosticCapture),
+    createPrivateLyricFeedConnection(options, undefined, bridgeCapture),
 }: StartRoonBridgeOptions): RoonBridge {
-  const lyricsEnabled =
-    displayConfigurationStore.load()?.lyricsEnabled === true;
+  const lyricsEnabled = configurationStore.load()?.lyricsEnabled === true;
   let revision = 0;
   const initialAvailability: Unavailable = hasAuthorization(
     authorizationStore.load(),
   )
     ? "disconnected"
-    : "pairingRequired";
+    : "authorizationRequired";
   let currentSnapshot = unavailableSnapshot(revision, initialAvailability);
-  let updateStatus: (availability: Availability) => void = () => undefined;
+  let updateStatus: (availability: RoonAvailability) => void = () => undefined;
   let updatePublicationFailureStatus: (reason: string) => void = () =>
     undefined;
   let lastPublicationFailureCode: string | undefined;
   let activeCore: RoonCore | undefined;
   let activeLyricFeed: LyricFeed | undefined;
-  let activeLyrics: PresentationSnapshot["lyrics"] = null;
+  let activeLyrics: PlaybackSnapshot["lyrics"] = null;
   let lyricSource: DiagnosticSource | undefined;
   let lyricRecovery: { reason: string; input?: DiagnosticSource } | undefined;
   let retainedRoonState: () => unknown = () => ({
@@ -252,8 +248,8 @@ export function startRoonBridge({
         input: lyricSource,
       };
       const recovered = { ...state, lyrics: null };
-      diagnosticCapture?.annotate(recovered, {
-        ...diagnosticCapture.sources(state),
+      bridgeCapture?.annotate(recovered, {
+        ...bridgeCapture.sources(state),
         lyrics: undefined,
       });
       return recovered;
@@ -280,10 +276,10 @@ export function startRoonBridge({
   };
   const publishState: PublishState = (
     state,
-    contributors = diagnosticCapture?.sources(state) ?? {},
-    trigger = diagnosticCapture?.input ? "received input" : "local publication",
+    contributors = bridgeCapture?.sources(state) ?? {},
+    trigger = bridgeCapture?.input ? "received input" : "local publication",
   ) => {
-    diagnosticCapture?.annotate(state, contributors);
+    bridgeCapture?.annotate(state, contributors);
     if (
       samePresentation(currentSnapshot, state) &&
       lastPublicationFailureCode === undefined
@@ -307,18 +303,15 @@ export function startRoonBridge({
         ? false
         : publishState(
             recoveredState,
-            diagnosticCapture?.sources(recoveredState),
+            bridgeCapture?.sources(recoveredState),
             "publication error recovery",
           );
     }
 
-    diagnosticCapture?.annotate(
-      candidate,
-      diagnosticCapture.sources(publishableState),
-    );
-    diagnosticCapture?.record("snapshot", {
+    bridgeCapture?.annotate(candidate, bridgeCapture.sources(publishableState));
+    bridgeCapture?.record("snapshot", {
       snapshot: candidate,
-      contributors: diagnosticCapture.sources(candidate),
+      contributors: bridgeCapture.sources(candidate),
       trigger:
         lyricRecovery === undefined
           ? trigger
@@ -332,7 +325,7 @@ export function startRoonBridge({
     return true;
   };
   const artworkPresentation = new ArtworkPresentationCoordinator({
-    diagnosticCapture,
+    bridgeCapture,
     artworkFiles,
     publishState,
     scheduleArtworkRetry,
@@ -343,7 +336,7 @@ export function startRoonBridge({
     prepareStateForPublication,
   });
 
-  diagnosticCapture?.setCheckpointProvider(() => ({
+  bridgeCapture?.setCheckpointProvider(() => ({
     roonState: retainedRoonState(),
     lyricFeed: {
       enabled: lyricsEnabled,
@@ -357,7 +350,7 @@ export function startRoonBridge({
   }));
 
   const publishLyrics = (
-    lyrics: PresentationSnapshot["lyrics"],
+    lyrics: PlaybackSnapshot["lyrics"],
     source?: DiagnosticSource,
   ): void => {
     lyricSource = source;
@@ -386,7 +379,7 @@ export function startRoonBridge({
         artwork: latest.artwork,
         lyrics: acceptedLyrics,
       },
-      { ...diagnosticCapture?.sources(latest), lyrics: source },
+      { ...bridgeCapture?.sources(latest), lyrics: source },
     );
   };
   const reconcileLyricFeed = (
@@ -403,18 +396,17 @@ export function startRoonBridge({
 
   const changeAvailability = (
     availability: Unavailable,
-    trackedOutput: PresentationSnapshot["trackedOutput"] = null,
+    trackedOutput: PlaybackSnapshot["trackedOutput"] = null,
   ): void => {
     publishState(unavailableState(availability, trackedOutput), {
-      availability: diagnosticCapture?.input,
+      availability: bridgeCapture?.input,
     });
     void artworkPresentation.cancelAndClear().catch(reportArtworkError);
   };
 
   const services = initializeRoonExtension({
     authorizationStore,
-    createRoonServices: (options) =>
-      createRoonServices(options, diagnosticCapture),
+    createRoonServices: (options) => createRoonServices(options, bridgeCapture),
     corePaired: (core) => {
       activeLyricFeed?.stop();
       activeLyricFeed = undefined;
@@ -423,11 +415,11 @@ export function startRoonBridge({
         coreId: core.core_id,
         unavailable: "awaiting zone subscription",
       });
-      const loadedConfiguration = displayConfigurationStore.load();
+      const loadedConfiguration = configurationStore.load();
       if (loadedConfiguration === null) {
         return;
       }
-      let configuration: DisplayConfiguration = loadedConfiguration;
+      let configuration: Configuration = loadedConfiguration;
       changeAvailability("outputUnavailable", {
         name: configuration.trackedOutputName,
       });
@@ -439,7 +431,7 @@ export function startRoonBridge({
             expectedCoreId: core.core_id,
             connect: createLyricFeedConnection,
             onTimeline: publishLyrics,
-            diagnosticCapture,
+            bridgeCapture,
           });
         } catch {
           activeLyricFeed = undefined;
@@ -458,9 +450,9 @@ export function startRoonBridge({
           zones.clear();
           for (const zone of event.zones ?? []) {
             const retained = { zone, sampledAt };
-            diagnosticCapture?.annotate(retained, {
-              zone: diagnosticCapture.input,
-              timing: diagnosticCapture.input,
+            bridgeCapture?.annotate(retained, {
+              zone: bridgeCapture.input,
+              timing: bridgeCapture.input,
             });
             zones.set(zone.zone_id, retained);
           }
@@ -481,9 +473,9 @@ export function startRoonBridge({
                   ? retainedZone.sampledAt
                   : sampledAt,
             };
-            diagnosticCapture?.annotate(updated, {
-              zone: diagnosticCapture.input,
-              timing: diagnosticCapture.input,
+            bridgeCapture?.annotate(updated, {
+              zone: bridgeCapture.input,
+              timing: bridgeCapture.input,
             });
             zones.set(zone.zone_id, updated);
           }
@@ -503,9 +495,9 @@ export function startRoonBridge({
                 },
               },
             };
-            diagnosticCapture?.annotate(updated, {
-              ...diagnosticCapture.sources(retainedZone),
-              timing: diagnosticCapture.input,
+            bridgeCapture?.annotate(updated, {
+              ...bridgeCapture.sources(retainedZone),
+              timing: bridgeCapture.input,
             });
             zones.set(seekChange.zone_id, updated);
           }
@@ -520,7 +512,7 @@ export function startRoonBridge({
             : "partial: subscription baseline unavailable",
           zones: [...zones.values()].map((retained) => ({
             ...retained,
-            contributors: diagnosticCapture?.sources(retained),
+            contributors: bridgeCapture?.sources(retained),
           })),
         });
         const trackedZone = [...zones.values()].find(({ zone }) =>
@@ -554,14 +546,11 @@ export function startRoonBridge({
             ...configuration,
             trackedOutputName: trackedOutput.display_name,
           };
-          displayConfigurationStore.save(configuration);
+          configurationStore.save(configuration);
         }
 
         const selected = { ...trackedZone, trackedOutput };
-        diagnosticCapture?.annotate(
-          selected,
-          diagnosticCapture.sources(trackedZone),
-        );
+        bridgeCapture?.annotate(selected, bridgeCapture.sources(trackedZone));
         artworkPresentation.present(core, selected);
       });
     },
@@ -581,7 +570,7 @@ export function startRoonBridge({
   updatePublicationFailureStatus = (reason) =>
     status.set_status(`Publication failed: ${reason}`, true);
   publish(currentSnapshot);
-  diagnosticCapture?.record("snapshot", {
+  bridgeCapture?.record("snapshot", {
     snapshot: currentSnapshot,
     contributors: {},
     trigger: "startup",
@@ -590,11 +579,7 @@ export function startRoonBridge({
   const directedConnection =
     roonServerHost === undefined
       ? undefined
-      : connectRoonExtension(
-          services.extension,
-          roonServerHost,
-          diagnosticCapture,
-        );
+      : connectRoonExtension(services.extension, roonServerHost, bridgeCapture);
   if (directedConnection === undefined) {
     services.extension.start_discovery();
   }
@@ -611,7 +596,7 @@ export function startRoonBridge({
     },
     stop: () =>
       attemptAllCleanup(
-        "Could not stop RoonScape Bridge",
+        "Could not stop Bridge",
         directedConnection === undefined
           ? [
               () => services.extension.stop_discovery(),
@@ -629,26 +614,26 @@ export function startRoonBridge({
 }
 
 interface ArtworkPresentationCoordinatorOptions {
-  diagnosticCapture?: DiagnosticCapture;
+  bridgeCapture?: BridgeCapture;
   currentLyricSource(): DiagnosticSource | undefined;
   artworkFiles: ArtworkFiles;
   publishState: PublishState;
   scheduleArtworkRetry: ScheduleArtworkRetry;
   currentRevision(): number;
-  currentSnapshot(): PresentationSnapshot;
-  currentLyrics(): PresentationSnapshot["lyrics"];
+  currentSnapshot(): PlaybackSnapshot;
+  currentLyrics(): PlaybackSnapshot["lyrics"];
   prepareStateForPublication(state: SnapshotState): SnapshotState | undefined;
 }
 
 class ArtworkPresentationCoordinator {
-  readonly #diagnosticCapture: DiagnosticCapture | undefined;
+  readonly #bridgeCapture: BridgeCapture | undefined;
   readonly #currentLyricSource: () => DiagnosticSource | undefined;
   readonly #artworkFiles: ArtworkFiles;
   readonly #publishState: PublishState;
   readonly #scheduleArtworkRetry: ScheduleArtworkRetry;
   readonly #currentRevision: () => number;
-  readonly #currentSnapshot: () => PresentationSnapshot;
-  readonly #currentLyrics: () => PresentationSnapshot["lyrics"];
+  readonly #currentSnapshot: () => PlaybackSnapshot;
+  readonly #currentLyrics: () => PlaybackSnapshot["lyrics"];
   readonly #prepareStateForPublication: (
     state: SnapshotState,
   ) => SnapshotState | undefined;
@@ -659,7 +644,7 @@ class ArtworkPresentationCoordinator {
   #pendingState: SnapshotState | undefined;
 
   constructor({
-    diagnosticCapture,
+    bridgeCapture,
     currentLyricSource,
     artworkFiles,
     publishState,
@@ -669,7 +654,7 @@ class ArtworkPresentationCoordinator {
     currentLyrics,
     prepareStateForPublication,
   }: ArtworkPresentationCoordinatorOptions) {
-    this.#diagnosticCapture = diagnosticCapture;
+    this.#bridgeCapture = bridgeCapture;
     this.#currentLyricSource = currentLyricSource;
     this.#artworkFiles = artworkFiles;
     this.#publishState = publishState;
@@ -685,7 +670,7 @@ class ArtworkPresentationCoordinator {
       ? { status: "none" }
       : {
           snapshot: this.#pendingState,
-          contributors: this.#diagnosticCapture?.sources(this.#pendingState),
+          contributors: this.#bridgeCapture?.sources(this.#pendingState),
         };
   }
 
@@ -704,8 +689,8 @@ class ArtworkPresentationCoordinator {
       lyrics: available.nowPlaying === null ? null : this.#currentLyrics(),
     };
 
-    this.#diagnosticCapture?.annotate(state, {
-      ...this.#diagnosticCapture.sources(trackedZone),
+    this.#bridgeCapture?.annotate(state, {
+      ...this.#bridgeCapture.sources(trackedZone),
       lyrics:
         available.nowPlaying === null ? undefined : this.#currentLyricSource(),
     });
@@ -763,8 +748,8 @@ class ArtworkPresentationCoordinator {
           artwork: currentSnapshot.artwork,
         },
         {
-          ...this.#diagnosticCapture?.sources(publishableState),
-          artwork: this.#diagnosticCapture?.sources(currentSnapshot).artwork,
+          ...this.#bridgeCapture?.sources(publishableState),
+          artwork: this.#bridgeCapture?.sources(currentSnapshot).artwork,
         },
       );
       return;
@@ -775,7 +760,7 @@ class ArtworkPresentationCoordinator {
       this.#resetArtworkRequest();
       this.#publishState(
         { ...publishableState, artwork: null },
-        this.#diagnosticCapture?.sources(publishableState),
+        this.#bridgeCapture?.sources(publishableState),
       );
       void this.#artworkFiles.clear().catch(reportArtworkError);
       return;
@@ -784,7 +769,7 @@ class ArtworkPresentationCoordinator {
     this.#beginArtworkRequest(publishableState, imageService, imageKey);
   }
 
-  updatePendingLyrics(lyrics: PresentationSnapshot["lyrics"]): boolean {
+  updatePendingLyrics(lyrics: PlaybackSnapshot["lyrics"]): boolean {
     const pending = this.#pendingState;
     if (pending === undefined) {
       return false;
@@ -793,8 +778,8 @@ class ArtworkPresentationCoordinator {
       ...pending,
       lyrics: pending.nowPlaying === null ? null : lyrics,
     };
-    this.#diagnosticCapture?.annotate(candidate, {
-      ...this.#diagnosticCapture.sources(pending),
+    this.#bridgeCapture?.annotate(candidate, {
+      ...this.#bridgeCapture.sources(pending),
       lyrics:
         pending.nowPlaying === null ? undefined : this.#currentLyricSource(),
     });
@@ -845,13 +830,13 @@ class ArtworkPresentationCoordinator {
             requestGeneration,
             imageService,
             imageKey,
-            this.#diagnosticCapture?.input,
+            this.#bridgeCapture?.input,
             "artwork response failure",
           );
           return;
         }
 
-        const source = this.#diagnosticCapture?.input;
+        const source = this.#bridgeCapture?.input;
         void this.#publishArtwork(requestGeneration, image, source).catch(
           (error: unknown) => {
             reportArtworkError(error);
@@ -920,7 +905,7 @@ class ArtworkPresentationCoordinator {
   }
 
   #publishLatestWithArtwork(
-    artwork: PresentationSnapshot["artwork"],
+    artwork: PlaybackSnapshot["artwork"],
     source?: DiagnosticSource,
     trigger?: string,
   ): void {
@@ -937,13 +922,13 @@ class ArtworkPresentationCoordinator {
         artwork,
         lyrics: latest.lyrics,
       },
-      { ...this.#diagnosticCapture?.sources(latest), artwork: source },
+      { ...this.#bridgeCapture?.sources(latest), artwork: source },
       trigger,
     );
   }
 
   #publishPendingWithArtwork(
-    artwork: PresentationSnapshot["artwork"],
+    artwork: PlaybackSnapshot["artwork"],
     source?: DiagnosticSource,
     trigger?: string,
   ): void {
@@ -955,7 +940,7 @@ class ArtworkPresentationCoordinator {
     }
     this.#publishState(
       { ...pending, artwork },
-      { ...this.#diagnosticCapture?.sources(pending), artwork: source },
+      { ...this.#bridgeCapture?.sources(pending), artwork: source },
       trigger,
     );
   }
@@ -971,19 +956,19 @@ function scheduleRetryWithTimeout(
 
 export function initialAvailabilitySnapshot(
   authorizationStore: AuthorizationStore,
-): PresentationSnapshot {
+): PlaybackSnapshot {
   return unavailableSnapshot(
     0,
     hasAuthorization(authorizationStore.load())
       ? "disconnected"
-      : "pairingRequired",
+      : "authorizationRequired",
   );
 }
 
 function unavailableSnapshot(
   revision: number,
   availability: Unavailable,
-): PresentationSnapshot {
+): PlaybackSnapshot {
   return {
     revision,
     ...unavailableState(availability),
@@ -992,7 +977,7 @@ function unavailableSnapshot(
 
 function unavailableState(
   availability: Unavailable,
-  trackedOutput: PresentationSnapshot["trackedOutput"] = null,
+  trackedOutput: PlaybackSnapshot["trackedOutput"] = null,
 ): SnapshotState {
   return {
     schemaVersion: 4,
@@ -1033,7 +1018,7 @@ function availableState({
 function meaningfulTiming(
   nowPlaying: RoonNowPlaying | undefined,
   sampledAt: string,
-): PresentationSnapshot["timing"] {
+): PlaybackSnapshot["timing"] {
   const sourcePosition = nowPlaying?.seek_position;
   const sourceDuration = nowPlaying?.length;
   const durationSeconds =
@@ -1062,7 +1047,7 @@ function meaningfulTiming(
 }
 
 function samePresentation(
-  snapshot: PresentationSnapshot,
+  snapshot: PlaybackSnapshot,
   state: SnapshotState,
 ): boolean {
   return (
@@ -1072,7 +1057,7 @@ function samePresentation(
 }
 
 function samePresentationExceptArtwork(
-  snapshot: PresentationSnapshot,
+  snapshot: PlaybackSnapshot,
   state: SnapshotState,
 ): boolean {
   return samePresentation(snapshot, {
@@ -1082,8 +1067,8 @@ function samePresentationExceptArtwork(
 }
 
 function sameNowPlaying(
-  left: PresentationSnapshot["nowPlaying"],
-  right: PresentationSnapshot["nowPlaying"],
+  left: PlaybackSnapshot["nowPlaying"],
+  right: PlaybackSnapshot["nowPlaying"],
 ): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -1146,19 +1131,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function setExtensionStatus(
   status: RoonStatusService,
-  availability: Availability,
+  availability: RoonAvailability,
 ): void {
   const extensionStatus: Record<
-    Availability,
+    RoonAvailability,
     { message: string; isError: boolean }
   > = {
-    pairingRequired: {
-      message: "Pairing required: enable RoonScape in a Roon client",
+    authorizationRequired: {
+      message: "Authorization required: enable RoonScape in a Roon client",
       isError: false,
     },
     disconnected: { message: "Disconnected from Roon", isError: true },
     outputUnavailable: {
-      message: "Connected: Tracked Output unavailable",
+      message: "Connected: selected output unavailable",
       isError: false,
     },
     available: { message: "Connected", isError: false },

@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use gtk::cairo;
 use roonscape_renderer::{
-    ArtworkDimensions, ArtworkLayout, ArtworkReference, FullFieldLayout, FullFieldPresentation,
-    IdentityRowLayout, NowPlayingGradientLookup, NowPlayingLayout, NowPlayingPresentation,
-    PalettePreference, Presentation, PresentationIdentity, PresentationPalette,
-    PresentationStatusDecoration, PresentationStatusLayout, PresentationStatusSymbol,
+    ArtworkDimensions, ArtworkLayout, ArtworkReference, IdentityRowLayout,
+    NowPlayingGradientLookup, NowPlayingLayout, NowPlayingPresentation, PalettePreference,
+    Presentation, PresentationIdentity, PresentationPalette, StatusIndicatorDecoration,
+    StatusIndicatorLayout, StatusIndicatorSymbol, StatusScreen, StatusScreenLayout,
     TypographySelection, Viewport, metadata_layout, resolve_presentation_with_palette,
 };
 
@@ -47,7 +47,7 @@ pub(crate) struct PreparedStatus<'window> {
     pub label: PreparedText<'window>,
     pub glyph: Texture<'window>,
     pub circle: Option<Texture<'window>>,
-    pub layout: PresentationStatusLayout,
+    pub layout: StatusIndicatorLayout,
 }
 
 #[derive(Clone)]
@@ -260,7 +260,7 @@ pub(crate) struct PreparedNowPlaying<'window> {
     pub metadata: PreparedMetadata<'window>,
     pub ordinary_identity: PreparedIdentity<'window>,
     pub lyric_identity: PreparedIdentity<'window>,
-    pub statuses: Vec<(PresentationStatusSymbol, PreparedStatus<'window>)>,
+    pub statuses: Vec<(StatusIndicatorSymbol, PreparedStatus<'window>)>,
     pub digits: HashMap<char, PreparedText<'window>>,
     pub activity: Option<(PreparedText<'window>, PreparedText<'window>)>,
     pub reel: Option<PreparedReel<'window>>,
@@ -268,16 +268,16 @@ pub(crate) struct PreparedNowPlaying<'window> {
 }
 
 #[derive(Clone)]
-pub(crate) struct PreparedFullField<'window> {
+pub(crate) struct PreparedStatusScreen<'window> {
     pub text: Vec<TextAt<'window>>,
-    pub statuses: Vec<(PresentationStatusSymbol, PreparedStatus<'window>)>,
+    pub statuses: Vec<(StatusIndicatorSymbol, PreparedStatus<'window>)>,
     pub identity: Option<PreparedIdentity<'window>>,
 }
 
 #[derive(Clone)]
 pub(crate) enum PreparedContent<'window> {
     NowPlaying(Box<PreparedNowPlaying<'window>>),
-    FullField(PreparedFullField<'window>),
+    StatusScreen(PreparedStatusScreen<'window>),
 }
 
 #[derive(Clone)]
@@ -507,7 +507,7 @@ impl<'window> PresentationPreparation<'window> {
                 };
                 (
                     Some(texture),
-                    NowPlayingGradientLookup::position_steps(physical, value.orientation),
+                    NowPlayingGradientLookup::position_steps(physical, value.layout_flip),
                 )
             } else {
                 (None, [0; 3])
@@ -524,8 +524,8 @@ impl<'window> PresentationPreparation<'window> {
                 Presentation::NowPlaying(value) => {
                     PreparedContent::NowPlaying(Box::new(self.now_playing(value, viewport)?))
                 }
-                Presentation::FullField(value) => {
-                    PreparedContent::FullField(self.full_field(value, viewport)?)
+                Presentation::StatusScreen(value) => {
+                    PreparedContent::StatusScreen(self.status_screen(value, viewport)?)
                 }
             }
         };
@@ -550,8 +550,10 @@ impl<'window> PresentationPreparation<'window> {
     }
 
     pub fn diagnostics(&self, text: &str) -> Result<PreparedText<'window>, String> {
-        self.text
-            .rasterize(&self.text.layout(text, Face::FullUtility, 15, 0), 1.0)
+        self.text.rasterize(
+            &self.text.layout(text, Face::StatusScreenUtility, 15, 0),
+            1.0,
+        )
     }
 
     fn image(&self, path: &Path) -> Result<PreparedArtwork<'window>, String> {
@@ -634,7 +636,7 @@ impl<'window> PresentationPreparation<'window> {
         )?;
 
         let statuses = self.all_statuses(
-            ordinary.presentation_status,
+            ordinary.status_indicator,
             ordinary.information.utility_width_px,
             false,
         )?;
@@ -894,15 +896,15 @@ impl<'window> PresentationPreparation<'window> {
         zone: Option<&str>,
         layout: IdentityRowLayout,
         size: u32,
-        full: bool,
+        status_screen: bool,
     ) -> Result<PreparedIdentity<'window>, String> {
-        let label_face = if full {
-            Face::FullStrong
+        let label_face = if status_screen {
+            Face::StatusScreenStrong
         } else {
             Face::IdentityLabel
         };
-        let name_face = if full {
-            Face::FullStrong
+        let name_face = if status_screen {
+            Face::StatusScreenStrong
         } else {
             Face::IdentityName
         };
@@ -969,40 +971,43 @@ impl<'window> PresentationPreparation<'window> {
 
     fn all_statuses(
         &self,
-        layout: PresentationStatusLayout,
+        layout: StatusIndicatorLayout,
         width: u32,
-        full: bool,
-    ) -> Result<Vec<(PresentationStatusSymbol, PreparedStatus<'window>)>, String> {
+        status_screen: bool,
+    ) -> Result<Vec<(StatusIndicatorSymbol, PreparedStatus<'window>)>, String> {
         let mut statuses = Vec::new();
         for (symbol, label) in [
-            (PresentationStatusSymbol::Playing, "PLAYING"),
-            (PresentationStatusSymbol::Paused, "PAUSED"),
-            (PresentationStatusSymbol::Starting, "STARTING"),
-            (PresentationStatusSymbol::Idle, "IDLE"),
+            (StatusIndicatorSymbol::Playing, "PLAYING"),
+            (StatusIndicatorSymbol::Paused, "PAUSED"),
+            (StatusIndicatorSymbol::Starting, "STARTING"),
+            (StatusIndicatorSymbol::Idle, "IDLE"),
             (
-                PresentationStatusSymbol::PairingRequired,
-                "PAIRING REQUIRED",
+                StatusIndicatorSymbol::AuthorizationRequired,
+                "AUTHORIZATION REQUIRED",
             ),
-            (PresentationStatusSymbol::Disconnected, "DISCONNECTED"),
+            (StatusIndicatorSymbol::Disconnected, "DISCONNECTED"),
             (
-                PresentationStatusSymbol::OutputUnavailable,
+                StatusIndicatorSymbol::OutputUnavailable,
                 "OUTPUT UNAVAILABLE",
             ),
         ] {
-            statuses.push((symbol, self.status(symbol, label, layout, width, full)?));
+            statuses.push((
+                symbol,
+                self.status(symbol, label, layout, width, status_screen)?,
+            ));
         }
         Ok(statuses)
     }
 
     fn status(
         &self,
-        symbol: PresentationStatusSymbol,
+        symbol: StatusIndicatorSymbol,
         label: &str,
-        layout: PresentationStatusLayout,
+        layout: StatusIndicatorLayout,
         width: u32,
-        full: bool,
+        status_screen: bool,
     ) -> Result<PreparedStatus<'window>, String> {
-        let key = format!("{symbol:?}|{label}|{layout:?}|{width}|{full}");
+        let key = format!("{symbol:?}|{label}|{layout:?}|{width}|{status_screen}");
         let mut statuses = self.statuses.borrow_mut();
         if let Some(index) = statuses.iter().position(|(cached, _)| cached == &key) {
             let entry = statuses.remove(index).unwrap();
@@ -1010,7 +1015,11 @@ impl<'window> PresentationPreparation<'window> {
             statuses.push_back(entry);
             return Ok(result);
         }
-        let face = if full { Face::FullStatus } else { Face::Status };
+        let face = if status_screen {
+            Face::StatusScreenStatus
+        } else {
+            Face::Status
+        };
         let label = self.text.line(
             label,
             face,
@@ -1018,7 +1027,7 @@ impl<'window> PresentationPreparation<'window> {
             width.saturating_sub(layout.symbol_size_px + layout.symbol_gap_px),
             layout.letter_spacing_px,
         )?;
-        let circular = layout.decoration == PresentationStatusDecoration::Circle;
+        let circular = layout.decoration == StatusIndicatorDecoration::Circle;
         let glyph = self.mask(layout.symbol_size_px, |context| {
             crate::status_glyph::paint_glyph(
                 context,
@@ -1084,24 +1093,24 @@ impl<'window> PresentationPreparation<'window> {
         self.uploader.mask(pixels as u32, pixels as u32, &mask)
     }
 
-    fn full_field(
+    fn status_screen(
         &mut self,
-        presentation: &FullFieldPresentation,
+        presentation: &StatusScreen,
         viewport: Viewport,
-    ) -> Result<PreparedFullField<'window>, String> {
-        let layout = FullFieldLayout::for_viewport(viewport);
+    ) -> Result<PreparedStatusScreen<'window>, String> {
+        let layout = StatusScreenLayout::for_viewport(viewport);
         let mut text = Vec::new();
         for (value, face, sizes, slot, role) in [
             (
                 Some(presentation.heading),
-                Face::FullHeading,
+                Face::StatusScreenHeading,
                 layout.heading_font,
                 layout.heading_slot,
                 TextRole::Primary,
             ),
             (
                 presentation.explanation,
-                Face::FullUtility,
+                Face::StatusScreenUtility,
                 layout.explanation_font,
                 layout.explanation_slot,
                 TextRole::Muted,
@@ -1123,8 +1132,7 @@ impl<'window> PresentationPreparation<'window> {
                 });
             }
         }
-        let statuses =
-            self.all_statuses(layout.presentation_status, layout.text_width_px(), true)?;
+        let statuses = self.all_statuses(layout.status_indicator, layout.text_width_px(), true)?;
         let identity = if let Some(identity) = &presentation.identity {
             let (output, zone) = match identity {
                 PresentationIdentity::OutputAndZone {
@@ -1161,7 +1169,7 @@ impl<'window> PresentationPreparation<'window> {
         } else {
             None
         };
-        Ok(PreparedFullField {
+        Ok(PreparedStatusScreen {
             text,
             statuses,
             identity,
@@ -1175,7 +1183,7 @@ fn artwork_key(presentation: &Presentation) -> Option<(&str, Option<u64>)> {
             .artwork_path
             .as_deref()
             .map(|path| (path, value.artwork_revision)),
-        Presentation::FullField(_) => None,
+        Presentation::StatusScreen(_) => None,
     }
 }
 
@@ -1189,11 +1197,11 @@ pub(crate) fn content_key(presentation: &Presentation) -> Presentation {
         value.progress = None;
         value.playback_position_seconds = None;
         value.timing_grace_active = false;
-        value.status = roonscape_renderer::PresentationStatus {
+        value.status = roonscape_renderer::StatusIndicator {
             label: "PLAYING",
-            symbol: PresentationStatusSymbol::Playing,
-            motion: roonscape_renderer::PresentationStatusMotion::Static,
-            emphasis: roonscape_renderer::PresentationStatusEmphasis::FullAccent,
+            symbol: StatusIndicatorSymbol::Playing,
+            motion: roonscape_renderer::StatusIndicatorMotion::Static,
+            emphasis: roonscape_renderer::StatusIndicatorEmphasis::FullAccent,
         };
         value.lyrics_known = false;
         if let Some(lyrics) = &mut value.lyrics {

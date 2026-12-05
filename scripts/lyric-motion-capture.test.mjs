@@ -106,9 +106,7 @@ test("plans the maintained Reel Lift tour", () => {
       { atSeconds: 4.0, name: "natural-cue-handoff-settled" },
     ],
   );
-  assert.ok(
-    plan.reviewFrames.some(({ name }) => name === "intentional-blank-settled"),
-  );
+  assert.ok(plan.reviewFrames.some(({ name }) => name === "blank-cue-settled"));
   assert.ok(
     plan.reviewFrames.some(({ name }) => name === "lyrics-exit-settled"),
   );
@@ -259,7 +257,7 @@ test("plans reduced-animation endpoint review for every maintained example", () 
   }
 });
 
-test("plans interruption, Intentional Blank, and availability-reversal evidence", () => {
+test("plans interruption, Blank Cue, and availability-reversal evidence", () => {
   const edgeCases = buildLyricMotionCapturePlan(
     parseLyricMotionCaptureRequest(["--example", "timeline-edge-cases"]),
   );
@@ -268,12 +266,12 @@ test("plans interruption, Intentional Blank, and availability-reversal evidence"
     "src/shared/fixtures/lyrics-timeline-edge-cases.json",
   );
   for (const frame of [
-    "leading-intentional-blank-settled",
-    "consecutive-intentional-blank-settled",
+    "leading-blank-cue-settled",
+    "consecutive-blank-cue-settled",
     "identical-natural-cue-handoff",
     "interrupted-natural-cue-handoff-result",
     "long-gap-retains-cue",
-    "trailing-intentional-blank-settled",
+    "trailing-blank-cue-settled",
   ]) {
     assert.ok(edgeCases.reviewFrames.some(({ name }) => name === frame));
   }
@@ -395,7 +393,7 @@ test("timing review publications override status and duration without changing c
   assert.equal(fixture.timing.durationSeconds, 266);
 });
 
-test("Full-field review publications retain absent timing", () => {
+test("Status Screen review publications retain absent timing", () => {
   const fixture = { playback: "stopped", timing: null };
   const snapshot = reanchorLyricMotionSnapshot(fixture, {
     revision: 3,
@@ -790,7 +788,7 @@ test("renders an artifact index as Fixture Mode evidence", () => {
       {
         atSeconds: 1.55,
         fileName: "01-lyrics-entry-midpoint.png",
-        observation: "Midpoint of lyric composition entry.",
+        observation: "Midpoint of Lyrics Layout entry.",
       },
     ],
   });

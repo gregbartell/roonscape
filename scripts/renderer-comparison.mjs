@@ -201,7 +201,7 @@ export async function compare(options) {
       const evidence = path.join(output, side);
       await mkdir(evidence);
       const schemas = {};
-      for (const schema of ["presentation-snapshot", "display-configuration"])
+      for (const schema of ["playback-snapshot", "configuration"])
         schemas[schema] = digest(
           await readFile(
             path.join(workloadRoot, `src/shared/schema/${schema}.schema.json`),

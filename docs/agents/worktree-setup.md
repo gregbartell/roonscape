@@ -32,7 +32,7 @@ request the execution permissions required for subprocess IPC before
 interpreting tool or font failures.
 
 Neither `dev:diagnose` nor `dev:prepare` installs system packages, changes
-permissions, runs `npm run setup`, or accesses personal Display Configuration or
+permissions, runs `npm run setup`, or accesses personal Configuration or
 Roon Authorization. If system packages or pinned toolchains are missing, consult
 [host provisioning](../development.md#provision-the-development-host-explicitly)
 and [`scripts/development-host-packages.json`](../../scripts/development-host-packages.json).
@@ -45,7 +45,7 @@ Exit status is `0` when the first two capabilities are ready and `1` otherwise:
 
 - **Automated checks**: pinned Node/npm/Rust toolchains, native build/test
   tools, packaged fonts, and writable worktree/runtime locations.
-- **Packaged-fallback Presentation Captures**: automated checks plus a writable
+- **Packaged-fallback Fixture Screenshots**: automated checks plus a writable
   evidence destination (check another destination with
   `npm run dev:diagnose -- --evidence /path/to/dir` without creating it).
 - **Complete typography/profile**: capture prerequisites plus licensed host

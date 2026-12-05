@@ -11,7 +11,7 @@ use std::thread;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::contract::{PresentationSnapshot, parse_snapshot};
+use crate::contract::{PlaybackSnapshot, parse_snapshot};
 
 const MAX_CONTROL_MESSAGE_BYTES: u64 = 128 * 1024;
 
@@ -19,7 +19,7 @@ const MAX_CONTROL_MESSAGE_BYTES: u64 = 128 * 1024;
 pub struct FixtureSelection {
     scenario: String,
     revision: u64,
-    snapshot: PresentationSnapshot,
+    snapshot: PlaybackSnapshot,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +37,7 @@ impl FixtureSelection {
         self.revision
     }
 
-    pub fn into_snapshot(self) -> PresentationSnapshot {
+    pub fn into_snapshot(self) -> PlaybackSnapshot {
         self.snapshot
     }
 

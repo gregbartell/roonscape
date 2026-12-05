@@ -42,7 +42,7 @@ test("persists Roon authorization in a private dedicated file", async () => {
   }
 });
 
-test("uses XDG state independently from Display Configuration", () => {
+test("uses XDG state independently from Configuration", () => {
   assert.equal(
     authorizationFilePath({
       HOME: "/home/owner",

@@ -1,9 +1,9 @@
-import type { DiscoverableTrackedOutput } from "./display-configuration-command.js";
+import type { DiscoverableTrackedOutput } from "./configuration-command.js";
 import {
   defaultOledProtection,
-  type DisplayConfiguration,
+  type Configuration,
   type OledProtectionConfiguration,
-} from "./display-configuration.js";
+} from "./configuration.js";
 import type { RoonServerHost } from "./roon-server-host.js";
 
 export type SetupKey = "up" | "down" | "enter" | "customize";
@@ -24,7 +24,7 @@ export interface SetupDependencies {
   ): Promise<string>;
   saveConfiguration(
     configurationFile: string,
-    configuration: DisplayConfiguration,
+    configuration: Configuration,
   ): void;
   delay(milliseconds: number): Promise<void>;
   writeSetupLines(lines: readonly string[], replacePrevious: boolean): void;
@@ -35,7 +35,7 @@ export interface SetupDependencies {
 export async function runSetup(
   configurationFile: string,
   dependencies: SetupDependencies,
-  existingConfiguration: DisplayConfiguration | null,
+  existingConfiguration: Configuration | null,
   signal: AbortSignal,
   roonServerHost?: RoonServerHost,
 ): Promise<void> {
@@ -43,9 +43,7 @@ export async function runSetup(
     existingConfiguration === null &&
     dependencies.configurationFileExists(configurationFile)
   ) {
-    dependencies.writeError(
-      `Display Configuration is invalid: ${configurationFile}`,
-    );
+    dependencies.writeError(`Configuration is invalid: ${configurationFile}`);
     dependencies.writeOutput("Press Enter to repair it with setup.");
     await readAllowedSetupKey(dependencies, ["enter"], signal);
   }
@@ -103,8 +101,8 @@ export async function runSetup(
   );
   dependencies.writeOutput(
     oledProtection.layoutFlipDwellSeconds === null
-      ? "  Layout mirroring: off"
-      : `  Layout mirroring dwell: ${formatDuration(oledProtection.layoutFlipDwellSeconds)}`,
+      ? "  Layout flip: off"
+      : `  Layout flip dwell: ${formatDuration(oledProtection.layoutFlipDwellSeconds)}`,
   );
   dependencies.writeOutput(
     `  Dark palette only: ${oledProtection.darkPaletteOnly ? "yes" : "no"}`,
@@ -128,7 +126,7 @@ export async function runSetup(
         ? await customizeOledProtection(oledProtection, dependencies, signal)
         : oledProtection,
   });
-  dependencies.writeOutput(`Display Configuration saved: ${configurationFile}`);
+  dependencies.writeOutput(`Configuration saved: ${configurationFile}`);
 }
 
 async function waitForTrackedOutputs(
@@ -169,7 +167,7 @@ async function waitForTrackedOutputs(
   }
   if (outputs.length === 0) {
     throw new Error(
-      "No Tracked Outputs are available. Make an output available in Roon, then rerun roonscape --setup.",
+      "No outputs are available. Make an output available in Roon, then rerun roonscape --setup.",
     );
   }
   return outputs;
@@ -189,7 +187,7 @@ async function chooseTrackedOutput(
   let selectionRendered = false;
 
   while (true) {
-    const lines = ["Choose the Tracked Output with ↑/↓ and Enter:"];
+    const lines = ["Choose the output with ↑/↓ and Enter:"];
     for (const [index, output] of outputs.entries()) {
       const baseLabel = trackedOutputLabel(output);
       const label = duplicateLabels.has(baseLabel)
@@ -207,7 +205,7 @@ async function chooseTrackedOutput(
     if (key === "enter") {
       const selected = outputs[selectedIndex];
       if (selected === undefined) {
-        throw new Error("Tracked Output selection is unavailable");
+        throw new Error("Selected output is unavailable");
       }
       return selected;
     }
@@ -290,13 +288,13 @@ async function customizeOledProtection(
 
   const dwell = await readValidatedSetupValue(
     dependencies,
-    "Layout mirroring dwell in seconds (or off):",
+    "Layout flip dwell in seconds (or off):",
     String(settings.layoutFlipDwellSeconds ?? "off"),
     (value) =>
       value.trim().toLowerCase() === "off"
         ? "off"
         : parsePositiveWholeNumber(value),
-    "Layout mirroring dwell must be a positive whole number of seconds or off.",
+    "Layout flip dwell must be a positive whole number of seconds or off.",
     signal,
   );
 
