@@ -198,6 +198,7 @@ pub(crate) struct NativeView<'window> {
     prepared: PreparedPresentation<'window>,
     latest: Presentation,
     fields: SelectiveForeground<'window>,
+    behavior: PresentationBehavior,
     identity_row: NowPlayingIdentityRow,
     identity_visibility: IdentityRowVisibility,
     pending_activity: Option<
@@ -229,12 +230,18 @@ impl<'window> NativeView<'window> {
         revision: u64,
         behavior: PresentationBehavior,
     ) -> Self {
-        Self::with_identity_row(prepared, revision, NowPlayingIdentityRow::new(behavior))
+        Self::with_identity_row(
+            prepared,
+            revision,
+            behavior,
+            NowPlayingIdentityRow::new(behavior),
+        )
     }
 
     fn with_identity_row(
         prepared: PreparedPresentation<'window>,
         revision: u64,
+        behavior: PresentationBehavior,
         identity_row: NowPlayingIdentityRow,
     ) -> Self {
         let lyrics = match &prepared.presentation {
@@ -248,6 +255,7 @@ impl<'window> NativeView<'window> {
         Self {
             latest: prepared.presentation.clone(),
             fields: SelectiveForeground::new(&prepared.presentation),
+            behavior,
             identity_row,
             identity_visibility: IdentityRowVisibility::Visible,
             pending_activity: None,
@@ -326,7 +334,7 @@ impl<'window> NativeView<'window> {
         let Presentation::NowPlaying(incoming) = destination else {
             return false;
         };
-        self.lyrics.retained_reel_deadline().is_some()
+        self.lyrics.retaining_reel()
             && incoming.lyrics.as_ref().is_some_and(|lyrics| {
                 Some(lyrics.timeline_signature) != self.lyrics.timeline_signature()
             })
@@ -400,10 +408,13 @@ impl<'window> NativeView<'window> {
     }
 
     pub fn departure_complete(&self, now: Duration, animated: bool) -> bool {
-        !animated || now >= self.reveal_at(Duration::ZERO)
+        now >= self.reveal_at(Duration::ZERO, animated)
     }
 
-    pub fn reveal_at(&self, prepared_at: Duration) -> Duration {
+    pub fn reveal_at(&self, prepared_at: Duration, animated: bool) -> Duration {
+        if !animated {
+            return prepared_at;
+        }
         let Some(departure) = &self.departure else {
             return prepared_at.max(self.fields.departure_deadline().unwrap_or(prepared_at));
         };
@@ -437,7 +448,8 @@ impl<'window> NativeView<'window> {
                 &self.graphics.current().presentation,
                 &prepared.presentation,
             );
-        let mut incoming = Self::with_identity_row(prepared, revision, self.identity_row.clone());
+        let mut incoming =
+            Self::with_identity_row(prepared, revision, self.behavior, self.identity_row.clone());
         if !now_playing_replacement {
             incoming.observe_status_screen();
         }
@@ -481,13 +493,15 @@ impl<'window> NativeView<'window> {
             incoming.lyric_reveal = Some(self.continuing_lyric_reveal(now));
             std::mem::swap(&mut incoming.lyrics, &mut self.lyrics);
             if matches!(presentation, Presentation::NowPlaying(value) if !value.lyrics_known) {
-                incoming.lyrics.await_discovery(now);
+                incoming.lyrics.start_discovery(now);
             }
+        } else if !whole_foreground
+            && self.behavior == PresentationBehavior::Dynamic
+            && matches!(presentation, Presentation::NowPlaying(_))
+        {
+            incoming.lyrics = self.lyrics.inherit_composition(self.last_frame, now);
         }
         if animated {
-            if !whole_foreground && !keep_lyrics_visible {
-                incoming.lyrics = self.lyrics.inherit_composition(self.last_frame, now);
-            }
             let previous = std::mem::replace(
                 &mut self.graphics,
                 Graphics::Single(Box::new(incoming.prepared.clone())),
@@ -548,7 +562,7 @@ impl<'window> NativeView<'window> {
         } else if previous.viewport != prepared.viewport {
             self.graphics = Graphics::Single(Box::new(prepared.clone()));
         }
-        if animated || self.lyrics.retained_reel_deadline().is_some() {
+        if animated || self.lyrics.retaining_reel() {
             self.retain_prepared_reel(&mut prepared);
         }
         if timing(&prepared.presentation) != *self.timing.displayed()
@@ -837,10 +851,21 @@ impl<'window> NativeView<'window> {
             IdentityRowVisibility::Held { until } => Some(until),
             _ => None,
         };
-        [identity_wakeup, self.lyrics.retained_reel_deadline()]
+        [identity_wakeup, self.lyrics.discovery_deadline()]
             .into_iter()
             .flatten()
             .min()
+    }
+
+    pub fn observe_lyric_preparation(
+        &mut self,
+        destination: &Presentation,
+        replacement_pending: bool,
+    ) {
+        self.lyrics.discovery_expiry_deferred = replacement_pending
+            || matches!((&self.latest, destination),
+                (Presentation::NowPlaying(displayed), Presentation::NowPlaying(incoming))
+                    if incoming.lyrics_known && !displayed.lyrics_known);
     }
 
     pub fn lyrics_ready(&self, presentation: &Presentation) -> bool {

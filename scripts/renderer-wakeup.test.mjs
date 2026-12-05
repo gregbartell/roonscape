@@ -57,6 +57,7 @@ function nowPlayingFrames(events) {
       return [
         {
           time: event.frameTimeMicros,
+          artWidth: event.values.graphics.at(-1)?.geometry.artwork_bounds.width,
           progressY: progress.bounds.y,
           lyricBottom: cue ? cue.clip.y + cue.clip.height : undefined,
           lyricAlpha: Math.max(
@@ -97,14 +98,12 @@ function assertQuietPaints(events, from, until, phase) {
   assert.ok(paints.length <= 3, `Unexpected ${paints.length} paints ${phase}`);
 }
 
-async function checkIdentityRow(reduced) {
+async function withRenderer(initial, reduced, check) {
   const session = await createNativeSession({ width: 1280, height: 720 });
   const evidencePath = path.join(session.runtimeDirectory, "animation.jsonl");
   const socketPath = path.join(session.runtimeDirectory, "snapshot.sock");
   let publisher;
   try {
-    const initial = await fixture(reduced ? "loading-empty" : "stopped", 1);
-    const paused = await fixture("lyrics-reel-lift-tour-paused", 2);
     publisher = await startSnapshotPublisher(initial, socketPath);
     const renderer = session.startProcess(
       rendererPath,
@@ -126,6 +125,22 @@ async function checkIdentityRow(reduced) {
         { timeoutMilliseconds },
       );
 
+    await check({ publisher, observe, evidencePath });
+  } finally {
+    try {
+      await publisher?.close();
+    } finally {
+      await session.close();
+    }
+  }
+}
+
+async function checkIdentityRow(reduced) {
+  const initial = await fixture(reduced ? "loading-empty" : "stopped", 1);
+  const paused = await fixture("lyrics-reel-lift-tour-paused", 2);
+  await withRenderer(initial, reduced, check);
+
+  async function check({ publisher, observe, evidencePath }) {
     await observe("initial Status Screen", (events) => {
       const received = receivedMicrosFor(events, 1);
       assert.ok(
@@ -246,12 +261,6 @@ async function checkIdentityRow(reduced) {
         if (reduced) assert.equal(first.animating, false);
       },
     );
-  } finally {
-    try {
-      await publisher?.close();
-    } finally {
-      await session.close();
-    }
   }
 }
 
@@ -326,3 +335,63 @@ test("settled Paused wakes for the footer motion and a live Tracked Zone name ch
 test("reduced animation snaps the footer and raises it on entry from Idle", async () => {
   await checkIdentityRow(true);
 });
+
+for (const reduced of [false, true]) {
+  test(`Paused wakes at lyric-discovery expiry with reduced animation ${reduced}`, async () => {
+    const outgoing = await fixture("lyrics-reel-lift-tour-paused", 1);
+    const incoming = await fixture("paused", 2);
+    incoming.nowPlaying.title = "Next track";
+    await withRenderer(outgoing, reduced, async ({ publisher, observe }) => {
+      const compactArtworkWidth = await observe(
+        "settled Lyrics Layout",
+        (events) => {
+          const settled = nowPlayingFrames(events).find(
+            (frame) => frame.lyricAlpha > 0 && frame.animating === false,
+          );
+          assert.ok(settled);
+          return settled.artWidth;
+        },
+      );
+      publisher.publish(incoming);
+      await observe(
+        "ordinary Now Playing Screen after lyric discovery",
+        (events) => {
+          const received = receivedMicrosFor(events, incoming.revision);
+          const frames = nowPlayingFrames(events).filter(
+            (frame) => frame.time >= received,
+          );
+          const held = frames.find(
+            (frame) =>
+              frame.lyricAlpha === 0 &&
+              frame.artWidth === compactArtworkWidth &&
+              frame.animating === false,
+          );
+          assert.ok(held, "inherited compact artwork while waiting");
+          const settled = frames.find(
+            (frame) =>
+              frame.time > held.time &&
+              frame.artWidth > compactArtworkWidth &&
+              frame.animating === false,
+          );
+          assert.ok(settled, "ordinary artwork after expiry");
+          const moving = frames.filter(
+            (frame) =>
+              frame.artWidth > compactArtworkWidth &&
+              frame.artWidth < settled.artWidth,
+          );
+          assert.equal(moving.length > 0, !reduced);
+          const firstExit = moving[0] ?? settled;
+          assert.ok(firstExit.time - received >= 5_000_000);
+          assert.ok(firstExit.time - held.time < 5_500_000);
+          assertQuietPaints(
+            events,
+            held.time + 100_000,
+            firstExit.time - 100_000,
+            "during lyric discovery",
+          );
+        },
+        8_000,
+      );
+    });
+  });
+}

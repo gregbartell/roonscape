@@ -143,6 +143,7 @@ pub(crate) struct LyricMotion {
     playback_sample: Option<PlaybackSample>,
     timing_discontinuity: bool,
     discovery_started_at: Option<Duration>,
+    pub(crate) discovery_expiry_deferred: bool,
 }
 
 struct PlaybackSample {
@@ -167,6 +168,7 @@ impl LyricMotion {
             playback_sample: None,
             timing_discontinuity: false,
             discovery_started_at: None,
+            discovery_expiry_deferred: false,
         }
     }
 
@@ -178,7 +180,7 @@ impl LyricMotion {
         if let Some(started_at) = incoming.composition.started_at.as_mut() {
             *started_at += now.saturating_sub(displayed_at);
         }
-        incoming.discovery_started_at = Some(now);
+        incoming.start_discovery(now);
         incoming
     }
 
@@ -188,12 +190,24 @@ impl LyricMotion {
             .map(|lyrics| lyrics.timeline_signature)
     }
 
+    pub(crate) fn start_discovery(&mut self, now: Duration) {
+        self.discovery_started_at = Some(now);
+    }
+
     pub(crate) fn await_discovery(&mut self, now: Duration) {
         self.discovery_started_at.get_or_insert(now);
     }
 
-    pub(crate) fn retained_reel_deadline(&self) -> Option<Duration> {
-        self.semantic.as_ref()?;
+    pub(crate) fn retaining_reel(&self) -> bool {
+        self.discovery_started_at.is_some() && self.semantic.is_some()
+    }
+
+    pub(crate) fn discovery_deadline(&self) -> Option<Duration> {
+        if self.discovery_expiry_deferred
+            || (self.semantic.is_none() && self.composition.target == 0.0)
+        {
+            return None;
+        }
         self.discovery_started_at
             .map(|started_at| started_at + LYRIC_DISCOVERY_GRACE)
     }
@@ -209,7 +223,8 @@ impl LyricMotion {
         if let Some(started_at) = self.discovery_started_at {
             if !lyrics_known
                 && lyrics.is_none()
-                && now.saturating_sub(started_at) < LYRIC_DISCOVERY_GRACE
+                && (self.discovery_expiry_deferred
+                    || now.saturating_sub(started_at) < LYRIC_DISCOVERY_GRACE)
             {
                 if !animations_enabled {
                     self.composition = ScalarMotion::settled(self.composition.target);

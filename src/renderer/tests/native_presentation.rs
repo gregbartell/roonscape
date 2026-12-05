@@ -229,7 +229,7 @@ fn layout_flip_fades_the_whole_foreground(
     close(progress_alpha(&at_promotion), 1.0);
     close(art_weight(&at_promotion), 1.0);
     assert!(!promoted_departure.departure_complete(ms(235), true));
-    assert_eq!(promoted_departure.reveal_at(ms(210)), ms(435));
+    assert_eq!(promoted_departure.reveal_at(ms(210), true), ms(435));
     let mid_promoted = promoted_departure.render(ms(322), true);
     assert!((0.45..0.55).contains(&art_weight(&mid_promoted)));
     assert!((0.45..0.55).contains(&progress_alpha(&mid_promoted)));
@@ -2459,6 +2459,120 @@ fn identity_name_changes_keep_the_lyric_reel_visible(
     }
 }
 
+fn replacement_during_discovery_keeps_compact_geometry_until_its_own_deadline(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let outgoing = fixture("lyrics-reel-lift-tour-paused");
+    for animated in [true, false] {
+        let mut prepare = |presentation: &Presentation| {
+            prepare_identity_transition(preparation, repository, presentation)
+        };
+        let mut view = dynamic_view(prepare(&outgoing), 1);
+        let artwork_width = |scene: &Scene<'_>| scene.graphics[0].geometry.artwork_bounds.width;
+        let compact_artwork_width = artwork_width(&view.render(ms(0), animated));
+
+        let mut second = fixture("paused");
+        let Presentation::NowPlaying(value) = &mut second else {
+            panic!("Now Playing");
+        };
+        value.title = Some("Second track".into());
+        view.begin_departure(&second, ms(1000), animated);
+        view.replace(prepare(&second), &second, 2, ms(1225), animated);
+        close(
+            artwork_width(&view.render(ms(2225), animated)),
+            compact_artwork_width,
+        );
+        assert_eq!(view.wakeup(), Some(ms(6225)));
+
+        let mut third = second.clone();
+        let Presentation::NowPlaying(value) = &mut third else {
+            panic!("Now Playing");
+        };
+        value.title = Some("Third track".into());
+        if !animated {
+            value.layout_flip = LayoutFlip::ArtworkRight;
+        }
+        view.begin_departure(&third, ms(6200), animated);
+        view.observe_lyric_preparation(&third, true);
+        close(
+            artwork_width(&view.render(ms(6325), animated)),
+            compact_artwork_width,
+        );
+        view.replace(prepare(&third), &third, 3, ms(6425), animated);
+        view.observe_lyric_preparation(&third, false);
+        view.render(ms(6425), animated);
+        let width = artwork_width(&view.render(ms(11_424), animated));
+        if animated {
+            close(width, compact_artwork_width);
+            assert_eq!(view.wakeup(), Some(ms(11_425)));
+        } else {
+            assert!(width > compact_artwork_width);
+        }
+    }
+}
+
+fn reduced_animation_same_side_discovery_uses_exact_reveal_deadline(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let outgoing = fixture("lyrics-reel-lift-tour-paused");
+    let mut prepare = |presentation: &Presentation| {
+        prepare_identity_transition(preparation, repository, presentation)
+    };
+    let mut view = dynamic_view(prepare(&outgoing), 1);
+    let artwork_width = |scene: &Scene<'_>| scene.graphics[0].geometry.artwork_bounds.width;
+    let compact_artwork_width = artwork_width(&view.render(ms(0), false));
+
+    let mut second = fixture("paused");
+    let Presentation::NowPlaying(value) = &mut second else {
+        panic!("Now Playing");
+    };
+    value.title = Some("Second track".into());
+    view.begin_departure(&second, ms(1_000), false);
+    assert!(view.departure_complete(ms(1_000), false));
+    let second_reveal = view.reveal_at(ms(1_000), false);
+    assert_eq!(second_reveal, ms(1_000));
+    view.replace(prepare(&second), &second, 2, second_reveal, false);
+    close(
+        artwork_width(&view.render(ms(1_000), false)),
+        compact_artwork_width,
+    );
+    assert_eq!(view.wakeup(), Some(ms(6_000)));
+    assert!(!view.active(ms(1_000)));
+
+    let mut third = second.clone();
+    let Presentation::NowPlaying(value) = &mut third else {
+        panic!("Now Playing");
+    };
+    value.title = Some("Third track".into());
+    view.begin_departure(&third, ms(5_900), false);
+    view.observe_lyric_preparation(&third, true);
+    assert!(view.departure_complete(ms(5_900), false));
+    let third_reveal = view.reveal_at(ms(5_950), false);
+    assert_eq!(third_reveal, ms(5_950));
+    view.replace(prepare(&third), &third, 3, third_reveal, false);
+    view.observe_lyric_preparation(&third, false);
+    close(
+        artwork_width(&view.render(ms(5_950), false)),
+        compact_artwork_width,
+    );
+    assert_eq!(view.wakeup(), Some(ms(10_000)));
+    close(
+        artwork_width(&view.render(ms(10_000), false)),
+        compact_artwork_width,
+    );
+    assert_eq!(view.wakeup(), Some(ms(10_950)));
+    close(
+        artwork_width(&view.render(ms(10_949), false)),
+        compact_artwork_width,
+    );
+    assert_eq!(view.wakeup(), Some(ms(10_950)));
+    assert!(artwork_width(&view.render(ms(10_950), false)) > compact_artwork_width);
+    assert!(!view.active(ms(10_950)));
+    assert_eq!(view.wakeup(), None);
+}
+
 fn grouping_keeps_the_lyric_reel_during_discovery_grace(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
@@ -3420,6 +3534,11 @@ fn main() {
     identity_row_fades_before_lowering_the_footer(&mut preparation, repository);
     identity_name_changes_keep_the_lyric_reel_visible(&mut preparation, repository);
     a_rename_continues_an_active_lyric_reveal(&mut preparation, repository);
+    replacement_during_discovery_keeps_compact_geometry_until_its_own_deadline(
+        &mut preparation,
+        repository,
+    );
+    reduced_animation_same_side_discovery_uses_exact_reveal_deadline(&mut preparation, repository);
     grouping_keeps_the_lyric_reel_during_discovery_grace(&mut preparation, repository);
     a_playing_reel_lift_finishes_during_lyric_discovery(&mut preparation, repository);
     a_different_timeline_replaces_the_reel_during_discovery(&mut preparation, repository);

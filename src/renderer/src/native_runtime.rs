@@ -586,7 +586,7 @@ impl Runtime<'_> {
                     prepared,
                     &resolved,
                     selected.revision,
-                    view.reveal_at(self.ready_at),
+                    view.reveal_at(self.ready_at, animated),
                     animated,
                 ),
                 Some(view) => view.install(prepared, self.ready_at, animated),
@@ -602,6 +602,7 @@ impl Runtime<'_> {
         }
         if let Some(view) = &mut self.view {
             view.update(&resolved, selected.revision);
+            view.observe_lyric_preparation(&destination, replacement && !reveal_ready);
             let mut scene = view.render(now, animated);
             let wakeup = view.wakeup();
             if self.wakeup != wakeup {
