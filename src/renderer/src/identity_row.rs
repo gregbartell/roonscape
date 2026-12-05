@@ -3,9 +3,9 @@ use std::time::Duration;
 use crate::PresentationBehavior;
 
 const HOLD: Duration = Duration::from_secs(10);
-const FADE_OUT: Duration = Duration::from_millis(400);
-const SLIDE: Duration = Duration::from_millis(350);
-const FADE_IN: Duration = Duration::from_millis(350);
+const FADE_OUT: Duration = Duration::from_millis(500);
+const SLIDE: Duration = Duration::from_millis(500);
+const FADE_IN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
 pub enum IdentityRowVisibility {

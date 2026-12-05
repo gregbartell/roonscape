@@ -108,7 +108,8 @@ impl ScalarMotion {
 struct CueMotion {
     source: LyricPresentation,
     target: LyricPresentation,
-    progress: f64,
+    elapsed: Duration,
+    duration: Duration,
 }
 
 impl CueMotion {
@@ -126,7 +127,8 @@ impl CueMotion {
         Some(Self {
             source,
             target,
-            progress: smoothstep(handoff.elapsed.as_secs_f64() / handoff.duration.as_secs_f64()),
+            elapsed: handoff.elapsed,
+            duration: handoff.duration,
         })
     }
 }
@@ -180,6 +182,22 @@ impl LyricMotion {
         incoming
     }
 
+    pub(crate) fn timeline_signature(&self) -> Option<u64> {
+        self.semantic
+            .as_ref()
+            .map(|lyrics| lyrics.timeline_signature)
+    }
+
+    pub(crate) fn await_discovery(&mut self, now: Duration) {
+        self.discovery_started_at.get_or_insert(now);
+    }
+
+    pub(crate) fn retained_reel_deadline(&self) -> Option<Duration> {
+        self.semantic.as_ref()?;
+        self.discovery_started_at
+            .map(|started_at| started_at + LYRIC_DISCOVERY_GRACE)
+    }
+
     pub(crate) fn update_with_information(
         &mut self,
         revision: u64,
@@ -199,8 +217,10 @@ impl LyricMotion {
                 return;
             }
             self.discovery_started_at = None;
-            self.composition
-                .retarget(f64::from(lyrics.is_some()), now, animations_enabled);
+            let target = f64::from(lyrics.is_some());
+            if self.composition.target != target {
+                self.composition.retarget(target, now, animations_enabled);
+            }
         }
         self.update(revision, lyrics, now, animations_enabled);
     }
@@ -212,6 +232,17 @@ impl LyricMotion {
         advancing: bool,
         now: Duration,
     ) {
+        if self.discovery_started_at.is_some()
+            && advancing
+            && let Some(previous) = &self.playback_sample
+            && previous.advancing
+            && let Some(motion) = &mut self.cue_motion
+        {
+            motion.elapsed += now.saturating_sub(previous.observed_at);
+            if motion.elapsed >= motion.duration {
+                self.displayed = self.cue_motion.take().map(|motion| motion.target);
+            }
+        }
         self.timing_discontinuity = self.playback_sample.as_ref().is_some_and(|previous| {
             if previous.revision == revision || (previous.advancing && !advancing) {
                 // A pause may stop the playback clock between ticks. Subsequent
@@ -367,7 +398,7 @@ fn cue_change_cause(source: &LyricPresentation, target: &LyricPresentation) -> L
 }
 
 fn cue_motion_frame(motion: &CueMotion) -> (Vec<LyricCueFrame>, Vec<(i64, f64)>) {
-    let progress = motion.progress;
+    let progress = smoothstep(motion.elapsed.as_secs_f64() / motion.duration.as_secs_f64());
     let source = stable_cues(Some(&motion.source));
     let target = stable_cues(Some(&motion.target));
     let mut indices: Vec<_> = source.iter().chain(&target).map(|cue| cue.index).collect();

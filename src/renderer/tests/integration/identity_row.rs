@@ -42,12 +42,12 @@ fn first_now_playing_holds_then_fades_before_lowering_the_footer() {
     assert_held(row.update_visibility(ms(30_000), true, Some(NAMES)), 40_000);
     assert_held(row.update_visibility(ms(39_999), true, Some(NAMES)), 40_000);
     for (time, alpha, lowered, active) in [
-        (40_200, 0.5, 0.0, true),
-        (40_400, 0.0, 0.0, true),
-        (40_470, 0.0, 0.032, true),
-        (40_575, 0.0, 0.5, true),
-        (40_680, 0.0, 0.968, true),
-        (40_750, 0.0, 1.0, false),
+        (40_250, 0.5, 0.0, true),
+        (40_500, 0.0, 0.0, true),
+        (40_600, 0.0, 0.032, true),
+        (40_750, 0.0, 0.5, true),
+        (40_900, 0.0, 0.968, true),
+        (41_000, 0.0, 1.0, false),
         (50_000, 0.0, 1.0, false),
     ] {
         assert_sample(
@@ -83,9 +83,9 @@ fn live_names_restart_the_hold_or_raise_then_fade_in() {
     );
     for (time, alpha, lowered) in [
         (20_000, 0.0, 1.0),
-        (20_175, 0.0, 0.5),
-        (20_350, 0.0, 0.0),
-        (20_525, 0.5, 0.0),
+        (20_250, 0.0, 0.5),
+        (20_500, 0.0, 0.0),
+        (20_750, 0.5, 0.0),
     ] {
         assert_sample(
             row.update_visibility(ms(time), true, Some(RENAMED)),
@@ -95,8 +95,8 @@ fn live_names_restart_the_hold_or_raise_then_fade_in() {
         );
     }
     assert_held(
-        row.update_visibility(ms(20_700), true, Some(RENAMED)),
-        30_700,
+        row.update_visibility(ms(21_000), true, Some(RENAMED)),
+        31_000,
     );
 }
 
@@ -105,26 +105,26 @@ fn live_names_reverse_an_interrupted_fade_from_current_opacity() {
     let mut row = NowPlayingIdentityRow::new(PresentationBehavior::Dynamic);
     row.update_visibility(ms(0), true, Some(NAMES));
     assert_sample(
-        row.update_visibility(ms(10_200), true, Some(NAMES)),
+        row.update_visibility(ms(10_250), true, Some(NAMES)),
         0.5,
         0.0,
         true,
     );
     assert_sample(
-        row.update_visibility(ms(10_200), true, Some(GROUPED)),
+        row.update_visibility(ms(10_250), true, Some(GROUPED)),
         0.5,
         0.0,
         true,
     );
     assert_sample(
-        row.update_visibility(ms(10_270), true, Some(GROUPED)),
+        row.update_visibility(ms(10_350), true, Some(GROUPED)),
         0.7,
         0.0,
         true,
     );
     assert_held(
-        row.update_visibility(ms(10_375), true, Some(GROUPED)),
-        20_375,
+        row.update_visibility(ms(10_500), true, Some(GROUPED)),
+        20_500,
     );
 }
 
@@ -133,32 +133,32 @@ fn live_names_reverse_an_interrupted_slide_from_current_position() {
     let mut row = NowPlayingIdentityRow::new(PresentationBehavior::Dynamic);
     row.update_visibility(ms(0), true, Some(NAMES));
     assert_sample(
-        row.update_visibility(ms(10_575), true, Some(NAMES)),
+        row.update_visibility(ms(10_750), true, Some(NAMES)),
         0.0,
         0.5,
         true,
     );
     assert_sample(
-        row.update_visibility(ms(10_575), true, Some(GROUPED)),
+        row.update_visibility(ms(10_750), true, Some(GROUPED)),
         0.0,
         0.5,
         true,
     );
     assert_sample(
-        row.update_visibility(ms(10_680), true, Some(RENAMED)),
+        row.update_visibility(ms(10_900), true, Some(RENAMED)),
         0.0,
         0.032,
         true,
     );
     assert_sample(
-        row.update_visibility(ms(10_750), true, Some(RENAMED)),
+        row.update_visibility(ms(11_000), true, Some(RENAMED)),
         0.0,
         0.0,
         true,
     );
     assert_held(
-        row.update_visibility(ms(11_100), true, Some(RENAMED)),
-        21_100,
+        row.update_visibility(ms(11_500), true, Some(RENAMED)),
+        21_500,
     );
 }
 

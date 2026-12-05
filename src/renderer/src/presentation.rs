@@ -95,6 +95,15 @@ pub struct NowPlayingPresentation {
     pub lyrics_known: bool,
 }
 
+impl NowPlayingPresentation {
+    pub fn has_compatible_metadata(&self, other: &Self) -> bool {
+        compatible_metadata(
+            [&self.title, &self.artist, &self.album],
+            [&other.title, &other.artist, &other.album],
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NowPlayingOrientation {
     #[default]
@@ -972,13 +981,10 @@ impl TimingGrace {
 
 impl KnownNowPlaying {
     fn is_compatible_with(&self, other: &Self) -> bool {
-        [
-            (&self.title, &other.title),
-            (&self.artist, &other.artist),
-            (&self.album, &other.album),
-        ]
-        .into_iter()
-        .all(|(left, right)| left.is_none() || right.is_none() || left == right)
+        compatible_metadata(
+            [&self.title, &self.artist, &self.album],
+            [&other.title, &other.artist, &other.album],
+        )
     }
 
     fn enriched_with(self, other: Self) -> Self {
@@ -988,6 +994,12 @@ impl KnownNowPlaying {
             album: other.album.or(self.album),
         }
     }
+}
+
+fn compatible_metadata(left: [&Option<String>; 3], right: [&Option<String>; 3]) -> bool {
+    left.into_iter()
+        .zip(right)
+        .all(|(left, right)| left.is_none() || right.is_none() || left == right)
 }
 
 impl From<&NowPlaying> for KnownNowPlaying {
@@ -1030,12 +1042,7 @@ pub fn classify_presentation_update(
     let mut comparable = previous.clone();
     match (&mut comparable, next) {
         (Presentation::NowPlaying(previous), Presentation::NowPlaying(next)) => {
-            let known = |value: &NowPlayingPresentation| KnownNowPlaying {
-                title: value.title.clone(),
-                artist: value.artist.clone(),
-                album: value.album.clone(),
-            };
-            if known(previous).is_compatible_with(&known(next)) {
+            if previous.has_compatible_metadata(next) {
                 previous.title.clone_from(&next.title);
                 previous.artist.clone_from(&next.artist);
                 previous.album.clone_from(&next.album);

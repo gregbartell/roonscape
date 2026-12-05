@@ -205,7 +205,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         dirty: true,
         motion: false,
         animating: false,
-        identity_wakeup: None,
+        wakeup: None,
         platform_animations: true,
         last_inactivity_opacity: initial.inactivity_opacity,
         pixel_shift_deadline: None,
@@ -377,7 +377,7 @@ struct Runtime<'window> {
     dirty: bool,
     motion: bool,
     animating: bool,
-    identity_wakeup: Option<Duration>,
+    wakeup: Option<Duration>,
     platform_animations: bool,
     last_inactivity_opacity: f64,
     pixel_shift_deadline: Option<Duration>,
@@ -529,7 +529,11 @@ impl Runtime<'_> {
                 .presentation;
         let replacement = self.generation != self.state.now_playing_generation()
             || classify_presentation_update(&self.shown, &destination)
-                == PresentationUpdate::TransitionRequired;
+                == PresentationUpdate::TransitionRequired
+            || self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.replaces_discovered_lyrics(&destination));
         if replacement && let Some(view) = &mut self.view {
             view.begin_departure(&destination, now, animated);
         }
@@ -599,11 +603,11 @@ impl Runtime<'_> {
         if let Some(view) = &mut self.view {
             view.update(&resolved, selected.revision);
             let mut scene = view.render(now, animated);
-            let identity_wakeup = view.identity_wakeup();
-            if self.identity_wakeup != identity_wakeup {
-                self.identity_wakeup = identity_wakeup;
+            let wakeup = view.wakeup();
+            if self.wakeup != wakeup {
+                self.wakeup = wakeup;
                 frame.wake_after(
-                    identity_wakeup.map(|deadline| deadline.saturating_sub(self.clock.elapsed())),
+                    wakeup.map(|deadline| deadline.saturating_sub(self.clock.elapsed())),
                 );
             }
             scene.apply_oled_protection(
@@ -740,7 +744,7 @@ impl WindowEvents for Runtime<'_> {
     fn update(&mut self, window: &Window, now: i64, viewport: Viewport, rate: u32) {
         self.refresh = rate;
         self.dirty |= self
-            .identity_wakeup
+            .wakeup
             .is_some_and(|deadline| self.clock.elapsed() >= deadline);
         if let Some(diagnostics) = &mut self.diagnostics {
             diagnostics.observe_frame(Duration::from_micros(now.max(0) as u64));

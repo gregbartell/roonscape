@@ -18,6 +18,7 @@ pub(crate) struct Foreground<'a> {
     pub now: Duration,
     pub animated: bool,
     pub opacity: f32,
+    pub lyric_opacity: f32,
     pub status: PresentationStatus,
     pub status_opacity: f32,
     pub timing_opacity: f32,
@@ -169,7 +170,7 @@ fn now_playing<'window>(
             Rect::new(rail, top, reel.width, (bottom - top).max(0.0)),
             travel,
             frame.palette,
-            frame.opacity,
+            frame.lyric_opacity,
         );
     }
     let mix = |a: f32, b: f32| a + (b - a) * amount;

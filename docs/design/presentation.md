@@ -444,12 +444,14 @@ to `ArtworkLeft`.
 
 The `OUTPUT · ZONE` identity row enters Now Playing fully visible, with the
 timing slot raised. This starts a fresh 10-second hold on the first Now Playing
-after Renderer startup or on entry from any Full-field Presentation, including
-Idle and Starting without content. Brief outages count even when Now Playing
-returns before the unavailable presentation appears.
+after Renderer startup or on entry from a painted Full-field Presentation,
+including Idle and Starting without content. An unpainted Idle or Starting
+between tracks preserves the row's visibility and the timing slot's position.
+Brief outages also start a fresh hold, even when Now Playing returns before
+the unavailable presentation is painted.
 
-At the end of the hold, the identity row fades out over 400 ms. The timing
-slot then slides down over 350 ms with cubic ease-in-out until its bottom
+At the end of the hold, the identity row fades out over 500 ms. The timing
+slot then slides down over 500 ms with cubic ease-in-out until its bottom
 occupies the raised optical baseline previously used by the identity row.
 The entire slot moves in both ordinary Now Playing and the Synchronized Lyric
 Composition. It carries the progress bar and elapsed and remaining timestamps,
@@ -459,8 +461,8 @@ and bottom fade follow the progress bar top with the same lyric margin so
 more upcoming cues can appear. The Primary Position and cue fitting stay fixed.
 
 A live Tracked Output or Tracked Zone name change renews the hold. If the row is
-hidden, the timing slot slides up over 350 ms with cubic ease-in-out, then the
-identity row fades in over 350 ms. The 10-second hold begins once both names
+hidden, the timing slot slides up over 500 ms with cubic ease-in-out, then the
+identity row fades in over 500 ms. The 10-second hold begins once both names
 are fully visible. A name change during hiding reverses the current fade or
 slide from its current position. Timing movement and visible identity text
 never overlap. Routine Now Playing Transitions with the same names, playback
@@ -513,11 +515,17 @@ Missing incoming values clear the corresponding outgoing content.
 Fade only changed text out over 225 ms, replace it while invisible, and reveal
 it over 225 ms together with changed artwork and its background. Fields changing
 together share these phases. Identical artwork remains continuously visible.
-Incoming timing and lyric motion remain live throughout the reveal; track
-replacements retain the existing lyric fade without comparing lyric text.
+Incoming timing and lyric motion remain live throughout the reveal. When the
+orientation and lyric timeline stay the same, the Lyric Reel stays fully
+visible through departure and reveal. If a compatible track's timeline is
+briefly unavailable during a group change, the displayed reel stays visible
+during lyric discovery grace and any in-flight Reel Lift finishes as playback
+advances. Different lyric timelines fade during track replacement and when
+lyric discovery supplies a different timeline.
 On entry from a Full-field Presentation, the identity row is visible from
-the first Now Playing frame, including when orientation flips. This is an
-exception to the coordinated incoming reveal described in the
+the first Now Playing frame, including when orientation flips. A replacement
+that interrupts this entry fades the identity row from its visible opacity.
+This early entry is an exception to the coordinated incoming reveal described in the
 [layered compositing decision](../adr/0004-use-layered-compositing-for-now-playing-transitions.md).
 
 Smoothly reposition retained text over the reveal when new wrapping, fitting, or

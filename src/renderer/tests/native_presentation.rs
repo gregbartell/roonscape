@@ -672,6 +672,7 @@ fn composition_keeps_shared_metadata_visible(
             now: ms(290),
             animated: true,
             opacity: 1.0,
+            lyric_opacity: 1.0,
             status: value.status,
             status_opacity: 1.0,
             timing_opacity: 1.0,
@@ -762,6 +763,7 @@ fn composition_preserves_clipped_title_at_motion_boundary(
                 now: ms(0),
                 animated: true,
                 opacity: 1.0,
+                lyric_opacity: 1.0,
                 status: value.status,
                 status_opacity: 1.0,
                 timing_opacity: 1.0,
@@ -839,6 +841,7 @@ fn composition_reel_translation_and_clipping(
                     now: ms(400),
                     animated: true,
                     opacity: 1.0,
+                    lyric_opacity: 1.0,
                     status: value.status,
                     status_opacity: 1.0,
                     timing_opacity: 1.0,
@@ -1050,6 +1053,7 @@ fn wrapping_words_do_not_collide_during_composition(
                 now: ms(time),
                 animated: true,
                 opacity: 1.0,
+                lyric_opacity: 1.0,
                 status: value.status,
                 status_opacity: 1.0,
                 timing_opacity: 1.0,
@@ -1146,6 +1150,7 @@ fn partially_retained_words_follow_native_ellipsis(
             now: ms(487),
             animated: true,
             opacity: 1.0,
+            lyric_opacity: 1.0,
             status: value.status,
             status_opacity: 1.0,
             timing_opacity: 1.0,
@@ -2202,16 +2207,16 @@ fn identity_row_fades_before_lowering_the_footer(
     for (time, opacity, lowered, wakeup, active) in [
         (13_999, 1.0, 0.0, Some(ms(14_000)), false),
         (14_000, 1.0, 0.0, None, true),
-        (14_200, 0.5, 0.0, None, true),
-        (14_400, 0.0, 0.0, None, true),
-        (14_575, 0.0, 0.5, None, true),
-        (14_750, 0.0, 1.0, None, false),
+        (14_250, 0.5, 0.0, None, true),
+        (14_500, 0.0, 0.0, None, true),
+        (14_750, 0.0, 0.5, None, true),
+        (15_000, 0.0, 1.0, None, false),
         (16_000, 0.0, 1.0, None, false),
     ] {
         let frame = view.render(ms(time), true);
         close(progress_top(&frame), top + travel * lowered);
         assert_identity_alpha(&frame, opacity);
-        assert_eq!(view.identity_wakeup(), wakeup);
+        assert_eq!(view.wakeup(), wakeup);
         assert_eq!(view.active(ms(time)), active);
     }
 }
@@ -2360,7 +2365,7 @@ fn lyric_reel_expands_below_its_fixed_primary_position(
     let initial = focal(&raised_cues);
     let margin = progress_top(&raised) - clip_bottom(initial);
     assert!(margin > 0.0);
-    for time in [10_575, 10_750] {
+    for time in [10_750, 11_000] {
         let frame = view.render(ms(time), true);
         let cues = select_cues(&frame);
         let current = focal(&cues);
@@ -2379,7 +2384,407 @@ fn lyric_reel_expands_below_its_fixed_primary_position(
     }
 }
 
-fn reentry_from_idle_starts_with_the_identity_visible(
+fn reel_sprites(scene: &Scene<'_>) -> Vec<(f32, f32)> {
+    scene
+        .sprites
+        .iter()
+        .filter(|sprite| sprite.geometry.fade_bottom > 0.0)
+        .map(|sprite| (sprite.geometry.bounds.y, sprite.geometry.color.alpha))
+        .collect()
+}
+
+fn prepare_identity_transition<'window>(
+    preparation: &mut PresentationPreparation<'window>,
+    repository: &Path,
+    presentation: &Presentation,
+) -> PreparedPresentation<'window> {
+    preparation
+        .prepare(presentation, Viewport::new(1280, 720), repository, true)
+        .unwrap()
+}
+
+fn identity_name_changes_keep_the_lyric_reel_visible(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    use qt_window::Field;
+
+    let outgoing = fixture("lyrics-reel-lift-tour-paused");
+    for name in [Field::Output, Field::Zone] {
+        for (starts_at, identity_alpha) in [(1_000, 1.0), (12_000, 0.0)] {
+            let mut view = dynamic_view(
+                prepare_identity_transition(preparation, repository, &outgoing),
+                1,
+            );
+            let raised_reel = reel_sprites(&view.render(ms(0), true));
+            assert!(!raised_reel.is_empty());
+            let before = view.render(ms(starts_at), true);
+            assert_identity_alpha(&before, identity_alpha);
+            let mut renamed = outgoing.clone();
+            let Presentation::NowPlaying(value) = &mut renamed else {
+                panic!("Now Playing");
+            };
+            match name {
+                Field::Output => value.tracked_output = "Main Speakers".into(),
+                Field::Zone => value.tracked_zone = "Living Room + Kitchen".into(),
+                _ => unreachable!(),
+            }
+            view.begin_departure(&renamed, ms(starts_at), true);
+            for elapsed in [0, 112, 224, 225, 337, 449, 450, 1_100] {
+                let now = ms(starts_at + elapsed);
+                if elapsed == 225 {
+                    let departing = view.render(now, true);
+                    for cue in &raised_reel {
+                        assert!(reel_sprites(&departing).contains(cue));
+                    }
+                    view.replace(
+                        prepare_identity_transition(preparation, repository, &renamed),
+                        &renamed,
+                        2,
+                        now,
+                        true,
+                    );
+                }
+                let frame = view.render(now, true);
+                let sprites = reel_sprites(&frame);
+                for cue in &raised_reel {
+                    assert!(
+                        sprites.contains(cue),
+                        "{name:?} rename at {starts_at} ms, frame {elapsed} ms"
+                    );
+                }
+                assert!(view.visible_lyrics());
+            }
+        }
+    }
+}
+
+fn grouping_keeps_the_lyric_reel_during_discovery_grace(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let mut outgoing = fixture("lyrics-reel-lift-tour-paused");
+    let Presentation::NowPlaying(value) = &mut outgoing else {
+        panic!("Now Playing");
+    };
+    let lyrics = value.lyrics.as_mut().unwrap();
+    lyrics.handoff = Some(roonscape_renderer::LyricHandoff {
+        target_index: lyrics.current_index + 1,
+        elapsed: ms(238),
+        duration: ms(480),
+    });
+
+    let mut grouped = outgoing.clone();
+    let Presentation::NowPlaying(value) = &mut grouped else {
+        panic!("Now Playing");
+    };
+    value.tracked_zone = "Living Room + Kitchen".into();
+    let restored = grouped.clone();
+    let Presentation::NowPlaying(value) = &mut grouped else {
+        panic!("Now Playing");
+    };
+    value.title = None;
+    value.lyrics = None;
+    value.lyrics_known = false;
+    let mut view = dynamic_view(
+        prepare_identity_transition(preparation, repository, &outgoing),
+        1,
+    );
+    let handoff = reel_sprites(&view.render(ms(0), true));
+    assert!(handoff.len() > 1);
+
+    view.begin_departure(&grouped, ms(1_000), true);
+    assert_eq!(reel_sprites(&view.render(ms(1_112), true)), handoff);
+    view.replace(
+        prepare_identity_transition(preparation, repository, &grouped),
+        &grouped,
+        2,
+        ms(1_225),
+        true,
+    );
+    for time in [1_225, 1_337, 1_450, 4_000] {
+        assert_eq!(reel_sprites(&view.render(ms(time), true)), handoff);
+    }
+    assert_eq!(view.wakeup(), Some(ms(6_225)));
+    view.install(
+        prepare_identity_transition(preparation, repository, &restored),
+        ms(4_001),
+        true,
+    );
+    view.update(&restored, 3);
+    assert_eq!(reel_sprites(&view.render(ms(4_001), true)), handoff);
+
+    let mut ungrouped = outgoing;
+    let Presentation::NowPlaying(value) = &mut ungrouped else {
+        panic!("Now Playing");
+    };
+    value.lyrics = None;
+    value.lyrics_known = false;
+    view.begin_departure(&ungrouped, ms(5_000), true);
+    view.replace(
+        prepare_identity_transition(preparation, repository, &ungrouped),
+        &ungrouped,
+        4,
+        ms(5_225),
+        true,
+    );
+    assert_eq!(reel_sprites(&view.render(ms(10_224), true)), handoff);
+    assert_eq!(view.wakeup(), Some(ms(10_225)));
+    view.render(ms(10_225), true);
+    assert!(reel_sprites(&view.render(ms(11_225), true)).is_empty());
+}
+
+fn a_playing_reel_lift_finishes_during_lyric_discovery(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let Presentation::NowPlaying(playing) = fixture("playing") else {
+        panic!("Now Playing");
+    };
+    let mut outgoing = fixture("lyrics-reel-lift-tour-paused");
+    let Presentation::NowPlaying(value) = &mut outgoing else {
+        panic!("Now Playing");
+    };
+    value.status = playing.status;
+    let lyrics = value.lyrics.as_mut().unwrap();
+    lyrics.handoff = Some(roonscape_renderer::LyricHandoff {
+        target_index: lyrics.current_index + 1,
+        elapsed: ms(240),
+        duration: ms(480),
+    });
+    let mut grouped = outgoing.clone();
+    let Presentation::NowPlaying(value) = &mut grouped else {
+        panic!("Now Playing");
+    };
+    value.tracked_zone = "Living Room + Kitchen".into();
+    let mut settled = grouped.clone();
+    let Presentation::NowPlaying(value) = &mut settled else {
+        panic!("Now Playing");
+    };
+    let lyrics = value.lyrics.as_mut().unwrap();
+    lyrics.current_index = lyrics.handoff.take().unwrap().target_index;
+    let expected = reel_sprites(
+        &dynamic_view(
+            prepare_identity_transition(preparation, repository, &settled),
+            2,
+        )
+        .render(ms(0), true),
+    );
+    let Presentation::NowPlaying(value) = &mut grouped else {
+        panic!("Now Playing");
+    };
+    value.lyrics = None;
+    value.lyrics_known = false;
+
+    let mut view = dynamic_view(
+        prepare_identity_transition(preparation, repository, &outgoing),
+        1,
+    );
+    view.render(ms(0), true);
+    view.begin_departure(&grouped, ms(100), true);
+    let handoff = reel_sprites(&view.render(ms(325), true));
+    assert!(!handoff.is_empty());
+    assert!(!expected.is_empty());
+    assert_ne!(handoff, expected);
+    view.replace(
+        prepare_identity_transition(preparation, repository, &grouped),
+        &grouped,
+        2,
+        ms(325),
+        true,
+    );
+    assert_eq!(reel_sprites(&view.render(ms(325), true)), handoff);
+    let moving = reel_sprites(&view.render(ms(445), true));
+    assert_ne!(moving, handoff);
+    assert_ne!(moving, expected);
+    assert_eq!(reel_sprites(&view.render(ms(565), true)), expected);
+}
+
+fn a_different_timeline_replaces_the_reel_during_discovery(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let outgoing = fixture("lyrics-reel-lift-tour-paused");
+    let mut different = outgoing.clone();
+    let Presentation::NowPlaying(value) = &mut different else {
+        panic!("Now Playing");
+    };
+    value.tracked_zone = "Living Room + Kitchen".into();
+    let lyrics = value.lyrics.as_mut().unwrap();
+    lyrics.timeline_signature += 1;
+    lyrics.timeline[lyrics.current_index] = "Lyrics from the new timeline".into();
+    let mut grouped = different.clone();
+    let Presentation::NowPlaying(value) = &mut grouped else {
+        panic!("Now Playing");
+    };
+    value.lyrics = None;
+    value.lyrics_known = false;
+
+    let mut view = dynamic_view(
+        prepare_identity_transition(preparation, repository, &outgoing),
+        1,
+    );
+    view.render(ms(0), true);
+    view.begin_departure(&grouped, ms(100), true);
+    view.replace(
+        prepare_identity_transition(preparation, repository, &grouped),
+        &grouped,
+        2,
+        ms(325),
+        true,
+    );
+    let discovered_at = ms(437);
+    let retained = reel_sprites(&view.render(discovered_at, true));
+    assert!(!retained.is_empty());
+    assert!(!view.replaces_discovered_lyrics(&grouped));
+    assert!(view.replaces_discovered_lyrics(&different));
+    view.begin_departure(&different, discovered_at, true);
+    assert_eq!(reel_sprites(&view.render(discovered_at, true)), retained);
+    let faded_at = discovered_at + ms(225);
+    assert!(reel_sprites(&view.render(faded_at, true)).is_empty());
+    view.replace(
+        prepare_identity_transition(preparation, repository, &different),
+        &different,
+        3,
+        faded_at,
+        true,
+    );
+    assert!(reel_sprites(&view.render(faded_at, true)).is_empty());
+    let revealing = reel_sprites(&view.render(faded_at + Duration::from_micros(112_500), true));
+    assert!(!revealing.is_empty());
+    assert!(
+        revealing
+            .iter()
+            .all(|(_, alpha)| *alpha > 0.0 && *alpha <= 0.5)
+    );
+    assert!(!view.replaces_discovered_lyrics(&different));
+}
+
+fn a_rename_continues_an_active_lyric_reveal(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let outgoing = fixture("lyrics-reel-lift-tour-paused");
+    let mut next = outgoing.clone();
+    let Presentation::NowPlaying(value) = &mut next else {
+        panic!("Now Playing");
+    };
+    value.title = Some("Another track".into());
+    value.lyrics.as_mut().unwrap().timeline_signature += 1;
+    let mut renamed = next.clone();
+    let Presentation::NowPlaying(value) = &mut renamed else {
+        panic!("Now Playing");
+    };
+    value.tracked_zone = "Living Room + Kitchen".into();
+    for flip_orientation in [false, true] {
+        let mut view = dynamic_view(
+            prepare_identity_transition(preparation, repository, &outgoing),
+            1,
+        );
+        view.render(ms(0), true);
+        view.begin_departure(&next, ms(100), true);
+        view.replace(
+            prepare_identity_transition(preparation, repository, &next),
+            &next,
+            2,
+            ms(325),
+            true,
+        );
+        let interrupted_at = ms(437);
+        let visible = reel_sprites(&view.render(interrupted_at, true));
+        assert!(!visible.is_empty());
+        assert!(
+            visible
+                .iter()
+                .all(|(_, alpha)| *alpha > 0.0 && *alpha < 1.0)
+        );
+
+        view.begin_departure(&renamed, interrupted_at, true);
+        assert_eq!(reel_sprites(&view.render(interrupted_at, true)), visible);
+        let continuing = reel_sprites(&view.render(ms(520), true));
+        assert_eq!(continuing.len(), visible.len());
+        for ((_, actual), (_, before)) in continuing.iter().zip(visible) {
+            assert!(*actual > before);
+        }
+        if flip_orientation {
+            let Presentation::NowPlaying(value) = &mut renamed else {
+                panic!("Now Playing");
+            };
+            value.orientation = NowPlayingOrientation::ArtworkRight;
+            view.begin_departure(&renamed, ms(520), true);
+            assert_eq!(reel_sprites(&view.render(ms(520), true)), continuing);
+            let midway = ms(520) + Duration::from_micros(112_500);
+            let fading = reel_sprites(&view.render(midway, true));
+            assert_eq!(fading.len(), continuing.len());
+            for ((_, actual), (_, before)) in fading.iter().zip(continuing) {
+                close(*actual, before * 0.5);
+            }
+            assert!(
+                reel_sprites(&view.render(ms(745), true))
+                    .iter()
+                    .all(|(_, alpha)| *alpha == 0.0)
+            );
+            break;
+        }
+        let renamed_at = interrupted_at + ms(225);
+        view.replace(
+            prepare_identity_transition(preparation, repository, &renamed),
+            &renamed,
+            3,
+            renamed_at,
+            true,
+        );
+        let settled = reel_sprites(&view.render(renamed_at, true));
+        assert!(!settled.is_empty());
+        assert!(settled.iter().all(|(_, alpha)| *alpha == 1.0));
+    }
+}
+
+fn a_new_timeline_fades_out_the_reel_after_an_interrupted_rename(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let outgoing = fixture("lyrics-reel-lift-tour-paused");
+    let mut renamed = outgoing.clone();
+    let Presentation::NowPlaying(value) = &mut renamed else {
+        panic!("Now Playing");
+    };
+    value.tracked_zone = "Living Room + Kitchen".into();
+    let mut next = renamed.clone();
+    let Presentation::NowPlaying(value) = &mut next else {
+        panic!("Now Playing");
+    };
+    value.title = Some("Another track".into());
+    value.lyrics.as_mut().unwrap().timeline_signature += 1;
+    let mut view = dynamic_view(
+        prepare_identity_transition(preparation, repository, &outgoing),
+        1,
+    );
+    view.render(ms(0), true);
+    view.begin_departure(&renamed, ms(100), true);
+    view.replace(
+        prepare_identity_transition(preparation, repository, &renamed),
+        &renamed,
+        2,
+        ms(325),
+        true,
+    );
+    let interrupted_at = ms(437);
+    let visible = reel_sprites(&view.render(interrupted_at, true));
+    assert!(!visible.is_empty());
+
+    view.begin_departure(&next, interrupted_at, true);
+    assert_eq!(reel_sprites(&view.render(interrupted_at, true)), visible);
+    let midway = interrupted_at + Duration::from_micros(112_500);
+    let fading = reel_sprites(&view.render(midway, true));
+    assert_eq!(fading.len(), visible.len());
+    for ((_, actual), (_, before)) in fading.iter().zip(visible) {
+        close(*actual, before * 0.5);
+    }
+    assert!(reel_sprites(&view.render(interrupted_at + ms(225), true)).is_empty());
+}
+
+fn interrupted_entry_from_idle_fades_the_identity_from_full_opacity(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
 ) {
@@ -2410,9 +2815,24 @@ fn reentry_from_idle_starts_with_the_identity_visible(
 
     let entry = view.render(ms(1_225), true);
     assert_identity_alpha(&entry, 1.0);
-    assert_eq!(view.identity_wakeup(), Some(ms(11_225)));
-    let settled = view.render(ms(1_450), true);
-    close(progress_top(&entry), progress_top(&settled));
+    assert_eq!(view.wakeup(), Some(ms(11_225)));
+    let interrupted_at = ms(1_337);
+    let revealing = view.render(interrupted_at, true);
+    close(progress_top(&entry), progress_top(&revealing));
+    assert_identity_alpha(&revealing, 1.0);
+    assert!(progress_alpha(&revealing) < 1.0);
+
+    let mut next = paused.clone();
+    if let Presentation::NowPlaying(value) = &mut next {
+        value.title = Some("Another track".into());
+    }
+    view.begin_departure(&next, interrupted_at, true);
+    let interrupted = view.render(interrupted_at, true);
+    assert_identity_alpha(&interrupted, 1.0);
+    close(progress_alpha(&revealing), progress_alpha(&interrupted));
+    let midway = interrupted_at + Duration::from_micros(112_500);
+    assert_identity_alpha(&view.render(midway, true), 0.5);
+    assert_identity_alpha(&view.render(interrupted_at + ms(225), true), 0.0);
 }
 
 fn recovery_before_a_full_field_paint_shows_the_new_identity_immediately(
@@ -2428,7 +2848,7 @@ fn recovery_before_a_full_field_paint_shows_the_new_identity_immediately(
         1,
     );
     let upper = progress_top(&view.render(ms(0), true));
-    assert!(progress_top(&view.render(ms(10_750), true)) > upper);
+    assert!(progress_top(&view.render(ms(11_000), true)) > upper);
     view.observe_full_field();
     let mut renamed = paused;
     let Presentation::NowPlaying(value) = &mut renamed else {
@@ -2465,7 +2885,7 @@ fn recovery_before_a_full_field_paint_shows_the_new_identity_immediately(
     let recovered = view.render(ms(12_225), true);
     assert_identity_alpha(&recovered, 1.0);
     close(progress_top(&recovered), upper);
-    assert_eq!(view.identity_wakeup(), Some(ms(22_225)));
+    assert_eq!(view.wakeup(), Some(ms(22_225)));
     let zone = recovered
         .sprites
         .iter()
@@ -2487,7 +2907,7 @@ fn a_slow_rename_gets_a_full_hold_after_its_text_is_visible(
         1,
     );
     let upper = progress_top(&view.render(ms(0), true));
-    assert!(progress_top(&view.render(ms(10_750), true)) > upper);
+    assert!(progress_top(&view.render(ms(11_000), true)) > upper);
     let mut renamed = paused;
     let Presentation::NowPlaying(value) = &mut renamed else {
         panic!("Now Playing");
@@ -2497,7 +2917,7 @@ fn a_slow_rename_gets_a_full_hold_after_its_text_is_visible(
     view.render(ms(12_000), true);
     let waiting = view.render(ms(23_000), true);
     close(progress_top(&waiting), upper);
-    assert_eq!(view.identity_wakeup(), None);
+    assert_eq!(view.wakeup(), None);
     view.replace(
         preparation
             .prepare(&renamed, viewport, repository, true)
@@ -2508,9 +2928,9 @@ fn a_slow_rename_gets_a_full_hold_after_its_text_is_visible(
         true,
     );
     view.render(ms(23_200), true);
-    assert_eq!(view.identity_wakeup(), None);
+    assert_eq!(view.wakeup(), None);
     assert_identity_alpha(&view.render(ms(23_325), true), 1.0);
-    assert_eq!(view.identity_wakeup(), Some(ms(33_325)));
+    assert_eq!(view.wakeup(), Some(ms(33_325)));
 }
 
 fn assert_identity_alpha(scene: &Scene<'_>, opacity: f32) {
@@ -2565,7 +2985,7 @@ fn hidden_identity_stays_hidden_during_reduced_animation_departure(
         false,
     );
     assert_identity_alpha(&view.render(ms(13_500), false), 1.0);
-    assert_eq!(view.identity_wakeup(), Some(ms(23_500)));
+    assert_eq!(view.wakeup(), Some(ms(23_500)));
     assert_identity_alpha(&view.render(ms(23_500), false), 0.0);
 
     view.begin_departure(&fixture("disconnected"), ms(24_000), false);
@@ -2591,7 +3011,7 @@ fn routine_now_playing_updates_do_not_reveal_the_identity_row(
     };
     value.title = Some("Next song".into());
     view.begin_departure(&next, ms(10_100), true);
-    assert_identity_alpha(&view.render(ms(10_100), true), 0.75);
+    assert_identity_alpha(&view.render(ms(10_100), true), 0.8);
     view.replace(
         preparation
             .prepare(&next, viewport, repository, true)
@@ -2601,7 +3021,7 @@ fn routine_now_playing_updates_do_not_reveal_the_identity_row(
         ms(10_325),
         true,
     );
-    assert_identity_alpha(&view.render(ms(10_350), true), 0.125);
+    assert_identity_alpha(&view.render(ms(10_350), true), 0.3);
     let lowered = view.render(ms(11_000), true);
     let lowered_y = progress_top(&lowered);
     assert_identity_alpha(&lowered, 0.0);
@@ -3001,7 +3421,13 @@ fn main() {
     partial_removal_preserves_field_spacing(&mut preparation, repository);
     identity_reflow_waits_for_invisible_replacement(&mut preparation, repository);
     identity_row_fades_before_lowering_the_footer(&mut preparation, repository);
-    reentry_from_idle_starts_with_the_identity_visible(&mut preparation, repository);
+    identity_name_changes_keep_the_lyric_reel_visible(&mut preparation, repository);
+    a_rename_continues_an_active_lyric_reveal(&mut preparation, repository);
+    grouping_keeps_the_lyric_reel_during_discovery_grace(&mut preparation, repository);
+    a_playing_reel_lift_finishes_during_lyric_discovery(&mut preparation, repository);
+    a_different_timeline_replaces_the_reel_during_discovery(&mut preparation, repository);
+    a_new_timeline_fades_out_the_reel_after_an_interrupted_rename(&mut preparation, repository);
+    interrupted_entry_from_idle_fades_the_identity_from_full_opacity(&mut preparation, repository);
     recovery_before_a_full_field_paint_shows_the_new_identity_immediately(
         &mut preparation,
         repository,

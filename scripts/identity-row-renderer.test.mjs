@@ -59,6 +59,12 @@ function nowPlayingFrames(events) {
           time: event.frameTimeMicros,
           progressY: progress.bounds.y,
           lyricBottom: cue ? cue.clip.y + cue.clip.height : undefined,
+          lyricAlpha: Math.max(
+            0,
+            ...sprites
+              .filter((sprite) => sprite.fade_bottom > 0)
+              .map((sprite) => sprite.color.alpha),
+          ),
           alpha: Math.max(
             0,
             ...identity.map((sprite) => sprite.geometry.color.alpha),
@@ -166,7 +172,7 @@ async function checkIdentityRow(reduced) {
     assert.ok(
       hiding.every((frame) => frame.alpha === 0 || frame.progressY === raisedY),
     );
-    assert.ok(age(hidden.end) >= (reduced ? 9.5 : 10.5));
+    assert.ok(age(hidden.end) >= (reduced ? 9.5 : 10.9));
     const clearance = hidden.settled.progressY - hidden.settled.lyricBottom;
     assert.ok(clearance > 0);
     for (const frame of hiding) {
@@ -207,6 +213,7 @@ async function checkIdentityRow(reduced) {
         hiding,
         raisedY,
         loweredY,
+        lyricAlpha: hidden.settled.lyricAlpha,
       });
     }
     const idleRevision = reduced ? 3 : 4;
@@ -255,6 +262,7 @@ async function checkLiveRename({
   hiding,
   raisedY,
   loweredY,
+  lyricAlpha,
 }) {
   assert.ok(
     hiding.some(
@@ -306,6 +314,9 @@ async function checkLiveRename({
   assert.ok(
     showing.every((frame) => frame.alpha === 0 || frame.progressY === raisedY),
   );
+  assert.ok(showing.at(-1).time - showing[0].time >= 900_000);
+  assert.ok(lyricAlpha > 0);
+  assert.ok(showing.every((frame) => frame.lyricAlpha === lyricAlpha));
 }
 
 test("settled Paused wakes for the footer motion and a live Tracked Zone name change", async () => {
