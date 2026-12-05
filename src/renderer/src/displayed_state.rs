@@ -29,9 +29,10 @@ impl DisplayedState {
         &mut self,
         incoming: &PresentationState,
         now: Duration,
+        animations_enabled: bool,
         prepare_assets: impl FnOnce(&Presentation) -> (bool, bool),
     ) -> Result<DisplayedFrame, PresentationError> {
-        let mut frame = incoming.frame_at(now)?;
+        let mut frame = incoming.frame_at_with_animations(now, animations_enabled)?;
         let (assets_ready, timing_ready) = prepare_assets(&frame.presentation);
         let display_incoming = assets_ready
             || (incoming.now_playing_generation() == self.state.now_playing_generation()
@@ -55,7 +56,9 @@ impl DisplayedState {
                 self.artwork = artwork(&frame.presentation);
             }
         } else {
-            frame = self.state.frame_at(now)?;
+            frame = self
+                .state
+                .frame_at_with_animations(now, animations_enabled)?;
         }
         if self.timing.revision() != self.state.revision()
             && let (Presentation::NowPlaying(value), Presentation::NowPlaying(timing)) = (
@@ -122,7 +125,7 @@ mod tests {
         snapshot.artwork.as_mut().unwrap().path = "new-artwork.jpg".into();
         incoming.update(snapshot.clone(), anchor(1)).unwrap();
         let paused = displayed
-            .frame_at(&incoming, Duration::from_secs(1), |_| (false, true))
+            .frame_at(&incoming, Duration::from_secs(1), true, |_| (false, true))
             .unwrap();
         let Presentation::NowPlaying(paused) = paused.frame.presentation else {
             panic!("displayed song");
@@ -138,7 +141,7 @@ mod tests {
         snapshot.now_playing.as_mut().unwrap().title = Some("Incoming song".into());
         incoming.update(snapshot, anchor(2)).unwrap();
         let waiting = displayed
-            .frame_at(&incoming, Duration::from_secs(3), |_| (false, true))
+            .frame_at(&incoming, Duration::from_secs(3), true, |_| (false, true))
             .unwrap();
         let Presentation::NowPlaying(waiting) = waiting.frame.presentation else {
             panic!("outgoing song");
@@ -148,7 +151,7 @@ mod tests {
         assert_eq!(waiting.artwork_path, paused.artwork_path);
         assert_eq!(waiting.title, paused.title);
         let ready = displayed
-            .frame_at(&incoming, Duration::from_secs(3), |_| (true, true))
+            .frame_at(&incoming, Duration::from_secs(3), true, |_| (true, true))
             .unwrap();
         let Presentation::NowPlaying(ready) = ready.frame.presentation else {
             panic!("incoming song");
@@ -164,13 +167,13 @@ mod tests {
         let mut displayed = DisplayedState::new(&incoming, &initial.presentation);
         incoming.disconnect(Duration::from_secs(1));
         let disconnected = displayed
-            .frame_at(&incoming, Duration::from_secs(1), |_| (true, true))
+            .frame_at(&incoming, Duration::from_secs(1), true, |_| (true, true))
             .unwrap();
         assert_eq!(disconnected.revision, snapshot.revision);
         snapshot.revision += 1;
         incoming.update(snapshot, anchor(2)).unwrap();
         let waiting = displayed
-            .frame_at(&incoming, Duration::from_secs(2), |_| (false, true))
+            .frame_at(&incoming, Duration::from_secs(2), true, |_| (false, true))
             .unwrap();
         assert_eq!(waiting.frame.presentation, disconnected.frame.presentation);
         assert!(matches!(
@@ -217,12 +220,16 @@ mod tests {
         };
         let before = position(
             displayed
-                .frame_at(&incoming, Duration::from_millis(1010), |_| (false, false))
+                .frame_at(&incoming, Duration::from_millis(1010), true, |_| {
+                    (false, false)
+                })
                 .unwrap(),
         );
         let after = position(
             displayed
-                .frame_at(&incoming, Duration::from_millis(1050), |_| (false, false))
+                .frame_at(&incoming, Duration::from_millis(1050), true, |_| {
+                    (false, false)
+                })
                 .unwrap(),
         );
         assert!((after.0 - before.0 - 0.04).abs() < 0.001);
@@ -230,7 +237,9 @@ mod tests {
         assert!(after.0 < 200.0);
         let ready = position(
             displayed
-                .frame_at(&incoming, Duration::from_millis(1060), |_| (true, true))
+                .frame_at(&incoming, Duration::from_millis(1060), true, |_| {
+                    (true, true)
+                })
                 .unwrap(),
         );
         assert!(ready.0 >= 230.0);
@@ -259,7 +268,7 @@ mod tests {
             .seconds = 230.0;
         incoming.update(snapshot.clone(), anchor(1)).unwrap();
         let waiting = displayed
-            .frame_at(&incoming, Duration::from_secs(1), |_| (false, false))
+            .frame_at(&incoming, Duration::from_secs(1), true, |_| (false, false))
             .unwrap();
         assert_eq!(waiting.revision, original_revision);
         let Presentation::NowPlaying(waiting) = waiting.frame.presentation else {
@@ -268,7 +277,7 @@ mod tests {
         assert_eq!(waiting.status.symbol, StatusIndicatorSymbol::Paused);
         assert!(waiting.playback_position_seconds.unwrap() < 200.0);
         let paused = displayed
-            .frame_at(&incoming, Duration::from_secs(2), |_| (false, false))
+            .frame_at(&incoming, Duration::from_secs(2), true, |_| (false, false))
             .unwrap();
         let Presentation::NowPlaying(paused) = paused.frame.presentation else {
             panic!("Now Playing")
@@ -282,7 +291,7 @@ mod tests {
         snapshot.lyrics = None;
         incoming.update(snapshot, anchor(3)).unwrap();
         let outgoing = displayed
-            .frame_at(&incoming, Duration::from_secs(3), |_| (false, true))
+            .frame_at(&incoming, Duration::from_secs(3), true, |_| (false, true))
             .unwrap();
         assert_eq!(outgoing.revision, original_revision);
         let Presentation::NowPlaying(outgoing) = outgoing.frame.presentation else {
@@ -306,7 +315,7 @@ mod tests {
         snapshot.now_playing.as_mut().unwrap().title = Some("Unprepared song".into());
         incoming.update(snapshot, anchor(1)).unwrap();
         let waiting = displayed
-            .frame_at(&incoming, Duration::from_secs(2), |_| (false, true))
+            .frame_at(&incoming, Duration::from_secs(2), true, |_| (false, true))
             .unwrap();
         let Presentation::NowPlaying(waiting) = waiting.frame.presentation else {
             panic!("outgoing song");

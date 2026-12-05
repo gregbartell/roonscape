@@ -32,7 +32,7 @@ into the display.
 | --- | --- |
 | `inactivityGracePeriodSeconds` | 300 seconds before inactivity dimming |
 | `inactivityDimmedOpacity` | `0.35` (35 percent) |
-| `pixelShiftCadenceSeconds` | 60 seconds between foreground shifts in all live states |
+| `pixelShiftCadenceSeconds` | 20 seconds between foreground shifts in all live states |
 | `layoutFlipDwellSeconds` | 900 seconds of dwell (`off` saves `null`) |
 | `darkPaletteOnly` | `false` |
 

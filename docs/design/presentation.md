@@ -421,13 +421,21 @@ Paused, Idle, and unavailable presentations dim to
 `oledProtection.inactivityGracePeriodSeconds`. Playing and Starting remain at
 full opacity.
 
-Foreground pixel-shift runs from Renderer startup in every live state. Each
-`oledProtection.pixelShiftCadenceSeconds` tick advances one step in a
-deterministic closed path within ±18 physical pixels horizontally and ±12
-vertically. Adjacent steps travel at most 3 physical pixels per axis, including
-when the path repeats.
-Pausing, resuming, changing tracks, and changes in availability preserve the
-current offset and cadence. The artwork, border, shadow, print plate, and all
+Foreground pixel-shift starts at (0, 0) and follows a closed 120-step bowtie
+through all four corners of the ±18 × ±12 physical-pixel envelope. Each step
+advances at most one physical pixel per axis. The first glide starts one
+`oledProtection.pixelShiftCadenceSeconds` interval after Renderer startup.
+The default 20-second cadence gives a 40-minute lap.
+
+In Live Mode the foreground glides for one second (or the cadence, if shorter)
+with smoothstep easing, `t²(3 − 2t)`. Between glides it rests on integer physical
+pixels. An otherwise settled Renderer wakes at the next tick, draws through
+the glide, then sleeps. With reduced animation it snaps once per tick. Static
+Fixture Mode holds (0, 0). The monotonic clock sets the phase through playback
+changes, Now Playing Transitions, Layout Flips, inactivity dimming and changes
+in Roon Availability. A clock jump takes effect on the next frame.
+
+The artwork, border, shadow, print plate, and all
 foreground sprites move together within the layout's existing clearance.
 The gradient or solid background stays fixed and fills the entire viewport.
 
@@ -490,10 +498,10 @@ every N refreshes, choosing the smallest integer N that keeps the cadence at or
 below 60 fps: 120 Hz gives 60 fps, 144 Hz gives 48 fps, and 75 Hz gives 37.5 fps.
 Preserve fractional refresh rates and stable spacing through timing-estimate
 jitter. This applies to composition and content transitions, Lyric Reel motion,
-determinate progress while Playing, Starting, and the activity waveform.
+foreground pixel-shift glides, determinate progress while Playing, Starting,
+and the activity waveform.
 Numeric time labels change only when their displayed values change. Inactivity
-dimming and foreground pixel-shift are discrete. Pixel-shift schedules a
-wakeup at each tick. Static Fixture Mode shows settled transitions, fixed
+dimming is discrete. Static Fixture Mode shows settled transitions, fixed
 progress, full opacity, and zero foreground offset. Reduced animation disables
 animated transitions while keeping timing, progress, and pixel-shift live.
 

@@ -18,22 +18,21 @@ const PIXEL_SHIFT_VERTICAL_BOUND: i32 = 12;
 const ESTIMATED_TIMING_GRACE: Duration = Duration::from_secs(5);
 
 fn pixel_shift_offset(tick: u128) -> LayoutOffset {
-    // Walk from the center to both right corners and back, then mirror the
-    // same 20 steps on the left. Diagonals move (3, 2) px, verticals 3 px.
-    let tick = (tick % 40) as i32;
-    let step = tick % 20;
+    let tick = (tick % 120) as i32;
+    let step = tick % 60;
+    let diagonal_rise = |run| (2 * run + 1) / 3;
     let (x, y) = match step {
-        0..6 => (3 * step, 2 * step),
-        6..14 => (
+        0..18 => (step, diagonal_rise(step)),
+        18..42 => (
             PIXEL_SHIFT_HORIZONTAL_BOUND,
-            PIXEL_SHIFT_VERTICAL_BOUND - 3 * (step - 6),
+            PIXEL_SHIFT_VERTICAL_BOUND - (step - 18),
         ),
-        _ => (3 * (20 - step), -2 * (20 - step)),
+        _ => (60 - step, -diagonal_rise(60 - step)),
     };
-    let direction = if tick < 20 { 1 } else { -1 };
+    let direction = if tick < 60 { 1 } else { -1 };
     LayoutOffset {
-        x: direction * x,
-        y: direction * y,
+        x: f64::from(direction * x),
+        y: f64::from(direction * y),
     }
 }
 
@@ -239,12 +238,13 @@ pub struct PresentationFrame {
     pub presentation: Presentation,
     pub inactivity_opacity: f64,
     pub foreground_offset: LayoutOffset,
+    pub foreground_gliding: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LayoutOffset {
-    pub x: i32,
-    pub y: i32,
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -920,10 +920,21 @@ impl PresentationState {
     }
 
     pub fn frame_at(&self, now: Duration) -> Result<PresentationFrame, PresentationError> {
+        self.frame_at_with_animations(now, true)
+    }
+
+    pub fn frame_at_with_animations(
+        &self,
+        now: Duration,
+        animations_enabled: bool,
+    ) -> Result<PresentationFrame, PresentationError> {
+        let (foreground_offset, foreground_gliding) =
+            self.foreground_shift_at(now, animations_enabled);
         Ok(PresentationFrame {
             presentation: self.presentation_at(now)?,
             inactivity_opacity: self.inactivity_opacity_at(now),
-            foreground_offset: self.foreground_offset_at(now),
+            foreground_offset,
+            foreground_gliding,
         })
     }
 
@@ -939,13 +950,28 @@ impl PresentationState {
         }
     }
 
-    fn foreground_offset_at(&self, now: Duration) -> LayoutOffset {
+    fn foreground_shift_at(&self, now: Duration, animations_enabled: bool) -> (LayoutOffset, bool) {
         if self.behavior == PresentationBehavior::StaticFixture {
-            return LayoutOffset::default();
+            return (LayoutOffset::default(), false);
         }
-        let elapsed = now.saturating_sub(self.pixel_shift_anchored_at);
-        pixel_shift_offset(
-            elapsed.as_nanos() / self.oled_protection.pixel_shift_cadence().as_nanos(),
+        let elapsed = now.saturating_sub(self.pixel_shift_anchored_at).as_nanos();
+        let cadence = self.oled_protection.pixel_shift_cadence().as_nanos();
+        let tick = elapsed / cadence;
+        let target = pixel_shift_offset(tick);
+        let phase = elapsed % cadence;
+        let glide = cadence.min(Duration::from_secs(1).as_nanos());
+        if tick == 0 || !animations_enabled || phase >= glide {
+            return (target, false);
+        }
+        let previous = pixel_shift_offset(tick - 1);
+        let t = phase as f64 / glide as f64;
+        let eased = t * t * (3.0 - 2.0 * t);
+        (
+            LayoutOffset {
+                x: previous.x + (target.x - previous.x) * eased,
+                y: previous.y + (target.y - previous.y) * eased,
+            },
+            true,
         )
     }
 

@@ -175,6 +175,7 @@ test("rejects unknown OLED settings and invalid values before replacing a saved 
       { inactivityDimmedOpacity: Number.NaN },
       { inactivityDimmedOpacity: Number.POSITIVE_INFINITY },
       { pixelShiftCadenceSeconds: -1 },
+      { pixelShiftCadenceSeconds: 0 },
       { pixelShiftCadenceSeconds: 1.5 },
       { layoutFlipDwellSeconds: 0 },
       { layoutFlipDwellSeconds: 1.5 },

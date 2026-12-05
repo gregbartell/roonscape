@@ -1448,10 +1448,6 @@ fn inactive_conditions_remain_fully_legible_until_the_grace_period_ends() {
             "{fixture_name}"
         );
         assert_eq!(at_grace.inactivity_opacity, 0.3, "{fixture_name}");
-        assert_eq!(
-            at_grace.foreground_offset, before_grace.foreground_offset,
-            "{fixture_name}"
-        );
     }
 }
 
@@ -1473,7 +1469,7 @@ fn loading_and_playing_shift_at_full_opacity_with_or_without_now_playing() {
         .expect("active fixture should anchor a presentation");
 
         let frame = state
-            .frame_at(Duration::from_secs(2))
+            .frame_at(Duration::from_secs(3))
             .expect("active fixture should remain presentable");
         assert_eq!(frame.inactivity_opacity, 1.0, "{fixture_name}");
         assert_ne!(
@@ -1491,14 +1487,17 @@ fn foreground_pixel_shift_walks_a_bounded_closed_path_at_the_configured_cadence(
         oled_protection(),
     );
     let mut offsets = Vec::new();
-    for tick in 0..=80 {
+    for tick in 0..=240 {
         let now = Duration::from_secs(10 + 2 * tick);
-        let offset = state.frame_at(now).unwrap().foreground_offset;
-        assert!((-18..=18).contains(&offset.x));
-        assert!((-12..=12).contains(&offset.y));
+        let offset = state
+            .frame_at_with_animations(now, false)
+            .unwrap()
+            .foreground_offset;
+        assert!((-18.0..=18.0).contains(&offset.x));
+        assert!((-12.0..=12.0).contains(&offset.y));
         assert_eq!(
             state
-                .frame_at(now + Duration::from_millis(1999))
+                .frame_at_with_animations(now + Duration::from_millis(1999), false)
                 .unwrap()
                 .foreground_offset,
             offset,
@@ -1511,22 +1510,48 @@ fn foreground_pixel_shift_walks_a_bounded_closed_path_at_the_configured_cadence(
     }
 
     for pair in offsets.windows(2) {
-        assert!(
-            (2..=3).contains(
-                &pair[0]
-                    .x
-                    .abs_diff(pair[1].x)
-                    .max(pair[0].y.abs_diff(pair[1].y))
-            )
+        assert_eq!(
+            (pair[0].x - pair[1].x)
+                .abs()
+                .max((pair[0].y - pair[1].y).abs()),
+            1.0
         );
     }
-
     assert_eq!(offsets[0], LayoutOffset::default());
-    assert_eq!(offsets[..40], offsets[40..80], "the walk must repeat");
-    for x in [-18, 18] {
-        for y in [-12, 12] {
+    assert_eq!(offsets[..120], offsets[120..240]);
+    assert_eq!(offsets[120], LayoutOffset::default());
+    assert!((-18..=18).all(|x| offsets.iter().any(|p| p.x == f64::from(x))));
+    assert!((-12..=12).all(|y| offsets.iter().any(|p| p.y == f64::from(y))));
+    for x in [-18.0, 18.0] {
+        for y in [-12.0, 12.0] {
             assert!(offsets.contains(&LayoutOffset { x, y }));
         }
+    }
+}
+
+#[test]
+fn foreground_glide_uses_clock_phase_and_sleeps_when_settled() {
+    for cadence_ms in [2000, 400] {
+        let cadence = Duration::from_millis(cadence_ms);
+        let glide = cadence.min(Duration::from_secs(1));
+        let settings =
+            OledProtectionConfiguration::new(Duration::from_secs(5), 0.3, cadence, None, false)
+                .unwrap();
+        let state = PresentationState::disconnected_with_oled_protection(Duration::ZERO, settings);
+        let sample = |now, enabled| {
+            let frame = state.frame_at_with_animations(now, enabled).unwrap();
+            (frame.foreground_offset.x, frame.foreground_gliding)
+        };
+        assert_eq!(sample(cadence / 2, true), (0.0, false));
+        assert_eq!(sample(cadence, true), (0.0, true));
+        assert_eq!(sample(cadence + glide / 4, true), (0.15625, true));
+        assert_eq!(
+            sample(cadence * 120001 + glide * 3 / 4, true),
+            (0.84375, true)
+        );
+        assert_eq!(sample(cadence + glide, true), (1.0, glide == cadence));
+        assert_eq!(sample(cadence, false), (1.0, false));
+        assert_eq!(sample(cadence + glide / 4, false), (1.0, false));
     }
 }
 
@@ -1544,14 +1569,17 @@ fn foreground_pixel_shift_continues_through_playback_track_and_availability_chan
         (15, "output-unavailable.json"),
         (17, "playing.json"),
     ] {
-        let now = Duration::from_secs(seconds);
+        let now = Duration::from_secs(seconds) - Duration::from_millis(500);
         let before = state.frame_at(now).unwrap().foreground_offset;
         assert_ne!(before, LayoutOffset::default(), "{fixture}");
         let snapshot = parse_snapshot(&support::fixture(fixture)).unwrap();
         state
             .update(
                 snapshot,
-                presentation_time(seconds, PLAYING_SAMPLED_AT + seconds),
+                PresentationTime::new(
+                    now,
+                    UNIX_EPOCH + Duration::from_secs(PLAYING_SAMPLED_AT + seconds),
+                ),
             )
             .unwrap();
         assert_eq!(
@@ -1561,7 +1589,7 @@ fn foreground_pixel_shift_continues_through_playback_track_and_availability_chan
         );
         assert_eq!(
             state.next_pixel_shift_at(now),
-            Some(now + Duration::from_secs(1))
+            Some(now + Duration::from_millis(1500))
         );
         assert_ne!(
             state

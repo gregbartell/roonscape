@@ -223,7 +223,7 @@ test("Roon Server remains absent from Configuration", async () => {
     oledProtection: {
       inactivityGracePeriodSeconds: 300,
       inactivityDimmedOpacity: 0.35,
-      pixelShiftCadenceSeconds: 60,
+      pixelShiftCadenceSeconds: 20,
       layoutFlipDwellSeconds: 900,
       darkPaletteOnly: false,
     },
@@ -397,7 +397,7 @@ test("first-time setup saves OLED defaults and continues into the presentation",
   assert.doesNotMatch(output.join("\n"), /output-speaker-system/);
   assert.match(output.join("\n"), /5 minutes/);
   assert.match(output.join("\n"), /35 percent/);
-  assert.match(output.join("\n"), /1 minute/);
+  assert.match(output.join("\n"), /Pixel shift every 20 seconds/);
   assert.match(output.join("\n"), /Layout flip dwell: 15 minutes/);
   assert.match(output.join("\n"), /Dark palette only: no/);
   assert.match(output.join("\n"), /Ctrl-C.*cancel without saving/);
@@ -409,7 +409,7 @@ test("first-time setup saves OLED defaults and continues into the presentation",
     oledProtection: {
       inactivityGracePeriodSeconds: 300,
       inactivityDimmedOpacity: 0.35,
-      pixelShiftCadenceSeconds: 60,
+      pixelShiftCadenceSeconds: 20,
       layoutFlipDwellSeconds: 900,
       darkPaletteOnly: false,
     },

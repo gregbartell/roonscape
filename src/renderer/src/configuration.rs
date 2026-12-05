@@ -53,7 +53,7 @@ impl Default for OledProtectionConfiguration {
         Self {
             inactivity_grace_period: Duration::from_secs(300),
             inactivity_dimmed_opacity: 0.35,
-            pixel_shift_cadence: Duration::from_secs(60),
+            pixel_shift_cadence: Duration::from_secs(20),
             layout_flip_dwell: Some(Duration::from_secs(900)),
             dark_palette_only: false,
         }

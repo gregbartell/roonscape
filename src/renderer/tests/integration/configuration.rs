@@ -95,6 +95,7 @@ fn rejects_oled_protection_outside_the_shared_contract() {
         ("inactivityDimmedOpacity", json!(0)),
         ("inactivityDimmedOpacity", json!(1)),
         ("pixelShiftCadenceSeconds", json!(-1)),
+        ("pixelShiftCadenceSeconds", json!(0)),
         ("pixelShiftCadenceSeconds", json!(1.5)),
         ("layoutFlipDwellSeconds", json!(0)),
         ("layoutFlipDwellSeconds", json!(1.5)),
@@ -168,7 +169,7 @@ fn requires_a_boolean_lyrics_preference() {
 fn assert_oled_protection_defaults(settings: OledProtectionConfiguration) {
     assert_eq!(settings.inactivity_grace_period(), Duration::from_secs(300));
     assert_eq!(settings.inactivity_dimmed_opacity(), 0.35);
-    assert_eq!(settings.pixel_shift_cadence(), Duration::from_secs(60));
+    assert_eq!(settings.pixel_shift_cadence(), Duration::from_secs(20));
     assert_eq!(settings.layout_flip_dwell(), Some(Duration::from_secs(900)));
     assert!(!settings.dark_palette_only());
 }

@@ -96,7 +96,7 @@ export async function createNativeSession({
         oledProtection: {
           inactivityGracePeriodSeconds: 3600,
           inactivityDimmedOpacity: 0.35,
-          pixelShiftCadenceSeconds: 60,
+          pixelShiftCadenceSeconds: 20,
           layoutFlipDwellSeconds: 900,
           darkPaletteOnly: false,
         },

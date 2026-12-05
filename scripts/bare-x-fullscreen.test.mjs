@@ -101,14 +101,14 @@ test("a settled Disconnected presentation wakes for foreground pixel-shift ticks
     {
       environment: {
         ROONSCAPE_CAPTURE_VIEWPORT: "1280x720",
-        ROONSCAPE_FIXTURE_AUTO_CLOSE_MS: "4500",
+        ROONSCAPE_FIXTURE_AUTO_CLOSE_MS: "5500",
       },
       setup: async ({ taskDirectory, configurationPath }) => {
         const evidence = path.join(taskDirectory, "shift.jsonl");
         const configuration = JSON.parse(
           await readFile(configurationPath, "utf8"),
         );
-        configuration.oledProtection.pixelShiftCadenceSeconds = 1;
+        configuration.oledProtection.pixelShiftCadenceSeconds = 2;
         await writeFile(
           path.join(taskDirectory, "display.json"),
           JSON.stringify(configuration),
@@ -141,18 +141,21 @@ test("a settled Disconnected presentation wakes for foreground pixel-shift ticks
           assert.ok(accent, "the Status Screen accent must be visible");
           return { x: accent.geometry.bounds.x, frameTimeMicros };
         });
-      const steps = paints.filter(
-        ({ x }, index) => index === 0 || x !== paints[index - 1].x,
-      );
-      assert.ok(steps.length >= 3, "the foreground must shift before dimming");
-      const firstStep = steps[1];
-      const lastStep = steps.at(-1);
-      assert.ok(lastStep.frameTimeMicros - firstStep.frameTimeMicros > 650_000);
+      const origin = paints[0].x;
+      for (const step of [0, 1]) {
+        assert.ok(
+          paints.some(({ x }) => x > origin + step && x < origin + step + 1),
+          `the Renderer must draw intermediate frames on glide ${step + 1}`,
+        );
+      }
+      const settled = paints.findIndex(({ x }) => x === origin + 1);
+      assert.ok(settled > 0, "the first glide must land on an integer pixel");
+      const next = paints.findIndex(({ x }) => x > origin + 1);
+      assert.ok(next > settled);
+      assert.ok(next - settled < 8, "the Renderer must sleep between glides");
       assert.ok(
-        paints.filter(
-          ({ frameTimeMicros }) => frameTimeMicros >= firstStep.frameTimeMicros,
-        ).length < 16,
-        "the Renderer must settle between foreground pixel-shift ticks",
+        paints[next].frameTimeMicros - paints[settled].frameTimeMicros >
+          650_000,
       );
     },
   );

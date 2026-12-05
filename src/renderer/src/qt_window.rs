@@ -293,8 +293,8 @@ impl Scene<'_> {
         device_scale: f64,
         opacity: f32,
     ) {
-        let x = (f64::from(physical_offset.x) / device_scale) as f32;
-        let y = (f64::from(physical_offset.y) / device_scale) as f32;
+        let x = (physical_offset.x / device_scale) as f32;
+        let y = (physical_offset.y / device_scale) as f32;
         let translate = |rect: &mut Rect| {
             rect.x += x;
             rect.y += y;

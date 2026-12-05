@@ -25,7 +25,7 @@ export interface OledProtectionConfiguration {
 export const defaultOledProtection: Readonly<OledProtectionConfiguration> = {
   inactivityGracePeriodSeconds: 300,
   inactivityDimmedOpacity: 0.35,
-  pixelShiftCadenceSeconds: 60,
+  pixelShiftCadenceSeconds: 20,
   layoutFlipDwellSeconds: 900,
   darkPaletteOnly: false,
 };

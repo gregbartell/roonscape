@@ -345,8 +345,8 @@ fn shifted_foreground_stays_visible(
             let scene = dynamic_view(prepared, 1).render(ms(0), false);
             assert!(!scene.sprites.is_empty(), "{name} at {viewport:?}");
             for offset in [
-                LayoutOffset { x: -18, y: -12 },
-                LayoutOffset { x: 18, y: 12 },
+                LayoutOffset { x: -18.0, y: -12.0 },
+                LayoutOffset { x: 18.0, y: 12.0 },
             ] {
                 let mut shifted = scene.clone();
                 shifted.apply_oled_protection(offset, 1.0, 0.35);

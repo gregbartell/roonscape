@@ -467,8 +467,8 @@ fn main() {
         }],
     };
     for (device_scale, offset, logical_x, logical_y) in [
-        (1.0, LayoutOffset { x: 18, y: -12 }, 18.0, -12.0),
-        (2.0, LayoutOffset { x: 3, y: 2 }, 1.5, 1.0),
+        (1.0, LayoutOffset { x: 18.0, y: -12.0 }, 18.0, -12.0),
+        (2.0, LayoutOffset { x: 3.0, y: 2.0 }, 1.5, 1.0),
     ] {
         cases.push_back(GradientCase {
             scene: composition(logical_x, logical_y),

@@ -545,7 +545,7 @@ impl Runtime<'_> {
                     .is_none_or(|view| view.departure_complete(now, animated)));
         let selected = self
             .displayed
-            .frame_at(&self.state, now, |presentation| {
+            .frame_at(&self.state, now, animated, |presentation| {
                 (
                     reveal_ready,
                     self.view
@@ -649,7 +649,8 @@ impl Runtime<'_> {
                     value.status.motion != roonscape_renderer::StatusIndicatorMotion::Static
                 }
             };
-            self.motion = animated && (continuous || view.active(now));
+            self.motion =
+                selected.frame.foreground_gliding || (animated && (continuous || view.active(now)));
             if let Some(painted) = self.paint_records.back_mut() {
                 painted.active = self.motion;
             }

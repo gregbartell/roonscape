@@ -198,7 +198,7 @@ test("inspects effective OLED protection defaults without a saved block or file"
       writeLine: (line: string) => lines.push(line),
     };
     const summary =
-      "OLED protection: dim after 300s, dimmed opacity 0.35, pixel shift every 60s, layout flip dwell 900s, dark palette only false";
+      "OLED protection: dim after 300s, dimmed opacity 0.35, pixel shift every 20s, layout flip dwell 900s, dark palette only false";
 
     assert.equal(await runConfigurationCommand(args, dependencies), 0);
     assert.deepEqual(lines, [summary]);
@@ -229,6 +229,7 @@ test("rejects invalid OLED protection arguments without rewriting Configuration"
       ["240", "0.3", "45"],
       ["0", "0.3", "45", "1200", "false"],
       ["240", "Infinity", "45", "1200", "false"],
+      ["240", "0.3", "0", "1200", "false"],
       ["240", "0.3", "1.5", "1200", "false"],
       ["240", "0.3", "45", "0", "false"],
       ["240", "0.3", "45", "1200", "maybe"],
