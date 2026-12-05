@@ -597,13 +597,9 @@ impl NowPlayingLayout {
                     layout.outer_gutter_px + artwork_size_px + layout.column_gap_px;
             }
             NowPlayingOrientation::ArtworkRight => {
-                let artwork_left = viewport.width_px - layout.outer_gutter_px - artwork_size_px;
-                let utility_width = artwork_left - layout.column_gap_px - layout.outer_gutter_px;
-                layout.artwork_left_viewport_x_px = artwork_left;
+                layout.artwork_left_viewport_x_px =
+                    viewport.width_px - layout.outer_gutter_px - artwork_size_px;
                 layout.information.left_viewport_x_px = layout.outer_gutter_px;
-                layout.information.utility_width_px = utility_width;
-                layout.information.musical_metadata_width_px =
-                    musical_metadata_width_px(viewport, utility_width);
             }
         }
         layout.refresh_identity_row();

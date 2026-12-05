@@ -566,7 +566,10 @@ impl<'window> NativeView<'window> {
         if let Some(departure) = &self.departure {
             opacity = departure.opacity * (1.0 - phase(now, departure.started, PHASE) as f32);
             whole_foreground = departure.whole_foreground;
-            if whole_foreground && artwork_reveal_weight > 0.0 {
+            if whole_foreground
+                && matches!(self.latest, Presentation::NowPlaying(_))
+                && artwork_reveal_weight > 0.0
+            {
                 scene.fade_artwork((opacity / artwork_reveal_weight).min(1.0));
             }
         }

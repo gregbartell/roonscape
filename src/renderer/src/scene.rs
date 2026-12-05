@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    FullFieldLayout, NowPlayingLayout, NowPlayingOrientation, NowPlayingPresentation, Presentation,
-    PresentationPalette, PresentationStatus, PresentationStatusEmphasis,
+    FullFieldLayout, NowPlayingLayout, NowPlayingPresentation, Presentation, PresentationPalette,
+    PresentationStatus, PresentationStatusEmphasis,
 };
 
 use crate::lyric_motion::LyricFrame;
@@ -256,22 +256,13 @@ fn now_playing<'window>(
             opacity,
             clip,
         );
-        let digits_width = |text: &str| {
-            text.chars()
-                .filter_map(|ch| content.digits.get(&ch))
-                .map(|glyph| glyph.width)
-                .sum::<f32>()
-        };
-        let remaining_x = match presentation.orientation {
-            NowPlayingOrientation::ArtworkLeft => {
-                rail + layout.information.utility_width_px as f32
-                    - digits_width(&progress.remaining)
-            }
-            NowPlayingOrientation::ArtworkRight => {
-                let elapsed_slot = digits_width("00:00:00").max(digits_width(&progress.elapsed));
-                rail + elapsed_slot + layout.time_spacing_px as f32
-            }
-        };
+        let remaining_width = progress
+            .remaining
+            .chars()
+            .filter_map(|ch| content.digits.get(&ch))
+            .map(|glyph| glyph.width)
+            .sum::<f32>();
+        let remaining_x = rail + layout.information.utility_width_px as f32 - remaining_width;
         digits(
             scene,
             content,

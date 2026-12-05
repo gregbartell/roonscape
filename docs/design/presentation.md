@@ -29,8 +29,7 @@ group is capped to a width of approximately 72% of viewport height. That
 musical measure remains on the strict rail, while Presentation Status,
 progress or activity, timing, and identities retain the complete utility
 width.
-Text stays left-aligned in `ArtworkRight`, including the capped musical
-metadata measure and the timing row.
+The capped musical metadata measure stays left-aligned in `ArtworkRight`.
 
 Presentation Status begins at a fixed responsive inset below the imaginary
 square artwork field's top edge. The footer sits low in the rail but is
@@ -104,8 +103,9 @@ this composition.
 The Synchronized Lyric Composition follows the active Now Playing orientation.
 In `ArtworkRight`, the artwork's right edge and the rail's left edge stay
 anchored to their outer gutters as the artwork square interpolates between
-ordinary and compact sizes. The Lyric Reel uses the wider information rail,
-and the compact Title and Artist retain the 72% viewport-height measure cap.
+ordinary and compact sizes. The Lyric Reel and compact Title and Artist use
+the wider information rail in both orientations. The masthead uses the same
+typography and truncation rules in each orientation.
 
 The active Cue is the room-scale focal point on the information rail. Its first
 line lands at the fixed viewport-specific Primary Position, independently of

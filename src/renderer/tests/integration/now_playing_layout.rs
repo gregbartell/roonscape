@@ -14,29 +14,41 @@ use roonscape_renderer::{
 
 #[test]
 fn artwork_right_keeps_its_outer_edge_during_lyric_composition_travel() {
-    let mut presentation = now_playing("lyrics-one-line.json");
-    presentation.orientation = NowPlayingOrientation::ArtworkRight;
+    let artwork_left = now_playing("lyrics-long-masthead.json");
+    let mut artwork_right = artwork_left.clone();
+    artwork_right.orientation = NowPlayingOrientation::ArtworkRight;
     for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
-        let ordinary = NowPlayingLayout::for_composition_progress(&presentation, viewport, 0.0);
-        let midpoint = NowPlayingLayout::for_composition_progress(&presentation, viewport, 0.5);
-        let lyrics = NowPlayingLayout::for_composition_progress(&presentation, viewport, 1.0);
+        let layouts = [0.0, 0.5, 1.0].map(|progress| {
+            let layout =
+                NowPlayingLayout::for_composition_progress(&artwork_right, viewport, progress);
+            (progress, layout)
+        });
+        let [(_, ordinary), (_, midpoint), (_, lyrics)] = &layouts;
         assert!(ordinary.artwork_field_width_px > midpoint.artwork_field_width_px);
         assert!(midpoint.artwork_field_width_px > lyrics.artwork_field_width_px);
-        for layout in [ordinary, midpoint, lyrics] {
+        for (progress, layout) in layouts {
+            let left =
+                NowPlayingLayout::for_composition_progress(&artwork_left, viewport, progress);
             let gutter = layout.outer_gutter_px;
             assert_eq!(layout.information.left_viewport_x_px, gutter);
             assert_eq!(
                 layout.artwork_left_viewport_x_px + layout.artwork_field_width_px,
                 viewport.width_px - gutter
             );
-            assert_eq!(
-                gutter + layout.information.utility_width_px + layout.column_gap_px,
-                layout.artwork_left_viewport_x_px
+            let rail_plus_gap = gutter + layout.information.utility_width_px + layout.column_gap_px;
+            assert!(
+                rail_plus_gap.abs_diff(layout.artwork_left_viewport_x_px) <= 1,
+                "{viewport:?}, composition={progress}"
             );
-            let cap = (viewport.height_px as f64 * 0.72).round() as u32;
+            assert_eq!(
+                layout.information.utility_width_px,
+                left.information.utility_width_px
+            );
+            assert_eq!(layout.typography, left.typography);
             assert_eq!(
                 layout.information.musical_metadata_width_px,
-                layout.information.utility_width_px.min(cap)
+                left.information.musical_metadata_width_px,
+                "{viewport:?}, composition={progress}"
             );
         }
     }

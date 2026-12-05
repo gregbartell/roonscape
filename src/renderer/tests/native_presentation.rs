@@ -239,21 +239,24 @@ fn orientation_flip_fades_the_whole_foreground(
     idle_reveal_flip.render(ms(0), true);
     idle_reveal_flip.begin_departure(&idle, ms(10), true);
     idle_reveal_flip.replace(prepare(&idle), &idle, 2, ms(235), true);
-    let idle_invisible = idle_reveal_flip.render(ms(347), true);
+    let mid_idle_crossfade = idle_reveal_flip.render(ms(347), true);
+    assert!((0.49..0.51).contains(&art_weight(&mid_idle_crossfade)));
     assert!(
-        idle_invisible
+        mid_idle_crossfade
             .sprites
             .iter()
-            .all(|sprite| sprite.geometry.color.alpha < 0.001)
+            .all(|sprite| sprite.geometry.color.alpha == 0.0)
     );
     idle_reveal_flip.begin_departure(&incoming, ms(347), true);
     let idle_departing = idle_reveal_flip.render(ms(347), true);
+    close(art_weight(&idle_departing), art_weight(&mid_idle_crossfade));
     assert!(
         idle_departing
             .sprites
             .iter()
-            .all(|sprite| sprite.geometry.color.alpha < 0.001)
+            .all(|sprite| sprite.geometry.color.alpha == 0.0)
     );
+    close(art_weight(&idle_reveal_flip.render(ms(460), true)), 0.0);
 
     let mut incoming_without_timing = incoming.clone();
     if let Presentation::NowPlaying(value) = &mut incoming_without_timing {
@@ -2336,6 +2339,64 @@ fn routine_now_playing_updates_do_not_reveal_the_identity_row(
     assert_identity_alpha(&view.render(ms(13_000), true), 0.0);
 }
 
+fn remaining_time_aligns_with_progress_rail_end(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let viewport = Viewport::new(1280, 720);
+    let mut presentation = fixture("paused");
+    for orientation in [
+        NowPlayingOrientation::ArtworkLeft,
+        NowPlayingOrientation::ArtworkRight,
+    ] {
+        let Presentation::NowPlaying(value) = &mut presentation else {
+            panic!("expected Now Playing");
+        };
+        value.orientation = orientation;
+        let progress = value.progress.as_mut().unwrap();
+        progress.elapsed = "0:30".into();
+        progress.remaining = "−1:17".into();
+
+        let prepared = preparation
+            .prepare(&presentation, viewport, repository, true)
+            .unwrap();
+        let PreparedContent::NowPlaying(content) = &prepared.content else {
+            panic!("expected Now Playing content");
+        };
+        let last_digit = &content.digits[&'7'];
+        let glyph_end = last_digit.width - last_digit.bounds.x;
+        let digit_texture = last_digit
+            .sprite(
+                0.0,
+                0.0,
+                qt_window::Color::default(),
+                Rect::viewport(viewport),
+            )
+            .texture
+            .unwrap()
+            .identity();
+
+        let scene = dynamic_view(prepared, 1).render(ms(0), false);
+        let rail = scene
+            .sprites
+            .iter()
+            .find(|sprite| sprite.geometry.kind == SpriteKind::Progress)
+            .unwrap()
+            .geometry
+            .bounds;
+        let digit = scene
+            .sprites
+            .iter()
+            .find(|sprite| {
+                sprite.texture.as_ref().map(|texture| texture.identity()) == Some(digit_texture)
+            })
+            .unwrap()
+            .geometry
+            .bounds;
+        close(digit.x + glyph_end, rail.x + rail.width);
+    }
+}
+
 fn continuous_progress(preparation: &mut PresentationPreparation<'_>, repository: &Path) {
     let viewport = Viewport::new(1280, 720);
     let mut outgoing = fixture("playing");
@@ -2598,6 +2659,7 @@ fn main() {
     metadata_wrapping(&mut preparation, repository);
     transitions(&mut preparation, repository);
     orientation_flip_fades_the_whole_foreground(&mut preparation, repository);
+    remaining_time_aligns_with_progress_rail_end(&mut preparation, repository);
     continuous_progress(&mut preparation, repository);
     disabling_animation_settles_active_graphics(&mut preparation, repository);
     lyrics(&mut preparation, repository);
