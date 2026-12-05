@@ -495,7 +495,7 @@ impl<'window> NativeView<'window> {
             if matches!(presentation, Presentation::NowPlaying(value) if !value.lyrics_known) {
                 incoming.lyrics.start_discovery(now);
             }
-        } else if !whole_foreground
+        } else if (!whole_foreground || previous_composition > 0.0)
             && self.behavior == PresentationBehavior::Dynamic
             && matches!(presentation, Presentation::NowPlaying(_))
         {

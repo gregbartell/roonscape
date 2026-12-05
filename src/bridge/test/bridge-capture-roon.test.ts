@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { BridgeCapture } from "../src/bridge-capture.js";
 import { startRoonBridge } from "../src/roon-bridge.js";
 import { createSupportedRoonServices } from "../src/roon-services.js";
-import type { PlaybackSnapshot } from "../src/snapshot.js";
+import { type PlaybackSnapshot, timedLyrics } from "../src/snapshot.js";
 import { withTaskDirectory } from "./support.js";
 
 interface PeerSocket extends EventEmitter {
@@ -287,7 +287,7 @@ async function observeSyntheticRoonSession(
       await delay(30);
       assert.equal(snapshots.at(-1)?.timing?.position?.seconds, 24);
       assert.equal(
-        snapshots.at(-1)?.lyrics?.cues[0]?.text,
+        timedLyrics(snapshots.at(-1)?.lyrics)?.cues[0]?.text,
         emptyLyrics || largeLyrics ? undefined : "Accepted lyrics",
       );
       if (rotate && capture) {
@@ -807,7 +807,7 @@ test(
         (record) => record.type === "snapshot" && record.data.snapshot.artwork,
       );
       assert.match(publication.data.trigger, /lyrics omitted.*size/);
-      assert.equal(publication.data.snapshot.lyrics, null);
+      assert.equal(publication.data.snapshot.lyrics, "absent");
     });
   },
 );

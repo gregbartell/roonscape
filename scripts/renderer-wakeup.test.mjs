@@ -381,8 +381,8 @@ for (const reduced of [false, true]) {
           );
           assert.equal(moving.length > 0, !reduced);
           const firstExit = moving[0] ?? settled;
-          assert.ok(firstExit.time - received >= 5_000_000);
-          assert.ok(firstExit.time - held.time < 5_500_000);
+          assert.ok(firstExit.time - received >= 3_000_000);
+          assert.ok(firstExit.time - held.time < 3_500_000);
           assertQuietPaints(
             events,
             held.time + 100_000,

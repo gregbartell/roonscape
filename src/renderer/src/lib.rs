@@ -26,9 +26,9 @@ pub use configuration::{
     load_oled_protection_configuration, oled_protection_from_configuration,
 };
 pub use contract::{
-    ArtworkReference, LyricCue, NowPlaying, Playback, PlaybackSnapshot, RoonAvailability,
-    SnapshotError, SynchronizedLyrics, Timing, TimingPosition, TrackedOutput, TrackedZone,
-    parse_snapshot,
+    ArtworkReference, LyricCue, LyricState, NowPlaying, Playback, PlaybackSnapshot,
+    RoonAvailability, SnapshotError, SynchronizedLyrics, Timing, TimingPosition, TrackedOutput,
+    TrackedZone, parse_snapshot,
 };
 pub use diagnostics::{
     Diagnostics, DiagnosticsConfiguration, DiagnosticsConfigurationError,

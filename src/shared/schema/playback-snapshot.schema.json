@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://roonscape.local/schema/playback-snapshot-v4.json",
+  "$id": "https://roonscape.local/schema/playback-snapshot-v5.json",
   "title": "RoonScape Playback Snapshot",
   "type": "object",
   "additionalProperties": false,
@@ -19,7 +19,7 @@
   "properties": {
     "schemaVersion": {
       "description": "Version of this complete snapshot contract.",
-      "const": 4
+      "const": 5
     },
     "revision": {
       "description": "Monotonic snapshot revision. A publisher MUST increase it whenever the snapshot changes and MUST NOT reuse a lower value during its lifetime.",
@@ -141,6 +141,7 @@
     },
     "lyrics": {
       "oneOf": [
+        { "enum": ["pending", "absent"] },
         {
           "type": "object",
           "additionalProperties": false,
@@ -150,6 +151,13 @@
               "type": "array",
               "minItems": 1,
               "maxItems": 256,
+              "contains": {
+                "type": "object",
+                "properties": {
+                  "text": { "type": "string", "pattern": "\\S" }
+                },
+                "required": ["text"]
+              },
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -171,6 +179,11 @@
     }
   },
   "allOf": [
+    {
+      "if": { "properties": { "nowPlaying": { "type": "null" } } },
+      "then": { "properties": { "lyrics": { "type": "null" } } },
+      "else": { "properties": { "lyrics": { "not": { "type": "null" } } } }
+    },
     {
       "if": {
         "properties": { "availability": { "const": "available" } },

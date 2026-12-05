@@ -34,6 +34,8 @@ test("uses the authorized Roon Server, first-party identity, and inert display s
       endpoint: { host: "roon.local", port: 9330 },
       expectedCoreId: "core-1",
       onEvent: () => undefined,
+      onZoneStopped: () => undefined,
+      onConnected: () => undefined,
       onDisconnect: () => undefined,
     },
     (nextOptions) => {
@@ -102,6 +104,8 @@ test("keeps registration state in memory and never reports or activates implicit
       endpoint: { host: "roon.local", port: 9330 },
       expectedCoreId: "core-1",
       onEvent: () => undefined,
+      onZoneStopped: () => undefined,
+      onConnected: () => undefined,
       onDisconnect: () => {
         disconnectCount += 1;
       },
@@ -152,6 +156,8 @@ test("correlates lyrics with Now Playing from the same private zone subscription
   let zoneListener:
     | ((response: string, event: PrivateZoneSubscriptionEvent) => void)
     | undefined;
+  let disconnected = false;
+  const stoppedZones: string[] = [];
   const observed: Array<{
     event: unknown;
     nowPlayingIdentity?: string | null;
@@ -167,7 +173,11 @@ test("correlates lyrics with Now Playing from the same private zone subscription
       expectedCoreId: "core-1",
       onEvent: (event, nowPlayingIdentity) =>
         observed.push({ event, nowPlayingIdentity }),
-      onDisconnect: () => undefined,
+      onZoneStopped: (id) => stoppedZones.push(id),
+      onConnected: () => undefined,
+      onDisconnect: () => {
+        disconnected = true;
+      },
     },
     (nextOptions) => {
       options = nextOptions;
@@ -201,6 +211,10 @@ test("correlates lyrics with Now Playing from the same private zone subscription
   };
   zoneListener?.("LyricsChanged", lyricEvent);
 
+  zoneListener?.("Changed", { zones_changed: [{ ...zone, state: "stopped" }] });
+  assert.deepEqual(stoppedZones, ["zone-a"]);
+  zoneListener?.("Unsubscribed", {});
+  assert.equal(disconnected, true);
   assert.deepEqual(observed, [
     {
       event: lyricEvent,

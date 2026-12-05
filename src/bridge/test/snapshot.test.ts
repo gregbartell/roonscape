@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { loadSnapshot, validateSnapshot } from "../src/snapshot.js";
+import {
+  loadSnapshot,
+  timedLyrics,
+  validateSnapshot,
+} from "../src/snapshot.js";
 import {
   MAX_LYRIC_CUE_CODE_POINTS,
   MAX_LYRIC_CUES,
@@ -10,7 +14,7 @@ import {
 
 test("accepts supported timing shapes and rejects invalid timing", async () => {
   const base = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     revision: 1,
     availability: "available",
     playback: "playing",
@@ -18,7 +22,7 @@ test("accepts supported timing shapes and rejects invalid timing", async () => {
     trackedZone: { id: "zone-living-room", name: "Living Room" },
     nowPlaying: { title: "A Moment Apart", artist: "ODESZA", album: null },
     artwork: null,
-    lyrics: null,
+    lyrics: "absent",
   } as const;
 
   for (const timing of [
@@ -69,7 +73,7 @@ test("accepts supported timing shapes and rejects invalid timing", async () => {
 
 test("accepts a bounded normalized synchronized lyric timeline", async () => {
   const snapshot = await validateSnapshot({
-    schemaVersion: 4,
+    schemaVersion: 5,
     revision: 1,
     availability: "available",
     playback: "playing",
@@ -87,12 +91,12 @@ test("accepts a bounded normalized synchronized lyric timeline", async () => {
     lyrics: { cues: [{ atSeconds: 1.2, text: "月へ 🌙" }] },
   });
 
-  assert.equal(snapshot.lyrics?.cues[0]?.text, "月へ 🌙");
+  assert.equal(timedLyrics(snapshot.lyrics)?.cues[0]?.text, "月へ 🌙");
 });
 
 test("rejects synchronized lyric timelines beyond defensive bounds", async () => {
   const base = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     revision: 1,
     availability: "available",
     playback: "playing",
@@ -150,7 +154,7 @@ test("rejects synchronized lyric timelines beyond defensive bounds", async () =>
 
 test("rejects unordered or duplicate normalized lyric cue timestamps", async () => {
   const base = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     revision: 1,
     availability: "available",
     playback: "playing",
@@ -188,7 +192,7 @@ test("loads the shared Playing fixture as a complete snapshot", async () => {
   const snapshot = await loadSnapshot("src/shared/fixtures/playing.json");
 
   assert.deepEqual(snapshot, {
-    schemaVersion: 4,
+    schemaVersion: 5,
     revision: 7,
     availability: "available",
     playback: "playing",
@@ -210,7 +214,7 @@ test("loads the shared Playing fixture as a complete snapshot", async () => {
       revision: 3,
       path: "src/shared/fixtures/artwork/playing.jpg",
     },
-    lyrics: null,
+    lyrics: "absent",
   });
 });
 
@@ -466,7 +470,7 @@ test("loads every shared unavailable fixture without stale Now Playing", async (
 
 test("rejects identities that are not authoritative for unavailable states", async () => {
   const unavailable = {
-    schemaVersion: 4 as const,
+    schemaVersion: 5 as const,
     revision: 1,
     playback: null,
     nowPlaying: null,
@@ -639,5 +643,33 @@ test("bounds Roon-supplied display strings by Unicode code points", async () => 
       nowPlaying: { ...snapshot.nowPlaying, title: "\ud800" },
     }),
     /Title contains invalid Unicode/,
+  );
+});
+
+test("active track metadata requires a lyric observation state", async () => {
+  const snapshot = await loadSnapshot("src/shared/fixtures/playing.json");
+  const timed = { cues: [{ atSeconds: 1, text: "First" }] };
+  for (const lyrics of ["pending", "absent", timed]) {
+    await assert.doesNotReject(validateSnapshot({ ...snapshot, lyrics }));
+    await assert.rejects(
+      validateSnapshot({ ...snapshot, nowPlaying: null, lyrics }),
+      /Invalid playback snapshot/,
+    );
+  }
+  await assert.rejects(
+    validateSnapshot({ ...snapshot, lyrics: null }),
+    /Invalid playback snapshot/,
+  );
+  await assert.rejects(
+    validateSnapshot({
+      ...snapshot,
+      lyrics: {
+        cues: [
+          { atSeconds: 1, text: "" },
+          { atSeconds: 2, text: "   \t\n" },
+        ],
+      },
+    }),
+    /Invalid playback snapshot/,
   );
 });

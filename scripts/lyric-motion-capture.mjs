@@ -221,7 +221,7 @@ const examples = {
         positionSeconds: 0,
       },
       {
-        atSeconds: 8.4,
+        atSeconds: 8.95,
         fixture: "src/shared/fixtures/lyrics-one-line.json",
         positionSeconds: 167,
       },
@@ -248,6 +248,7 @@ const examples = {
       },
       {
         atSeconds: 11,
+        lyrics: "pending",
         fixture: "src/shared/fixtures/playing.json",
         positionSeconds: 0,
         nowPlaying: {
@@ -257,7 +258,8 @@ const examples = {
         },
       },
       {
-        atSeconds: 15.5,
+        atSeconds: 13.5,
+        lyrics: "pending",
         fixture: "src/shared/fixtures/playing.json",
         positionSeconds: 0,
         nowPlaying: {
@@ -267,7 +269,7 @@ const examples = {
         },
       },
       {
-        atSeconds: 16.2,
+        atSeconds: 14.2,
         fixture: "src/shared/fixtures/lyrics-opening.json",
         positionSeconds: 0.7,
         nowPlaying: {
@@ -275,6 +277,17 @@ const examples = {
           artist: "Evelyn Lark",
           album: "Quiet Sea",
         },
+      },
+      {
+        atSeconds: 15,
+        fixture: "src/shared/fixtures/playing.json",
+        positionSeconds: 0,
+        lyrics: "pending",
+      },
+      {
+        atSeconds: 15.8,
+        fixture: "src/shared/fixtures/playing.json",
+        positionSeconds: 0.8,
       },
     ],
     reviewFrames: [
@@ -290,17 +303,17 @@ const examples = {
         "Incoming artwork and compact metadata retain an empty lyric area.",
       ),
       reviewFrame(
-        6.9,
+        4.9,
         "before-paused-expiry",
-        "Pausing does not restart the five-second discovery deadline.",
+        "Pausing does not restart the three-second discovery deadline.",
       ),
       reviewFrame(
-        7.3,
+        5.3,
         "expiry-exit",
         "Unknown lyrics expire and composition movement returns to regular.",
       ),
       reviewFrame(
-        7.8,
+        5.9,
         "expiry-settled",
         "The paused song settles in regular composition.",
       ),
@@ -310,12 +323,12 @@ const examples = {
         "Incoming lyrics establish entry.",
       ),
       reviewFrame(
-        8.35,
-        "inherited-entry",
-        "A replacement continues the unfinished entry with no old cues.",
+        8.58,
+        "confirmed-on-replacement",
+        "Confirmed absence retargets the inherited geometry during reveal.",
       ),
       reviewFrame(
-        8.65,
+        9.3,
         "discovery-during-entry",
         "Incoming information selects live lyrics during movement.",
       ),
@@ -335,19 +348,34 @@ const examples = {
         "Discovery retargets the current geometry toward lyrics.",
       ),
       reviewFrame(
-        15.3,
+        13.3,
         "first-deadline-pending",
         "Unknown lyrics remain within the current song's grace.",
       ),
       reviewFrame(
-        16.1,
+        14.1,
         "new-song-deadline",
         "A further replacement starts its own independent grace.",
       ),
       reviewFrame(
-        16.8,
+        14.8,
         "discovery-before-expiry",
         "Discovered current lyrics retain the inherited composition.",
+      ),
+      reviewFrame(
+        15.65,
+        "pending-before-confirmation",
+        "The incoming track retains compact artwork.",
+      ),
+      reviewFrame(
+        16.09,
+        "confirmed-mid-grace",
+        "Artwork expands immediately after confirmation.",
+      ),
+      reviewFrame(
+        16.5,
+        "confirmed-settled",
+        "The ordinary Now Playing Screen has settled.",
       ),
     ],
   },
@@ -1169,11 +1197,6 @@ const examples = {
     initialFixture: "src/shared/fixtures/playing.json",
     publications: [
       {
-        atSeconds: 0.5,
-        fixture: "src/shared/fixtures/lyrics-all-blank.json",
-        positionSeconds: 0,
-      },
-      {
         atSeconds: 2,
         fixture: "src/shared/fixtures/lyrics-long-blank.json",
         positionSeconds: 6,
@@ -1195,11 +1218,6 @@ const examples = {
       },
     ],
     reviewFrames: [
-      reviewFrame(
-        1.5,
-        "all-blank-ordinary",
-        "An all-blank timeline retains ordinary Now Playing.",
-      ),
       reviewFrame(
         2.3,
         "late-entry-into-blank",
@@ -1844,6 +1862,7 @@ export function reanchorLyricMotionSnapshot(
     sampledAt,
     playback = fixture.playback,
     durationSeconds = fixture.timing?.durationSeconds,
+    lyrics = fixture.lyrics,
     artwork = fixture.artwork,
     nowPlaying = fixture.nowPlaying,
     trackedOutput = fixture.trackedOutput,
@@ -1854,6 +1873,7 @@ export function reanchorLyricMotionSnapshot(
     ...structuredClone(fixture),
     revision,
     playback,
+    lyrics: structuredClone(lyrics),
     artwork: structuredClone(artwork),
     nowPlaying: structuredClone(nowPlaying),
     trackedOutput: structuredClone(trackedOutput),
@@ -2210,7 +2230,7 @@ async function runNativeLyricMotionCapture(
   await mkdir(runtimeDirectory, { mode: 0o700 });
 
   const firstFixture = [...fixtures.values()].find((fixture) =>
-    fixture.lyrics?.cues.some((cue) => cue.text.trim().length > 0),
+    fixture.lyrics?.cues?.some((cue) => cue.text.trim().length > 0),
   );
   if (firstFixture === undefined) {
     throw new Error(

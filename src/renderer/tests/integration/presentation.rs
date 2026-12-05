@@ -63,12 +63,12 @@ fn compatible_updates_keep_layout_flip_even_after_layout_dwell_expires() {
     snapshot.revision += 1;
     snapshot.now_playing.as_mut().unwrap().artist = Some("Restored artist".into());
     snapshot.artwork.as_mut().unwrap().revision += 1;
-    snapshot.lyrics = Some(SynchronizedLyrics {
+    snapshot.lyrics = Some(roonscape_renderer::LyricState::Timed(SynchronizedLyrics {
         cues: vec![LyricCue {
             at_seconds: 0.0,
             text: "A timed lyric".into(),
         }],
-    });
+    }));
     snapshot.timing.as_mut().unwrap().position = Some(TimingPosition {
         seconds: 0.0,
         sampled_at: "2026-08-15T19:40:00Z".into(),
@@ -209,7 +209,7 @@ fn snapshot_with_lyrics(
 ) -> roonscape_renderer::PlaybackSnapshot {
     let mut snapshot =
         parse_snapshot(&support::fixture(fixture_name)).expect("fixture should be valid");
-    snapshot.lyrics = Some(SynchronizedLyrics {
+    snapshot.lyrics = Some(roonscape_renderer::LyricState::Timed(SynchronizedLyrics {
         cues: cues
             .iter()
             .map(|(at_seconds, text)| LyricCue {
@@ -217,7 +217,7 @@ fn snapshot_with_lyrics(
                 text: (*text).to_owned(),
             })
             .collect(),
-    });
+    }));
     snapshot
 }
 

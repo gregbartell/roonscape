@@ -43,8 +43,10 @@ export interface SnapshotContentViolation {
   message: string;
 }
 
+export type LyricState = SynchronizedLyrics | "absent" | "pending";
+
 export interface PlaybackSnapshot {
-  schemaVersion: 4;
+  schemaVersion: 5;
   revision: number;
   availability: RoonAvailability;
   playback: Playback | null;
@@ -63,7 +65,13 @@ export interface PlaybackSnapshot {
     durationSeconds: number | null;
   } | null;
   artwork: { revision: number; path: string } | null;
-  lyrics: SynchronizedLyrics | null;
+  lyrics: LyricState | null;
+}
+
+export function timedLyrics(
+  lyrics: PlaybackSnapshot["lyrics"] | undefined,
+): SynchronizedLyrics | undefined {
+  return typeof lyrics === "object" ? (lyrics ?? undefined) : undefined;
 }
 
 const loadCommonJsModule = createRequire(import.meta.url);
@@ -182,7 +190,8 @@ export function findSnapshotContentViolation(
     }
   }
 
-  if ((snapshot.lyrics?.cues.length ?? 0) > MAX_LYRIC_CUES) {
+  const lyrics = timedLyrics(snapshot.lyrics);
+  if ((lyrics?.cues.length ?? 0) > MAX_LYRIC_CUES) {
     return {
       code: "lyricTotalTooLong",
       message: `Synchronized lyrics exceed ${MAX_LYRIC_CUES.toLocaleString("en-US")} cues`,
@@ -190,7 +199,7 @@ export function findSnapshotContentViolation(
   }
   let lyricCodePoints = 0;
   let previousCueTime = -1;
-  for (const cue of snapshot.lyrics?.cues ?? []) {
+  for (const cue of lyrics?.cues ?? []) {
     if (cue.atSeconds <= previousCueTime) {
       return {
         code: "lyricCueOrderInvalid",

@@ -1,3 +1,4 @@
+import type { LyricState } from "./snapshot.js";
 import type { BridgeCapture, DiagnosticSource } from "./bridge-capture.js";
 import { createHash } from "node:crypto";
 
@@ -27,6 +28,7 @@ interface ValidPrivateLyricEvent {
 }
 
 interface PendingPrivateLyricEvent {
+  correlated: boolean;
   event: ValidPrivateLyricEvent;
   nowPlayingIdentity: string | null;
   source?: DiagnosticSource;
@@ -44,6 +46,8 @@ interface ConnectLyricFeedOptions {
     event: PrivateLyricEvent,
     observedNowPlayingIdentity?: string | null,
   ): void;
+  onZoneStopped(zoneId: string): void;
+  onConnected(): void;
   onDisconnect(): void;
 }
 
@@ -85,10 +89,7 @@ interface StartLyricFeedOptions {
   expectedCoreId: string;
   connect: LyricFeedConnectionFactory;
   bridgeCapture?: BridgeCapture;
-  onTimeline(
-    timeline: SynchronizedLyrics | null,
-    source?: DiagnosticSource,
-  ): void;
+  onLyrics(state: LyricState, source?: DiagnosticSource): void;
   scheduleReconnect?: (reconnect: () => void) => () => void;
 }
 
@@ -96,7 +97,7 @@ export function startLyricFeed({
   endpoint,
   expectedCoreId,
   connect,
-  onTimeline,
+  onLyrics,
   bridgeCapture,
   scheduleReconnect = scheduleReconnectWithTimeout,
 }: StartLyricFeedOptions): LyricFeed {
@@ -106,8 +107,9 @@ export function startLyricFeed({
   let stopped = false;
   let timelineVisible = false;
   let acceptedKey: string | null = null;
-  let acceptedTimeline: SynchronizedLyrics | null = null;
-  let hasTimeline = false;
+  let connected = false;
+  let published: LyricState = "absent";
+  let publishedSource: DiagnosticSource | undefined;
   let observation: { status: string; source?: DiagnosticSource } | undefined;
   const keyTrackIdentities = new Map<string, string>();
   const knownTrackIdentitiesByZone = new Map<string, string>();
@@ -115,12 +117,14 @@ export function startLyricFeed({
 
   const retainEvent = (
     event: ValidPrivateLyricEvent,
-    nowPlayingIdentity = knownTrackIdentitiesByZone.get(event.zone_id) ?? null,
+    nowPlayingIdentity: string | null,
+    correlated: boolean,
   ): void => {
     pendingEventsByZone.delete(event.zone_id);
     pendingEventsByZone.set(event.zone_id, {
       event,
       nowPlayingIdentity,
+      correlated,
       source: bridgeCapture?.input,
     });
     if (pendingEventsByZone.size > MAX_PENDING_ZONES) {
@@ -131,53 +135,46 @@ export function startLyricFeed({
     }
   };
 
-  const clear = (source = bridgeCapture?.input): void => {
+  const publish = (state: LyricState, source = bridgeCapture?.input): void => {
+    if (state !== published || source !== publishedSource) {
+      publishedSource = source;
+      published = state;
+      onLyrics(state, source);
+    }
+  };
+
+  const clear = (): void => {
     observation = undefined;
     acceptedKey = null;
-    acceptedTimeline = null;
     timelineVisible = false;
-    if (hasTimeline) {
-      hasTimeline = false;
-      onTimeline(null, source);
-    }
+    const state = connected && tracked !== null ? "pending" : "absent";
+    publish(state);
   };
 
   const acceptEvent = (
     event: ValidPrivateLyricEvent,
+    observedIdentity: string | null,
     source = bridgeCapture?.input,
   ): void => {
     if (tracked === null || event.zone_id !== tracked.zoneId) {
       return;
     }
+    const identity = tracked.nowPlayingIdentity;
+    const timeline = parseSynchronizedLyrics(event.lrc);
     const { key } = event;
     const keyFingerprint = key === null ? null : fingerprintKey(key);
-    if (keyFingerprint !== null) {
+    if (
+      keyFingerprint !== null &&
+      (timeline !== null || observedIdentity !== identity)
+    ) {
       const knownTrackIdentity = keyTrackIdentities.get(keyFingerprint);
-      if (
-        knownTrackIdentity !== undefined &&
-        knownTrackIdentity !== tracked.nowPlayingIdentity
-      ) {
+      if (knownTrackIdentity !== undefined && knownTrackIdentity !== identity) {
         return;
       }
     }
-    const timeline = parseSynchronizedLyrics(event.lrc);
-    if (timeline === null) {
-      clear(source);
-      observation = {
-        status: event.lrc === null ? "observed empty" : "no usable timeline",
-        source,
-      };
-      return;
-    }
-    if (key === acceptedKey && sameTimeline(timeline, acceptedTimeline)) {
-      return;
-    }
-    observation = { status: "observed", source };
-    acceptedKey = key;
-    acceptedTimeline = timeline;
-    if (keyFingerprint !== null) {
+    if (keyFingerprint !== null && timeline !== null) {
       keyTrackIdentities.delete(keyFingerprint);
-      keyTrackIdentities.set(keyFingerprint, tracked.nowPlayingIdentity);
+      keyTrackIdentities.set(keyFingerprint, identity);
       if (keyTrackIdentities.size > MAX_CORRELATED_KEYS) {
         const oldestKey = keyTrackIdentities.keys().next().value;
         if (oldestKey !== undefined) {
@@ -185,9 +182,26 @@ export function startLyricFeed({
         }
       }
     }
+    if (
+      timeline !== null &&
+      key === acceptedKey &&
+      typeof published === "object" &&
+      sameTimeline(timeline, published)
+    ) {
+      return;
+    }
+    observation = {
+      status:
+        timeline !== null
+          ? "observed"
+          : event.lrc === null
+            ? "observed empty"
+            : "no usable timeline",
+      source,
+    };
+    acceptedKey = timeline === null ? null : key;
     timelineVisible = false;
-    hasTimeline = true;
-    onTimeline(timeline, source);
+    publish(timeline ?? "absent", source);
   };
 
   const scheduleOpen = (): void => {
@@ -203,10 +217,10 @@ export function startLyricFeed({
       return;
     }
     connection = undefined;
+    connected = false;
     clear();
     keyTrackIdentities.clear();
     pendingEventsByZone.clear();
-    knownTrackIdentitiesByZone.clear();
     scheduleOpen();
   };
 
@@ -215,39 +229,66 @@ export function startLyricFeed({
       return;
     }
     connection = undefined;
+    let lost = false;
+    const disconnect = (): void => {
+      if (!lost) {
+        lost = true;
+        loseConnection();
+      }
+    };
     try {
-      connection = connect({
+      const opened = connect({
         endpoint,
         expectedCoreId,
+        onConnected: () => {
+          if (stopped || lost) return;
+          connected = true;
+          if (tracked !== null && observation === undefined) publish("pending");
+        },
+        onZoneStopped: (zoneId) => {
+          if (!stopped && !lost && connected) {
+            pendingEventsByZone.delete(zoneId);
+          }
+        },
         onEvent: (event, observedNowPlayingIdentity) => {
           if (
             stopped ||
+            lost ||
+            !connected ||
             typeof event.zone_id !== "string" ||
-            (event.key !== null && typeof event.key !== "string") ||
+            (event.key !== null &&
+              typeof event.key !== "string" &&
+              !(event.key === undefined && event.lrc === null)) ||
             (event.lrc !== null && typeof event.lrc !== "string")
           ) {
             return;
           }
           const validEvent: ValidPrivateLyricEvent = {
             zone_id: event.zone_id,
-            key: event.key,
+            key: event.key ?? null,
             lrc: event.lrc,
           };
           if (observedNowPlayingIdentity !== undefined) {
+            if (observedNowPlayingIdentity === null) {
+              pendingEventsByZone.delete(validEvent.zone_id);
+              return;
+            }
+            retainEvent(validEvent, observedNowPlayingIdentity, true);
             if (
               tracked !== null &&
               validEvent.zone_id === tracked.zoneId &&
               observedNowPlayingIdentity === tracked.nowPlayingIdentity
             ) {
-              pendingEventsByZone.delete(validEvent.zone_id);
-              acceptEvent(validEvent);
-            } else {
-              retainEvent(validEvent, observedNowPlayingIdentity);
+              acceptEvent(validEvent, observedNowPlayingIdentity);
             }
             return;
           }
           if (tracked === null || validEvent.zone_id !== tracked.zoneId) {
-            retainEvent(validEvent);
+            retainEvent(
+              validEvent,
+              knownTrackIdentitiesByZone.get(validEvent.zone_id) ?? null,
+              false,
+            );
             return;
           }
           const keyFingerprint =
@@ -256,49 +297,75 @@ export function startLyricFeed({
             keyFingerprint === null ||
             !keyTrackIdentities.has(keyFingerprint)
           ) {
-            retainEvent(validEvent, null);
+            retainEvent(validEvent, null, false);
             return;
           }
           pendingEventsByZone.delete(validEvent.zone_id);
-          acceptEvent(validEvent);
+          acceptEvent(validEvent, null);
         },
-        onDisconnect: loseConnection,
+        onDisconnect: disconnect,
       });
+      if (lost) opened.stop();
+      else connection = opened;
     } catch {
-      loseConnection();
+      disconnect();
     }
   };
   open();
 
   return {
     diagnosticState: () => ({
-      connection: connection === undefined ? "unavailable" : "connected",
+      connection: connected ? "connected" : "unavailable",
       tracked,
-      timeline: acceptedTimeline,
+      timeline: typeof published === "object" ? published : null,
       observation: observation ?? { unavailable: "no accepted lyric input" },
       pending: [...pendingEventsByZone.values()],
     }),
     track: (next, knownNowPlaying = next === null ? [] : [next]) => {
-      knownTrackIdentitiesByZone.clear();
-      for (const known of knownNowPlaying) {
-        knownTrackIdentitiesByZone.set(known.zoneId, known.nowPlayingIdentity);
+      const activeZones = new Map(
+        knownNowPlaying.map((zone) => [zone.zoneId, zone.nowPlayingIdentity]),
+      );
+      for (const [zoneId, previousIdentity] of knownTrackIdentitiesByZone) {
+        if (activeZones.get(zoneId) !== previousIdentity) {
+          const pending = pendingEventsByZone.get(zoneId);
+          if (
+            pending !== undefined &&
+            pending.nowPlayingIdentity === previousIdentity
+          ) {
+            pendingEventsByZone.delete(zoneId);
+          }
+        }
       }
-      const sameNowPlaying =
-        tracked?.zoneId === next?.zoneId &&
-        tracked?.nowPlayingIdentity === next?.nowPlayingIdentity;
-      if (!sameNowPlaying) {
-        clear();
+      knownTrackIdentitiesByZone.clear();
+      for (const [zoneId, identity] of activeZones) {
+        knownTrackIdentitiesByZone.set(zoneId, identity);
+      }
+      const selectionChanged =
+        tracked?.zoneId !== next?.zoneId ||
+        tracked?.nowPlayingIdentity !== next?.nowPlayingIdentity;
+      if (selectionChanged) {
         tracked = next;
+        clear();
       }
       if (next !== null) {
-        const pendingEvent = pendingEventsByZone.get(next.zoneId);
-        pendingEventsByZone.delete(next.zoneId);
-        if (
-          pendingEvent !== undefined &&
-          (pendingEvent.nowPlayingIdentity === null ||
-            pendingEvent.nowPlayingIdentity === next.nowPlayingIdentity)
-        ) {
-          acceptEvent(pendingEvent.event, pendingEvent.source);
+        const pending = pendingEventsByZone.get(next.zoneId);
+        if (pending === undefined) {
+          return;
+        }
+        if (pending.nowPlayingIdentity === null) {
+          pendingEventsByZone.delete(next.zoneId);
+          acceptEvent(pending.event, null, pending.source);
+        } else if (pending.nowPlayingIdentity === next.nowPlayingIdentity) {
+          if (!pending.correlated) {
+            pendingEventsByZone.delete(next.zoneId);
+          }
+          if (selectionChanged || observation === undefined) {
+            acceptEvent(
+              pending.event,
+              pending.correlated ? pending.nowPlayingIdentity : null,
+              pending.source,
+            );
+          }
         }
       }
     },
@@ -322,7 +389,12 @@ export function startLyricFeed({
       cancelReconnect = undefined;
       connection?.stop();
       connection = undefined;
-      clear();
+      connected = false;
+      observation = undefined;
+      acceptedKey = null;
+      timelineVisible = false;
+      published = "absent";
+      publishedSource = undefined;
       keyTrackIdentities.clear();
       knownTrackIdentitiesByZone.clear();
       pendingEventsByZone.clear();
@@ -357,10 +429,9 @@ function fingerprintKey(key: string): string {
 
 function sameTimeline(
   left: SynchronizedLyrics,
-  right: SynchronizedLyrics | null,
+  right: SynchronizedLyrics,
 ): boolean {
   return (
-    right !== null &&
     left.cues.length === right.cues.length &&
     left.cues.every(
       (cue, index) =>

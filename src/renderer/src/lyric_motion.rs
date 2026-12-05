@@ -3,7 +3,7 @@ use std::time::Duration;
 use roonscape_renderer::LyricPresentation;
 
 const COMPOSITION_TRANSITION_DURATION: Duration = Duration::from_millis(580);
-const LYRIC_DISCOVERY_GRACE: Duration = Duration::from_secs(5);
+const LYRIC_DISCOVERY_GRACE: Duration = Duration::from_secs(3);
 // Roon timing is stamped on receipt, so a refreshed anchor can differ from
 // local projection without a user seek. Small same-cue seeks are inherently
 // indistinguishable from those corrections; preserve the lift within this
@@ -581,7 +581,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .seconds = position;
-        snapshot.lyrics = Some(SynchronizedLyrics {
+        snapshot.lyrics = Some(roonscape_renderer::LyricState::Timed(SynchronizedLyrics {
             cues: cues
                 .iter()
                 .map(|(at, text)| LyricCue {
@@ -589,7 +589,7 @@ mod tests {
                     text: (*text).to_owned(),
                 })
                 .collect(),
-        });
+        }));
         let Presentation::NowPlaying(value) = presentation_from_snapshot(&snapshot).unwrap() else {
             panic!("expected Now Playing")
         };
@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(incoming.frame_at(replaced_at).composition_progress, 1.0);
         assert!(!incoming.frame_at(replaced_at).composition_motion_active);
         assert!(incoming.frame_at(replaced_at).cues.is_empty());
-        let expiry = replaced_at + Duration::from_secs(5);
+        let expiry = replaced_at + Duration::from_secs(3);
         incoming.update_with_information(3, None, false, expiry, false);
         assert_eq!(incoming.frame_at(expiry).composition_progress, 0.0);
         assert!(!incoming.frame_at(expiry).composition_motion_active);
@@ -891,7 +891,7 @@ mod tests {
         assert_eq!(next_song.frame_at(replaced_at).composition_progress, before);
         assert!(next_song.frame_at(replaced_at).cues.is_empty());
         // Pauses and reported timing updates cannot end or refresh discovery.
-        for millis in [2_500, 4_999, 5_100, 7_389] {
+        for millis in [2_500, 4_999, 5_100, 5_389] {
             let now = Duration::from_millis(millis);
             next_song.observe_playback(5, Some(0.0), false, now);
             next_song.update_with_information(5, None, false, now, true);
@@ -899,7 +899,7 @@ mod tests {
                 assert_eq!(next_song.frame_at(now).composition_progress, 1.0);
             }
         }
-        let expiry = replaced_at + Duration::from_secs(5);
+        let expiry = replaced_at + Duration::from_secs(3);
         next_song.update_with_information(6, None, false, expiry, true);
         next_song.update_with_information(
             7,
@@ -939,7 +939,7 @@ mod tests {
                 incoming.frame_at(completed_at).composition_progress,
                 f64::from(entering)
             );
-            let expiry = replaced_at + Duration::from_secs(5);
+            let expiry = replaced_at + Duration::from_secs(3);
             incoming.update_with_information(4, None, false, expiry, true);
             assert_eq!(
                 incoming.frame_at(expiry).composition_progress,

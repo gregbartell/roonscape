@@ -4,7 +4,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use roonscape_renderer::{Playback, RoonAvailability, parse_snapshot};
+use roonscape_renderer::{
+    LyricCue, LyricState, Playback, RoonAvailability, SynchronizedLyrics, parse_snapshot,
+};
 use serde_json::Value;
 
 #[test]
@@ -71,7 +73,7 @@ fn parses_the_shared_playing_fixture_as_a_complete_snapshot() {
     let fixture = support::fixture("playing.json");
     let snapshot = parse_snapshot(&fixture).expect("shared Playing fixture should be valid");
 
-    assert_eq!(snapshot.schema_version, 4);
+    assert_eq!(snapshot.schema_version, 5);
     assert_eq!(snapshot.revision, 7);
     assert_eq!(snapshot.availability, RoonAvailability::Available);
     assert_eq!(snapshot.playback, Some(Playback::Playing));
@@ -124,7 +126,75 @@ fn parses_the_shared_playing_fixture_as_a_complete_snapshot() {
             .map(|artwork| artwork.path.as_str()),
         Some("src/shared/fixtures/artwork/playing.jpg")
     );
-    assert_eq!(snapshot.lyrics, None);
+    assert_eq!(snapshot.lyrics, Some(LyricState::Absent));
+}
+
+#[test]
+fn validates_lyric_observation_states_and_nonblank_cues() {
+    let base: Value =
+        serde_json::from_str(&support::fixture("playing.json")).expect("fixture should be JSON");
+    let timed = serde_json::json!({
+        "cues": [{ "atSeconds": 1.0, "text": "First" }]
+    });
+
+    for (lyrics, expected) in [
+        (serde_json::json!("pending"), Some(LyricState::Pending)),
+        (serde_json::json!("absent"), Some(LyricState::Absent)),
+        (
+            timed.clone(),
+            Some(LyricState::Timed(SynchronizedLyrics {
+                cues: vec![LyricCue {
+                    at_seconds: 1.0,
+                    text: "First".to_owned(),
+                }],
+            })),
+        ),
+    ] {
+        let mut candidate = base.clone();
+        candidate["lyrics"] = lyrics;
+        let parsed = parse_snapshot(&candidate.to_string())
+            .expect("active Now Playing lyric state should be accepted");
+        assert_eq!(parsed.lyrics, expected);
+    }
+
+    let mut active_null_lyrics = base.clone();
+    active_null_lyrics["lyrics"] = Value::Null;
+    let error = parse_snapshot(&active_null_lyrics.to_string())
+        .expect_err("active Now Playing must not accept null lyrics");
+    assert!(error.to_string().contains("violates the schema"));
+
+    let mut empty_now_playing = base.clone();
+    empty_now_playing["nowPlaying"] = Value::Null;
+    empty_now_playing["lyrics"] = Value::Null;
+    assert_eq!(
+        parse_snapshot(&empty_now_playing.to_string())
+            .expect("absent Now Playing with null lyrics should be valid")
+            .lyrics,
+        None
+    );
+
+    for invalid_lyrics in [
+        serde_json::json!("pending"),
+        serde_json::json!("absent"),
+        timed,
+    ] {
+        let mut candidate = empty_now_playing.clone();
+        candidate["lyrics"] = invalid_lyrics;
+        let error = parse_snapshot(&candidate.to_string())
+            .expect_err("absent Now Playing must reject non-null lyrics");
+        assert!(error.to_string().contains("violates the schema"));
+    }
+
+    let mut all_blank = base;
+    all_blank["lyrics"] = serde_json::json!({
+        "cues": [
+            { "atSeconds": 1.0, "text": "" },
+            { "atSeconds": 2.0, "text": "   \t\n" }
+        ]
+    });
+    let error = parse_snapshot(&all_blank.to_string())
+        .expect_err("all-blank lyric cues must be rejected by the schema");
+    assert!(error.to_string().contains("violates the schema"));
 }
 
 #[test]
@@ -145,7 +215,7 @@ fn accepts_supported_timing_shapes_and_rejects_invalid_timing() {
     ] {
         let mut candidate = base.clone();
         candidate["timing"] = timing;
-        parse_snapshot(&candidate.to_string()).expect("version 4 timing shape should be accepted");
+        parse_snapshot(&candidate.to_string()).expect("version 5 timing shape should be accepted");
     }
 
     for timing in [

@@ -3,7 +3,12 @@ import type {
   DiagnosticSource,
   DiagnosticContributors,
 } from "./bridge-capture.js";
-import type { RoonAvailability, PlaybackSnapshot } from "./snapshot.js";
+import {
+  timedLyrics,
+  type LyricState,
+  type PlaybackSnapshot,
+  type RoonAvailability,
+} from "./snapshot.js";
 import type { ArtworkFiles } from "./artwork-file-store.js";
 import { attemptAllCleanup } from "./cleanup.js";
 import type { Configuration, ConfigurationStore } from "./configuration.js";
@@ -228,7 +233,7 @@ export function startRoonBridge({
   let lastPublicationFailureCode: string | undefined;
   let activeCore: RoonCore | undefined;
   let activeLyricFeed: LyricFeed | undefined;
-  let activeLyrics: PlaybackSnapshot["lyrics"] = null;
+  let activeLyrics: LyricState = "absent";
   let lyricSource: DiagnosticSource | undefined;
   let lyricRecovery: { reason: string; input?: DiagnosticSource } | undefined;
   let retainedRoonState: () => unknown = () => ({
@@ -241,13 +246,16 @@ export function startRoonBridge({
     error: unknown,
   ): SnapshotState | undefined => {
     const failure = snapshotPublicationFailure(error);
-    if (failure.code === "snapshotTooLarge" && state.lyrics !== null) {
-      activeLyrics = null;
+    if (
+      failure.code === "snapshotTooLarge" &&
+      timedLyrics(state.lyrics) !== undefined
+    ) {
+      activeLyrics = "absent";
       lyricRecovery = {
         reason: "lyrics omitted after snapshot size failure",
         input: lyricSource,
       };
-      const recovered = { ...state, lyrics: null };
+      const recovered: SnapshotState = { ...state, lyrics: "absent" };
       bridgeCapture?.annotate(recovered, {
         ...bridgeCapture.sources(state),
         lyrics: undefined,
@@ -350,7 +358,7 @@ export function startRoonBridge({
   }));
 
   const publishLyrics = (
-    lyrics: PlaybackSnapshot["lyrics"],
+    lyrics: LyricState,
     source?: DiagnosticSource,
   ): void => {
     lyricSource = source;
@@ -394,6 +402,15 @@ export function startRoonBridge({
     }
   };
 
+  const stopLyricFeed = (): void => {
+    const feed = activeLyricFeed;
+    activeLyricFeed = undefined;
+    activeLyrics = "absent";
+    lyricSource = undefined;
+    lyricRecovery = undefined;
+    feed?.stop();
+  };
+
   const changeAvailability = (
     availability: Unavailable,
     trackedOutput: PlaybackSnapshot["trackedOutput"] = null,
@@ -408,8 +425,7 @@ export function startRoonBridge({
     authorizationStore,
     createRoonServices: (options) => createRoonServices(options, bridgeCapture),
     corePaired: (core) => {
-      activeLyricFeed?.stop();
-      activeLyricFeed = undefined;
+      stopLyricFeed();
       activeCore = core;
       retainedRoonState = () => ({
         coreId: core.core_id,
@@ -430,7 +446,7 @@ export function startRoonBridge({
             endpoint: selectedEndpoint,
             expectedCoreId: core.core_id,
             connect: createLyricFeedConnection,
-            onTimeline: publishLyrics,
+            onLyrics: publishLyrics,
             bridgeCapture,
           });
         } catch {
@@ -523,19 +539,19 @@ export function startRoonBridge({
         const trackedOutput = trackedZone?.zone.outputs.find(
           (output) => output.output_id === configuration.trackedOutputId,
         );
+        const knownNowPlaying = [...zones.values()]
+          .map(({ zone }) => trackedNowPlaying(zone))
+          .filter(
+            (candidate): candidate is TrackedNowPlaying => candidate !== null,
+          );
         if (trackedZone === undefined || trackedOutput === undefined) {
-          reconcileLyricFeed(null, []);
+          reconcileLyricFeed(null, knownNowPlaying);
           changeAvailability("outputUnavailable", {
             name: configuration.trackedOutputName,
           });
           return;
         }
 
-        const knownNowPlaying = [...zones.values()]
-          .map(({ zone }) => trackedNowPlaying(zone))
-          .filter(
-            (candidate): candidate is TrackedNowPlaying => candidate !== null,
-          );
         reconcileLyricFeed(
           trackedNowPlaying(trackedZone.zone),
           knownNowPlaying,
@@ -560,8 +576,7 @@ export function startRoonBridge({
       }
       activeCore = undefined;
       retainedRoonState = () => ({ unavailable: "disconnected" });
-      activeLyricFeed?.stop();
-      activeLyricFeed = undefined;
+      stopLyricFeed();
       changeAvailability("disconnected");
     },
   });
@@ -589,7 +604,7 @@ export function startRoonBridge({
     lyricsVisible: (presentedRevision) => {
       if (
         presentedRevision === currentSnapshot.revision &&
-        currentSnapshot.lyrics !== null
+        timedLyrics(currentSnapshot.lyrics) !== undefined
       ) {
         activeLyricFeed?.markVisible();
       }
@@ -601,12 +616,12 @@ export function startRoonBridge({
           ? [
               () => services.extension.stop_discovery(),
               () => services.extension.disconnect_all(),
-              () => activeLyricFeed?.stop(),
+              () => stopLyricFeed(),
               () => artworkPresentation.cancelAndClear(),
             ]
           : [
               () => directedConnection.stop(),
-              () => activeLyricFeed?.stop(),
+              () => stopLyricFeed(),
               () => artworkPresentation.cancelAndClear(),
             ],
       ),
@@ -621,7 +636,7 @@ interface ArtworkPresentationCoordinatorOptions {
   scheduleArtworkRetry: ScheduleArtworkRetry;
   currentRevision(): number;
   currentSnapshot(): PlaybackSnapshot;
-  currentLyrics(): PlaybackSnapshot["lyrics"];
+  currentLyrics(): LyricState;
   prepareStateForPublication(state: SnapshotState): SnapshotState | undefined;
 }
 
@@ -633,7 +648,7 @@ class ArtworkPresentationCoordinator {
   readonly #scheduleArtworkRetry: ScheduleArtworkRetry;
   readonly #currentRevision: () => number;
   readonly #currentSnapshot: () => PlaybackSnapshot;
-  readonly #currentLyrics: () => PlaybackSnapshot["lyrics"];
+  readonly #currentLyrics: () => LyricState;
   readonly #prepareStateForPublication: (
     state: SnapshotState,
   ) => SnapshotState | undefined;
@@ -683,16 +698,12 @@ class ArtworkPresentationCoordinator {
   present(core: RoonCore, trackedZone: TrackedZoneState): void {
     const { zone } = trackedZone;
     const currentSnapshot = this.#currentSnapshot();
-    const available = availableState(trackedZone);
-    const state = {
-      ...available,
-      lyrics: available.nowPlaying === null ? null : this.#currentLyrics(),
-    };
+    const state = availableState(trackedZone, this.#currentLyrics());
 
     this.#bridgeCapture?.annotate(state, {
       ...this.#bridgeCapture.sources(trackedZone),
       lyrics:
-        available.nowPlaying === null ? undefined : this.#currentLyricSource(),
+        state.nowPlaying === null ? undefined : this.#currentLyricSource(),
     });
 
     if (zone.state === "stopped") {
@@ -769,7 +780,7 @@ class ArtworkPresentationCoordinator {
     this.#beginArtworkRequest(publishableState, imageService, imageKey);
   }
 
-  updatePendingLyrics(lyrics: PlaybackSnapshot["lyrics"]): boolean {
+  updatePendingLyrics(lyrics: LyricState): boolean {
     const pending = this.#pendingState;
     if (pending === undefined) {
       return false;
@@ -980,7 +991,7 @@ function unavailableState(
   trackedOutput: PlaybackSnapshot["trackedOutput"] = null,
 ): SnapshotState {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     availability,
     playback: null,
     trackedOutput,
@@ -992,18 +1003,17 @@ function unavailableState(
   };
 }
 
-function availableState({
-  zone,
-  sampledAt,
-  trackedOutput,
-}: TrackedZoneState): SnapshotState {
+function availableState(
+  { zone, sampledAt, trackedOutput }: TrackedZoneState,
+  lyrics: LyricState,
+): SnapshotState {
   const { playback, trackedZone, nowPlaying, timing } = zonePresentationSource({
     zone,
     sampledAt,
   });
 
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     availability: "available",
     playback,
     trackedOutput: { name: trackedOutput.display_name },
@@ -1011,7 +1021,7 @@ function availableState({
     nowPlaying,
     timing,
     artwork: null,
-    lyrics: null,
+    lyrics: nowPlaying === null ? null : lyrics,
   };
 }
 

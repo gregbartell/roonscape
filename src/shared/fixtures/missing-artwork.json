@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "revision": 8,
   "availability": "available",
   "playback": "playing",
@@ -16,7 +16,7 @@
     "album": "Signals from the Quiet Sea"
   },
   "artwork": null,
-  "lyrics": null,
+  "lyrics": "absent",
   "timing": {
     "position": {
       "seconds": 171,

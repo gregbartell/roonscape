@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "revision": 15,
   "availability": "available",
   "playback": "stopped",
@@ -16,6 +16,6 @@
     "album": "Stale album"
   },
   "artwork": null,
-  "lyrics": null,
+  "lyrics": "absent",
   "timing": null
 }

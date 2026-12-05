@@ -37,6 +37,11 @@ test("treats null, malformed, invalid Unicode, and cue-free input as unavailable
   assert.equal(parseSynchronizedLyrics("[00:01.00]\ud800"), null);
 });
 
+test("treats an all-blank LRC timeline as unavailable", () => {
+  assert.equal(parseSynchronizedLyrics("[00:01.00]\n[00:02.00]   \n"), null);
+  assert.equal(parseSynchronizedLyrics("[00:00.50]\t\n[00:03.25]   "), null);
+});
+
 test("rejects a timeline beyond any defensive bound", () => {
   const tooMany = Array.from(
     { length: MAX_LYRIC_CUES + 1 },

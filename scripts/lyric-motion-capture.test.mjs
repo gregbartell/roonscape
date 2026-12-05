@@ -235,6 +235,40 @@ test("plans wrapping progression and external seek examples", () => {
   );
 });
 
+test("composition inheritance tour covers pending expiry and both confirmation paths", async () => {
+  const plan = buildLyricMotionCapturePlan(
+    parseLyricMotionCaptureRequest(["--example", "composition-inheritance"]),
+  );
+  const snapshots = [];
+  for (const publication of plan.publications) {
+    const fixture = JSON.parse(await readFile(publication.fixture, "utf8"));
+    snapshots.push({
+      time: publication.atSeconds,
+      value: reanchorLyricMotionSnapshot(fixture, publication),
+    });
+  }
+  const atFrame = (name) => {
+    const frame = plan.reviewFrames.find((item) => item.name === name);
+    return snapshots.findLast((snapshot) => snapshot.time <= frame.atSeconds);
+  };
+  const paused = atFrame("before-paused-expiry");
+  assert.equal(paused.value.playback, "paused");
+  assert.equal(paused.value.lyrics, "pending");
+  const expiry = plan.reviewFrames.find(
+    (frame) => frame.name === "expiry-exit",
+  );
+  assert.ok(
+    expiry.atSeconds > paused.time + 3 && expiry.atSeconds < paused.time + 3.8,
+  );
+  assert.equal(atFrame("confirmed-on-replacement").value.lyrics, "absent");
+  const pending = atFrame("pending-before-confirmation");
+  const confirmed = atFrame("confirmed-mid-grace");
+  assert.deepEqual(confirmed.value.nowPlaying, pending.value.nowPlaying);
+  assert.equal(pending.value.lyrics, "pending");
+  assert.equal(confirmed.value.lyrics, "absent");
+  assert.ok(confirmed.time - pending.time < 3);
+});
+
 test("plans reduced-animation endpoint review for every maintained example", () => {
   for (const example of [
     "reel-lift-tour",

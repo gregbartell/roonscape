@@ -29,7 +29,11 @@ import type {
   ConfigurationStore,
 } from "../src/configuration.js";
 import { assertSnapshotPublishable } from "../src/fixture-publisher.js";
-import { type PlaybackSnapshot, validateSnapshot } from "../src/snapshot.js";
+import {
+  type PlaybackSnapshot,
+  timedLyrics,
+  validateSnapshot,
+} from "../src/snapshot.js";
 import { parseSynchronizedLyrics } from "../src/synchronized-lyrics.js";
 
 interface RoonBoundary {
@@ -517,7 +521,7 @@ test("publishes truthful availability across authorization and connection events
       "disconnected",
       "outputUnavailable",
     ].map((availability, revision) => ({
-      schemaVersion: 4,
+      schemaVersion: 5,
       revision,
       availability,
       playback: null,
@@ -547,7 +551,7 @@ test("publishes the saved Tracked Output identity only when that output is unava
 
   extensionOptions.core_paired(core);
   assert.deepEqual(boundary.snapshots.at(-1), {
-    schemaVersion: 4,
+    schemaVersion: 5,
     revision: 1,
     availability: "outputUnavailable",
     playback: null,
@@ -660,7 +664,7 @@ test("resolves the configured Tracked Output from the initial full zone state", 
   });
 
   assert.deepEqual(boundary.snapshots.at(-1), {
-    schemaVersion: 4,
+    schemaVersion: 5,
     revision: 2,
     availability: "available",
     playback: "paused",
@@ -673,7 +677,7 @@ test("resolves the configured Tracked Output from the initial full zone state", 
     },
     timing: null,
     artwork: null,
-    lyrics: null,
+    lyrics: "absent",
   });
   await validateSnapshot(boundary.snapshots.at(-1));
 });
@@ -747,7 +751,7 @@ test("publishes prepared display lines with compressed artwork from Roon Image",
                 : { revision: snapshot.artwork.revision },
           },
       {
-        schemaVersion: 4,
+        schemaVersion: 5,
         revision: 2,
         availability: "available",
         playback: "playing",
@@ -766,7 +770,7 @@ test("publishes prepared display lines with compressed artwork from Roon Image",
           durationSeconds: 234,
         },
         artwork: { revision: 2 },
-        lyrics: null,
+        lyrics: "absent",
       },
     );
     assert.equal(path.dirname(snapshot?.artwork?.path ?? ""), artworkDirectory);
@@ -885,7 +889,7 @@ test("publishes prepared display lines with compressed artwork from Roon Image",
     });
 
     assert.deepEqual(boundary.snapshots.at(-1), {
-      schemaVersion: 4,
+      schemaVersion: 5,
       revision: 5,
       availability: "available",
       playback: "stopped",
@@ -1349,58 +1353,63 @@ test("coalesces an artwork identity that precedes its changed metadata", async (
   }
 });
 
-test("holds incoming lyrics with the pending Now Playing composition", async () => {
-  let emitLyrics:
-    | ((
-        event: PrivateLyricEvent,
-        observedNowPlayingIdentity?: string | null,
-      ) => void)
-    | undefined;
-  const context = await prepareArtworkTestContext({
-    createLyricFeedConnection: (options) => {
-      emitLyrics = options.onEvent;
-      return { reportViewed: () => undefined, stop: () => undefined };
-    },
+for (const lrc of ["[00:01.00]Incoming lyric", null]) {
+  test(`holds the incoming lyric observation during artwork retrieval (LRC ${lrc})`, async () => {
+    let emitLyrics:
+      | ((
+          event: PrivateLyricEvent,
+          observedNowPlayingIdentity?: string | null,
+        ) => void)
+      | undefined;
+    const context = await prepareArtworkTestContext({
+      createLyricFeedConnection: (options) => {
+        options.onConnected();
+        emitLyrics = options.onEvent;
+        return { reportViewed: () => undefined, stop: () => undefined };
+      },
+    });
+    const { boundary, zone } = context;
+
+    try {
+      const incomingZone: RoonZone = {
+        ...zone,
+        now_playing: {
+          image_key: "incoming-artwork-key",
+          seek_position: 0,
+          length: 180,
+          three_line: { line1: "Incoming Track", line2: "Incoming Artist" },
+        },
+      };
+      const snapshotCount = boundary.snapshots.length;
+      boundary.emitZones("Changed", { zones_changed: [incomingZone] });
+      emitLyrics?.(
+        {
+          zone_id: incomingZone.zone_id,
+          key: "incoming-lyrics-key",
+          lrc,
+        },
+        trackedNowPlaying(incomingZone)?.nowPlayingIdentity,
+      );
+
+      assert.equal(boundary.snapshots.length, snapshotCount);
+
+      boundary.resolveImage("image/jpeg", Buffer.from("incoming artwork"));
+      await waitFor(() => boundary.snapshots.length === snapshotCount + 1);
+      assert.equal(
+        boundary.currentSnapshot().nowPlaying?.title,
+        "Incoming Track",
+      );
+      assert.deepEqual(
+        boundary.currentSnapshot().lyrics,
+        lrc === null
+          ? "absent"
+          : { cues: [{ atSeconds: 1, text: "Incoming lyric" }] },
+      );
+    } finally {
+      await context.cleanup();
+    }
   });
-  const { boundary, zone } = context;
-
-  try {
-    const incomingZone: RoonZone = {
-      ...zone,
-      now_playing: {
-        image_key: "incoming-artwork-key",
-        seek_position: 0,
-        length: 180,
-        three_line: { line1: "Incoming Track", line2: "Incoming Artist" },
-      },
-    };
-    const snapshotCount = boundary.snapshots.length;
-    boundary.emitZones("Changed", { zones_changed: [incomingZone] });
-    emitLyrics?.(
-      {
-        zone_id: incomingZone.zone_id,
-        key: "incoming-lyrics-key",
-        lrc: "[00:01.00]Incoming lyric",
-      },
-      trackedNowPlaying(incomingZone)?.nowPlayingIdentity,
-    );
-
-    assert.equal(boundary.snapshots.length, snapshotCount);
-
-    boundary.resolveImage("image/jpeg", Buffer.from("incoming artwork"));
-    await waitFor(() => boundary.snapshots.length === snapshotCount + 1);
-    assert.equal(
-      boundary.currentSnapshot().nowPlaying?.title,
-      "Incoming Track",
-    );
-    assert.equal(
-      boundary.currentSnapshot().lyrics?.cues[0]?.text,
-      "Incoming lyric",
-    );
-  } finally {
-    await context.cleanup();
-  }
-});
+}
 
 test("leaves absent prepared display lines absent without inventing fallbacks", () => {
   const boundary = createRoonBoundary("output-speaker-system");
@@ -1707,7 +1716,7 @@ test("merges a seek-position-only delta before publishing a complete snapshot", 
   });
 
   assert.deepEqual(boundary.snapshots.at(-1), {
-    schemaVersion: 4,
+    schemaVersion: 5,
     revision: 3,
     availability: "available",
     playback: "playing",
@@ -1726,15 +1735,14 @@ test("merges a seek-position-only delta before publishing a complete snapshot", 
       durationSeconds: 234,
     },
     artwork: null,
-    lyrics: null,
+    lyrics: "absent",
   });
   await validateSnapshot(boundary.snapshots.at(-1));
 });
 
 for (const port of [9330, "9330"]) {
   test(`publishes lyrics from an authorized server with ${typeof port} transport port`, async () => {
-    let emitLyrics:
-      Parameters<LyricFeedConnectionFactory>[0]["onEvent"] | undefined;
+    let feed: Parameters<LyricFeedConnectionFactory>[0] | undefined;
     const boundary = createRoonBoundary(
       "output-speaker-system",
       unusedArtworkFiles(),
@@ -1744,7 +1752,7 @@ for (const port of [9330, "9330"]) {
           host: "roon.example",
           port: 9330,
         });
-        emitLyrics = options.onEvent;
+        feed = options;
         return { reportViewed: () => undefined, stop: () => undefined };
       },
     );
@@ -1764,13 +1772,18 @@ for (const port of [9330, "9330"]) {
       };
       boundary.emitZones("Subscribed", { zones: [zone] });
       assert.equal(boundary.currentSnapshot().nowPlaying?.title, "Track A");
-      emitLyrics?.(
+      assert.equal(boundary.currentSnapshot().lyrics, "absent");
+      feed?.onConnected();
+      assert.equal(boundary.currentSnapshot().lyrics, "pending");
+      feed?.onEvent(
         { zone_id: zone.zone_id, key: "track-a-key", lrc: "[00:01.00]First" },
         trackedNowPlaying(zone)?.nowPlayingIdentity,
       );
       assert.deepEqual(boundary.currentSnapshot().lyrics, {
         cues: [{ atSeconds: 1, text: "First" }],
       });
+      feed?.onDisconnect();
+      assert.equal(boundary.currentSnapshot().lyrics, "absent");
     } finally {
       await boundary.stop();
     }
@@ -1791,6 +1804,7 @@ test("correlates the optional Lyric Feed with current Tracked Zone Now Playing",
       endpoint: options.endpoint,
       coreId: options.expectedCoreId,
     });
+    options.onConnected();
     emitLyrics = options.onEvent;
     return {
       reportViewed: (key) => reports.push(key),
@@ -1862,20 +1876,26 @@ test("correlates the optional Lyric Feed with current Tracked Zone Now Playing",
     trackedNowPlaying(trackBZone)?.nowPlayingIdentity,
   );
   assert.equal(boundary.currentSnapshot().nowPlaying?.title, "Track A");
-  assert.equal(boundary.currentSnapshot().lyrics?.cues[0]?.text, "First");
+  assert.equal(
+    timedLyrics(boundary.currentSnapshot().lyrics)?.cues[0]?.text,
+    "First",
+  );
 
   boundary.emitZones("Changed", {
     zones_changed: [trackBZone],
   });
   assert.equal(boundary.currentSnapshot().nowPlaying?.title, "Track B");
-  assert.equal(boundary.currentSnapshot().lyrics?.cues[0]?.text, "Track B cue");
+  assert.equal(
+    timedLyrics(boundary.currentSnapshot().lyrics)?.cues[0]?.text,
+    "Track B cue",
+  );
   assert.ok(
     boundary.snapshots
       .slice(trackTransitionSnapshotStart)
       .every(
         (snapshot) =>
           snapshot.nowPlaying?.title !== "Track A" ||
-          snapshot.lyrics?.cues[0]?.text !== "Track B cue",
+          timedLyrics(snapshot.lyrics)?.cues[0]?.text !== "Track B cue",
       ),
   );
 
@@ -1888,7 +1908,7 @@ test("correlates the optional Lyric Feed with current Tracked Zone Now Playing",
     trackedNowPlaying(trackBZone)?.nowPlayingIdentity,
   );
   assert.equal(
-    boundary.currentSnapshot().lyrics?.cues[0]?.text,
+    timedLyrics(boundary.currentSnapshot().lyrics)?.cues[0]?.text,
     "Track B updated cue",
   );
   emitLyrics?.(
@@ -1902,7 +1922,7 @@ test("correlates the optional Lyric Feed with current Tracked Zone Now Playing",
 
   assert.equal(boundary.currentSnapshot().nowPlaying?.title, "Track B");
   assert.equal(
-    boundary.currentSnapshot().lyrics?.cues[0]?.text,
+    timedLyrics(boundary.currentSnapshot().lyrics)?.cues[0]?.text,
     "Track B updated cue",
   );
 });
@@ -1919,6 +1939,7 @@ test("publishes an accepted lyric timeline independently of timing completeness"
     unusedArtworkFiles(),
     () => new Date("2026-08-15T19:20:00Z"),
     (options) => {
+      options.onConnected();
       emitLyrics = options.onEvent;
       return { reportViewed: () => undefined, stop: () => undefined };
     },
@@ -1970,12 +1991,14 @@ test("publishes an accepted lyric timeline independently of timing completeness"
 });
 
 test("drops an unpublishable lyric timeline without blocking ordinary snapshots", () => {
-  let emitLyrics: ((event: PrivateLyricEvent) => void) | undefined;
+  let emitLyrics:
+    Parameters<LyricFeedConnectionFactory>[0]["onEvent"] | undefined;
   const boundary = createRoonBoundary(
     "output-speaker-system",
     unusedArtworkFiles(),
     () => new Date("2026-08-15T19:20:00Z"),
     (options) => {
+      options.onConnected();
       emitLyrics = options.onEvent;
       return { reportViewed: () => undefined, stop: () => undefined };
     },
@@ -2008,13 +2031,16 @@ test("drops an unpublishable lyric timeline without blocking ordinary snapshots"
       }),
     /Snapshot exceeds 64 KiB/u,
   );
-  emitLyrics?.({
-    zone_id: "zone-living-room",
-    key: "large-track-a-key",
-    lrc: largeLrc,
-  });
+  emitLyrics?.(
+    {
+      zone_id: "zone-living-room",
+      key: "large-track-a-key",
+      lrc: largeLrc,
+    },
+    trackedNowPlaying(initialZone)?.nowPlayingIdentity,
+  );
 
-  assert.equal(boundary.currentSnapshot().lyrics, null);
+  assert.equal(boundary.currentSnapshot().lyrics, "absent");
   assert.deepEqual(boundary.publicationDiagnostics, []);
 
   boundary.emitZones("Changed", {
@@ -2033,7 +2059,7 @@ test("drops an unpublishable lyric timeline without blocking ordinary snapshots"
     boundary.currentSnapshot().nowPlaying?.title,
     "Track A (Remastered)",
   );
-  assert.equal(boundary.currentSnapshot().lyrics, null);
+  assert.equal(boundary.currentSnapshot().lyrics, "pending");
 });
 
 test("follows the configured Tracked Output through grouping and ungrouping", () => {
@@ -2254,7 +2280,7 @@ test("clears presentation state when the configured Tracked Output is removed", 
   });
 
   assert.deepEqual(boundary.snapshots.at(-1), {
-    schemaVersion: 4,
+    schemaVersion: 5,
     revision: 3,
     availability: "outputUnavailable",
     playback: null,
@@ -2552,6 +2578,7 @@ for (const lyricsEnabled of [false, true]) {
       () => new Date("2026-08-15T19:20:00Z"),
       (options) => {
         connections += 1;
+        options.onConnected();
         emitLyrics = options.onEvent;
         return {
           reportViewed: (key) => reports.push(key),
@@ -2595,7 +2622,9 @@ for (const lyricsEnabled of [false, true]) {
         assert.equal(snapshot.timing?.durationSeconds, 120);
         assert.deepEqual(
           snapshot.lyrics,
-          lyricsEnabled ? { cues: [{ atSeconds: 1, text: "First" }] } : null,
+          lyricsEnabled
+            ? { cues: [{ atSeconds: 1, text: "First" }] }
+            : "absent",
         );
         boundary.lyricsVisible(snapshot.revision);
         assert.equal(reports.length, lyricsEnabled ? pairing : 0);
@@ -2609,7 +2638,10 @@ for (const lyricsEnabled of [false, true]) {
       }
       if (!lyricsEnabled)
         assert.ok(
-          boundary.snapshots.every((snapshot) => snapshot.lyrics === null),
+          boundary.snapshots.every(
+            (snapshot) =>
+              snapshot.lyrics === (snapshot.nowPlaying ? "absent" : null),
+          ),
         );
     } finally {
       await boundary.stop();
@@ -2660,3 +2692,157 @@ for (const lyricsEnabled of [false, true]) {
     }
   });
 }
+
+test("reconciles other playing zones while the Tracked Output is unavailable", async () => {
+  let emitLyrics:
+    Parameters<LyricFeedConnectionFactory>[0]["onEvent"] | undefined;
+  const boundary = createRoonBoundary(
+    "output-speaker-system",
+    unusedArtworkFiles(),
+    () => new Date("2026-08-15T19:20:00Z"),
+    (options) => {
+      options.onConnected();
+      emitLyrics = options.onEvent;
+      return { reportViewed: () => undefined, stop: () => undefined };
+    },
+  );
+  const kitchenZone = (
+    title: string,
+    includeTrackedOutput = false,
+  ): RoonZone => ({
+    zone_id: "zone-kitchen",
+    display_name: "Kitchen",
+    state: "playing",
+    outputs: [
+      { output_id: "output-kitchen", display_name: "Kitchen" },
+      ...(includeTrackedOutput
+        ? [{ output_id: "output-speaker-system", display_name: "Speaker" }]
+        : []),
+    ],
+    now_playing: {
+      seek_position: 1,
+      length: 120,
+      three_line: { line1: title, line2: "Artist", line3: "Album" },
+    },
+  });
+  try {
+    boundary.extensionOptions().core_paired(boundary.core());
+    const trackA = kitchenZone("Track A");
+    const trackB = kitchenZone("Track B");
+    boundary.emitZones("Subscribed", { zones: [trackA] });
+    assert.equal(boundary.currentSnapshot().availability, "outputUnavailable");
+    emitLyrics?.(
+      { zone_id: "zone-kitchen", key: null, lrc: null },
+      trackedNowPlaying(trackA)?.nowPlayingIdentity,
+    );
+    boundary.emitZones("Changed", { zones_changed: [trackB] });
+    emitLyrics?.(
+      { zone_id: "zone-kitchen", key: null, lrc: null },
+      trackedNowPlaying(trackB)?.nowPlayingIdentity,
+    );
+    boundary.emitZones("Changed", { zones_changed: [trackA] });
+    emitLyrics?.(
+      { zone_id: "zone-kitchen", key: "return-key", lrc: "[00:01.00]Return" },
+      trackedNowPlaying(trackA)?.nowPlayingIdentity,
+    );
+
+    boundary.emitZones("Changed", {
+      zones_changed: [kitchenZone("Track A", true)],
+    });
+    assert.deepEqual(boundary.currentSnapshot().lyrics, {
+      cues: [{ atSeconds: 1, text: "Return" }],
+    });
+
+    boundary.emitZones("Changed", { zones_changed: [trackB] });
+    assert.equal(boundary.currentSnapshot().availability, "outputUnavailable");
+    emitLyrics?.(
+      { zone_id: "zone-kitchen", key: null, lrc: null },
+      trackedNowPlaying(trackB)?.nowPlayingIdentity,
+    );
+    boundary.emitZones("Changed", {
+      zones_changed: [kitchenZone("Track B", true)],
+    });
+    assert.equal(boundary.currentSnapshot().lyrics, "absent");
+  } finally {
+    await boundary.stop();
+  }
+});
+
+test("unpairing or stopping with pending or timed lyrics does not publish an intermediate absent snapshot", async () => {
+  for (const state of ["pending", "timed"] as const) {
+    for (const action of ["unpair", "stop"] as const) {
+      let emitLyrics:
+        Parameters<LyricFeedConnectionFactory>[0]["onEvent"] | undefined;
+      const boundary = createRoonBoundary(
+        "output-speaker-system",
+        unusedArtworkFiles(),
+        () => new Date("2026-08-15T19:20:00Z"),
+        (options) => {
+          options.onConnected();
+          emitLyrics = options.onEvent;
+          return { reportViewed: () => undefined, stop: () => undefined };
+        },
+      );
+      const zone: RoonZone = {
+        zone_id: "zone-living-room",
+        display_name: "Living Room",
+        state: "playing",
+        outputs: [
+          {
+            output_id: "output-speaker-system",
+            display_name: "Speaker System",
+          },
+        ],
+        now_playing: {
+          seek_position: 1,
+          length: 120,
+          three_line: { line1: "Track A", line2: "Artist", line3: "Album" },
+        },
+      };
+
+      try {
+        boundary.extensionOptions().core_paired(boundary.core());
+        boundary.emitZones("Subscribed", { zones: [zone] });
+        if (state === "timed") {
+          emitLyrics?.(
+            {
+              zone_id: zone.zone_id,
+              key: "track-a-key",
+              lrc: "[00:01.00]First",
+            },
+            trackedNowPlaying(zone)?.nowPlayingIdentity,
+          );
+          assert.deepEqual(boundary.currentSnapshot().lyrics, {
+            cues: [{ atSeconds: 1, text: "First" }],
+          });
+        } else {
+          assert.equal(boundary.currentSnapshot().lyrics, "pending");
+        }
+
+        const countBeforeTeardown = boundary.snapshots.length;
+        if (action === "unpair") {
+          boundary.extensionOptions().core_unpaired(boundary.core());
+          const emitted = boundary.snapshots.slice(countBeforeTeardown);
+          assert.equal(emitted.length, 1);
+          assert.equal(emitted[0]?.availability, "disconnected");
+          assert.equal(emitted[0]?.lyrics, null);
+
+          const coreWithoutLyricFeed: RoonCore = {
+            core_id: "core-2",
+            services: boundary.core().services,
+          };
+          boundary.extensionOptions().core_paired(coreWithoutLyricFeed);
+          boundary.emitZones("Subscribed", { zones: [zone] });
+          assert.equal(boundary.currentSnapshot().lyrics, "absent");
+        } else {
+          await boundary.stop();
+          assert.equal(boundary.snapshots.length, countBeforeTeardown);
+        }
+      } finally {
+        if (action !== "stop") {
+          await boundary.stop();
+        }
+      }
+    }
+  }
+});

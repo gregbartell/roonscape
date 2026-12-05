@@ -30,7 +30,7 @@ pub struct PlaybackSnapshot {
     pub now_playing: Option<NowPlaying>,
     pub timing: Option<Timing>,
     pub artwork: Option<ArtworkReference>,
-    pub lyrics: Option<SynchronizedLyrics>,
+    pub lyrics: Option<LyricState>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -94,6 +94,24 @@ pub struct ArtworkReference {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum LyricState {
+    Pending,
+    Absent,
+    #[serde(untagged)]
+    Timed(SynchronizedLyrics),
+}
+
+impl PlaybackSnapshot {
+    pub fn timed_lyrics(&self) -> Option<&SynchronizedLyrics> {
+        match &self.lyrics {
+            Some(LyricState::Timed(timeline)) => Some(timeline),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SynchronizedLyrics {
     pub cues: Vec<LyricCue>,
@@ -150,7 +168,7 @@ pub fn parse_snapshot(contents: &str) -> Result<PlaybackSnapshot, SnapshotError>
 }
 
 fn validate_lyrics(snapshot: &PlaybackSnapshot) -> Result<(), SnapshotError> {
-    let Some(lyrics) = &snapshot.lyrics else {
+    let Some(lyrics) = snapshot.timed_lyrics() else {
         return Ok(());
     };
     if lyrics

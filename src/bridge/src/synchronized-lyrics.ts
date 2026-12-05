@@ -69,7 +69,9 @@ export function parseSynchronizedLyrics(
     }
   }
 
-  if (cuesByTimestamp.size === 0) {
+  if (
+    ![...cuesByTimestamp.values()].some((cue) => cue.text.trim().length > 0)
+  ) {
     return null;
   }
   return {

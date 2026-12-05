@@ -2459,6 +2459,105 @@ fn identity_name_changes_keep_the_lyric_reel_visible(
     }
 }
 
+fn confirmed_absence_exits_from_inherited_artwork_geometry(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let outgoing = fixture("lyrics-reel-lift-tour-paused");
+    for animated in [true, false] {
+        for (side, confirmation_delay) in [
+            (LayoutFlip::ArtworkLeft, 0),
+            (LayoutFlip::ArtworkLeft, 700),
+            (LayoutFlip::ArtworkRight, 0),
+            (LayoutFlip::ArtworkRight, 700),
+        ] {
+            let mut incoming = fixture("playing");
+            let Presentation::NowPlaying(value) = &mut incoming else {
+                panic!("Now Playing");
+            };
+            value.title = Some("Incoming track".into());
+            value.layout_flip = side;
+            assert!(value.lyrics_known);
+            let confirmed = incoming.clone();
+            if confirmation_delay > 0 {
+                let Presentation::NowPlaying(value) = &mut incoming else {
+                    unreachable!();
+                };
+                value.lyrics_known = false;
+            }
+            let mut prepare = |presentation: &Presentation| {
+                prepare_identity_transition(preparation, repository, presentation)
+            };
+            let mut view = dynamic_view(prepare(&outgoing), 1);
+            let width =
+                |scene: &Scene<'_>| scene.graphics.last().unwrap().geometry.artwork_bounds.width;
+            let expected_ordinary =
+                width(&dynamic_view(prepare(&confirmed), 1).render(ms(0), false));
+            let compact = width(&view.render(ms(0), animated));
+            close(width(&view.render(ms(11_000), animated)), compact);
+            assert_eq!(view.wakeup(), None);
+
+            view.begin_departure(&incoming, ms(12_000), animated);
+            let reveal = view.reveal_at(ms(12_000), animated);
+            view.replace(prepare(&incoming), &incoming, 2, reveal, animated);
+            let at_replacement = view.render(reveal, animated);
+
+            if !animated {
+                if confirmation_delay == 0 {
+                    close(width(&at_replacement), expected_ordinary);
+                    assert!(expected_ordinary > compact);
+                    assert!(!view.active(reveal));
+                    assert_eq!(view.wakeup(), None);
+                    close(
+                        expected_ordinary,
+                        width(&view.render(reveal + ms(900), false)),
+                    );
+                } else {
+                    let deadline = reveal + ms(3_000);
+                    close(width(&at_replacement), compact);
+                    assert!(!view.active(reveal));
+                    assert_eq!(view.wakeup(), Some(deadline));
+                    let start = reveal + ms(confirmation_delay);
+                    close(width(&view.render(start, false)), compact);
+                    assert_eq!(view.wakeup(), Some(deadline));
+                    view.update(&confirmed, 3);
+                    let snapped = width(&view.render(start, false));
+                    close(snapped, expected_ordinary);
+                    assert!(snapped > compact);
+                    assert!(!view.active(start));
+                    assert_eq!(view.wakeup(), None);
+                    close(snapped, width(&view.render(start + ms(900), false)));
+                }
+                continue;
+            }
+
+            if side == LayoutFlip::ArtworkLeft {
+                close(width(&at_replacement), compact);
+            }
+            let start = reveal + ms(confirmation_delay);
+            if confirmation_delay == 0 {
+                assert_eq!(view.wakeup(), None);
+            } else {
+                let deadline = reveal + ms(3_000);
+                assert_eq!(view.wakeup(), Some(deadline));
+                close(width(&view.render(reveal + ms(1), true)), compact);
+                close(width(&view.render(start, true)), compact);
+                assert_eq!(view.wakeup(), Some(deadline));
+                view.update(&confirmed, 3);
+                view.render(start, true);
+                assert_eq!(view.wakeup(), None);
+            }
+            let during_reveal = width(&view.render(start + ms(112), true));
+            let halfway = width(&view.render(start + ms(290), true));
+            let ordinary = width(&view.render(start + ms(580), true));
+            assert!(compact < during_reveal && during_reveal < halfway && halfway < ordinary);
+            close(ordinary, expected_ordinary);
+            close(ordinary, width(&view.render(start + ms(900), true)));
+            assert_eq!(view.wakeup(), None);
+        }
+    }
+}
+
 fn replacement_during_discovery_keeps_compact_geometry_until_its_own_deadline(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
@@ -2483,7 +2582,7 @@ fn replacement_during_discovery_keeps_compact_geometry_until_its_own_deadline(
             artwork_width(&view.render(ms(2225), animated)),
             compact_artwork_width,
         );
-        assert_eq!(view.wakeup(), Some(ms(6225)));
+        assert_eq!(view.wakeup(), Some(ms(4225)));
 
         let mut third = second.clone();
         let Presentation::NowPlaying(value) = &mut third else {
@@ -2493,22 +2592,18 @@ fn replacement_during_discovery_keeps_compact_geometry_until_its_own_deadline(
         if !animated {
             value.layout_flip = LayoutFlip::ArtworkRight;
         }
-        view.begin_departure(&third, ms(6200), animated);
+        view.begin_departure(&third, ms(4200), animated);
         view.observe_lyric_preparation(&third, true);
         close(
-            artwork_width(&view.render(ms(6325), animated)),
+            artwork_width(&view.render(ms(4325), animated)),
             compact_artwork_width,
         );
-        view.replace(prepare(&third), &third, 3, ms(6425), animated);
+        view.replace(prepare(&third), &third, 3, ms(4425), animated);
         view.observe_lyric_preparation(&third, false);
-        view.render(ms(6425), animated);
-        let width = artwork_width(&view.render(ms(11_424), animated));
-        if animated {
-            close(width, compact_artwork_width);
-            assert_eq!(view.wakeup(), Some(ms(11_425)));
-        } else {
-            assert!(width > compact_artwork_width);
-        }
+        view.render(ms(4425), animated);
+        let width = artwork_width(&view.render(ms(7_424), animated));
+        close(width, compact_artwork_width);
+        assert_eq!(view.wakeup(), Some(ms(7_425)));
     }
 }
 
@@ -2528,6 +2623,7 @@ fn reduced_animation_same_side_discovery_uses_exact_reveal_deadline(
     let Presentation::NowPlaying(value) = &mut second else {
         panic!("Now Playing");
     };
+    assert!(!value.lyrics_known);
     value.title = Some("Second track".into());
     view.begin_departure(&second, ms(1_000), false);
     assert!(view.departure_complete(ms(1_000), false));
@@ -2538,7 +2634,7 @@ fn reduced_animation_same_side_discovery_uses_exact_reveal_deadline(
         artwork_width(&view.render(ms(1_000), false)),
         compact_artwork_width,
     );
-    assert_eq!(view.wakeup(), Some(ms(6_000)));
+    assert_eq!(view.wakeup(), Some(ms(4_000)));
     assert!(!view.active(ms(1_000)));
 
     let mut third = second.clone();
@@ -2546,30 +2642,27 @@ fn reduced_animation_same_side_discovery_uses_exact_reveal_deadline(
         panic!("Now Playing");
     };
     value.title = Some("Third track".into());
-    view.begin_departure(&third, ms(5_900), false);
+    view.begin_departure(&third, ms(3_900), false);
     view.observe_lyric_preparation(&third, true);
-    assert!(view.departure_complete(ms(5_900), false));
-    let third_reveal = view.reveal_at(ms(5_950), false);
-    assert_eq!(third_reveal, ms(5_950));
+    assert!(view.departure_complete(ms(3_900), false));
+    let third_reveal = view.reveal_at(ms(3_950), false);
+    assert_eq!(third_reveal, ms(3_950));
     view.replace(prepare(&third), &third, 3, third_reveal, false);
     view.observe_lyric_preparation(&third, false);
     close(
-        artwork_width(&view.render(ms(5_950), false)),
+        artwork_width(&view.render(ms(3_950), false)),
         compact_artwork_width,
     );
+    assert_eq!(view.wakeup(), Some(ms(6_950)));
+    close(
+        artwork_width(&view.render(ms(6_949), false)),
+        compact_artwork_width,
+    );
+    assert_eq!(view.wakeup(), Some(ms(6_950)));
+    assert!(artwork_width(&view.render(ms(6_950), false)) > compact_artwork_width);
+    assert!(!view.active(ms(6_950)));
     assert_eq!(view.wakeup(), Some(ms(10_000)));
-    close(
-        artwork_width(&view.render(ms(10_000), false)),
-        compact_artwork_width,
-    );
-    assert_eq!(view.wakeup(), Some(ms(10_950)));
-    close(
-        artwork_width(&view.render(ms(10_949), false)),
-        compact_artwork_width,
-    );
-    assert_eq!(view.wakeup(), Some(ms(10_950)));
-    assert!(artwork_width(&view.render(ms(10_950), false)) > compact_artwork_width);
-    assert!(!view.active(ms(10_950)));
+    assert!(artwork_width(&view.render(ms(10_000), false)) > compact_artwork_width);
     assert_eq!(view.wakeup(), None);
 }
 
@@ -2619,7 +2712,7 @@ fn grouping_keeps_the_lyric_reel_during_discovery_grace(
     for time in [1_225, 1_337, 1_450, 4_000] {
         assert_eq!(reel_sprites(&view.render(ms(time), true)), handoff);
     }
-    assert_eq!(view.wakeup(), Some(ms(6_225)));
+    assert_eq!(view.wakeup(), Some(ms(4_225)));
     view.install(
         prepare_identity_transition(preparation, repository, &restored),
         ms(4_001),
@@ -2642,9 +2735,9 @@ fn grouping_keeps_the_lyric_reel_during_discovery_grace(
         ms(5_225),
         true,
     );
-    assert_eq!(reel_sprites(&view.render(ms(10_224), true)), handoff);
-    assert_eq!(view.wakeup(), Some(ms(10_225)));
-    view.render(ms(10_225), true);
+    assert_eq!(reel_sprites(&view.render(ms(8_224), true)), handoff);
+    assert_eq!(view.wakeup(), Some(ms(8_225)));
+    view.render(ms(8_225), true);
     assert!(reel_sprites(&view.render(ms(11_225), true)).is_empty());
 }
 
@@ -3534,6 +3627,7 @@ fn main() {
     identity_row_fades_before_lowering_the_footer(&mut preparation, repository);
     identity_name_changes_keep_the_lyric_reel_visible(&mut preparation, repository);
     a_rename_continues_an_active_lyric_reveal(&mut preparation, repository);
+    confirmed_absence_exits_from_inherited_artwork_geometry(&mut preparation, repository);
     replacement_during_discovery_keeps_compact_geometry_until_its_own_deadline(
         &mut preparation,
         repository,

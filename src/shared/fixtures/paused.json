@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "revision": 8,
   "availability": "available",
   "playback": "paused",
@@ -19,7 +19,7 @@
     "revision": 3,
     "path": "src/shared/fixtures/artwork/playing.jpg"
   },
-  "lyrics": null,
+  "lyrics": "pending",
   "timing": {
     "position": {
       "seconds": 171,

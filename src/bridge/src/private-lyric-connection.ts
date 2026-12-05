@@ -96,6 +96,8 @@ export function createPrivateLyricFeedConnection(
     expectedCoreId,
     onEvent,
     onDisconnect,
+    onConnected,
+    onZoneStopped,
   }: Parameters<LyricFeedConnectionFactory>[0],
   createServices: CreatePrivateRoonServices = createPrivateRoonServices,
   bridgeCapture?: BridgeCapture,
@@ -132,7 +134,14 @@ export function createPrivateLyricFeedConnection(
       core = pairedCore;
       pairedCore.services.RoonApiTransport.subscribe_zones(
         (response, event) => {
+          if (disconnected || stopped || core !== pairedCore) return;
+          if (response === "Unsubscribed") {
+            socket?.transport.close();
+            disconnect();
+            return;
+          }
           if (response === "Subscribed") {
+            onConnected();
             zones.clear();
             for (const zone of event.zones ?? []) {
               zones.set(zone.zone_id, zone);
@@ -142,12 +151,14 @@ export function createPrivateLyricFeedConnection(
           if (response === "Changed") {
             for (const zoneId of event.zones_removed ?? []) {
               zones.delete(zoneId);
+              onZoneStopped(zoneId);
             }
             for (const zone of [
               ...(event.zones_added ?? []),
               ...(event.zones_changed ?? []),
             ]) {
               zones.set(zone.zone_id, zone);
+              if (zone.state === "stopped") onZoneStopped(zone.zone_id);
             }
             return;
           }
@@ -156,12 +167,12 @@ export function createPrivateLyricFeedConnection(
               typeof event.zone_id === "string"
                 ? zones.get(event.zone_id)
                 : undefined;
-            onEvent(
-              event,
-              zone === undefined
-                ? null
-                : (trackedNowPlaying(zone)?.nowPlayingIdentity ?? null),
-            );
+            if (zone !== undefined) {
+              onEvent(
+                event,
+                trackedNowPlaying(zone)?.nowPlayingIdentity ?? null,
+              );
+            }
           }
         },
       );

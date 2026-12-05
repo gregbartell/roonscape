@@ -554,7 +554,7 @@ impl TimingContinuity {
         let progress_depends_on_estimated = timing.position_seconds.is_some()
             && timing.duration_seconds.is_some()
             && (reported_position(snapshot).is_none() || reported_duration(snapshot).is_none());
-        let lyrics_depend_on_estimated = snapshot.lyrics.is_some()
+        let lyrics_depend_on_estimated = snapshot.timed_lyrics().is_some()
             && timing.position_seconds.is_some()
             && reported_position(snapshot).is_none();
         progress_depends_on_estimated || lyrics_depend_on_estimated
@@ -1104,7 +1104,7 @@ fn inactivity_condition(snapshot: &PlaybackSnapshot) -> Option<InactivityConditi
 
 fn disconnected_snapshot(revision: u64) -> PlaybackSnapshot {
     PlaybackSnapshot {
-        schema_version: 4,
+        schema_version: 5,
         revision,
         availability: RoonAvailability::Disconnected,
         playback: None,
@@ -1240,8 +1240,7 @@ fn presentation_from_snapshot_with_timing(
     let now_playing = snapshot.now_playing.as_ref();
     let lyric_presentation = timing.position_seconds.and_then(|position_seconds| {
         snapshot
-            .lyrics
-            .as_ref()
+            .timed_lyrics()
             .and_then(|lyrics| lyric_presentation(lyrics, position_seconds))
     });
     let now_playing = NowPlayingPresentation {
@@ -1275,7 +1274,10 @@ fn presentation_from_snapshot_with_timing(
             .as_ref()
             .map(|artwork| artwork.path.clone()),
         lyrics: lyric_presentation.map(Box::new),
-        lyrics_known: snapshot.lyrics.is_some(),
+        lyrics_known: matches!(
+            snapshot.lyrics,
+            Some(crate::LyricState::Timed(_) | crate::LyricState::Absent)
+        ),
     };
     if !now_playing.has_usable_metadata() && now_playing.artwork_path.is_none() {
         return Ok(Presentation::StatusScreen(trackless_status_screen(

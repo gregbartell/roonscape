@@ -555,6 +555,19 @@ that reveals the artwork:
   most 100 ms of additional preparation delay before the coordinated reveal.
   Preparation may overlap departure; the incoming fade duration is separate.
 
+When a track replaces another in the Lyrics Layout, inherit the artwork size
+and metadata geometry visible at replacement. Clear the outgoing Lyric Reel
+unless the same timeline stays visible on the same Layout Flip side.
+Confirmed absence of synchronized lyrics or a known long instrumental opening
+starts the 580 ms transition to the ordinary Now Playing Screen immediately,
+overlapping the 225 ms incoming reveal. While the Lyric Feed observation is
+pending, show incoming artwork and the compact Title/Artist masthead with an
+empty lyric area for up to three monotonic seconds. A confirmed absence during
+this grace starts the exit immediately. Timed Cues select the layout for the
+current playback position, including when they arrive after an exit. Each new
+track gets its own lyric-discovery deadline, independent of the five-second
+Estimated Timing grace. Pausing preserves the deadline.
+
 During preparation, lyrics, progress, Status Indicator, and ongoing animations
 continue normally. Superseded artwork must not make its first appearance after
 a newer destination is selected.

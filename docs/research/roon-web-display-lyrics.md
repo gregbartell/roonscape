@@ -85,8 +85,7 @@ retrieval method or lyric-key schema.
 }
 ```
 
-The placeholders describe types: absent lyric keys and LRC values are JSON
-`null`, not the string `"null"`. Synchronized lyric payloads contain a complete
+The placeholders describe field types. A supplied empty value is JSON `null`. Synchronized lyric payloads contain a complete
 timeline, including possible blank timed lines, rather than individual streamed
 cues.
 
@@ -95,6 +94,12 @@ cues.
 | Synchronized lyrics | Non-null | Timestamped string |
 | Untimed lyrics | Non-null | `null` |
 | No lyrics | `null` | `null` |
+| Stopped zone | Omitted | `null` |
+
+**Observed:** On sampled track changes, lyric continuations arrived within
+0 to 1 seconds. No sampled track upgraded from a null LRC to timed lyrics
+during playback. This limited sample establishes neither a delivery deadline
+nor a guarantee about later updates.
 
 **Inferred:** A non-null key with null LRC may indicate untimed lyrics. The
 sample is too narrow to make that a reliable classification rule. Provider
