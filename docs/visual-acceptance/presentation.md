@@ -33,6 +33,11 @@ diagnostics in `capture.log` to a unique `presentation.*` directory beneath
 `--output`. Failure or cancellation retains completed images and cleans owned
 runtime resources.
 
+For one-off review states outside the maintained Fixture Scenarios, drive the
+Renderer headlessly through
+[`native-session.mjs`](../../scripts/native-session.mjs) rather than adding
+permanent CLI flags or environment variables solely for captures.
+
 Settled screenshots cannot establish motion quality, distance readability,
 physical display brightness/color, OLED behavior over time, or personal
 aesthetic preference. Human review is required when those judgments matter.

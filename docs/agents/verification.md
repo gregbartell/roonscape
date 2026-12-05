@@ -31,10 +31,11 @@ the guidance in this section.
 
 Before finishing potentially performance-affecting Renderer work, run the
 [Renderer resource comparison](renderer-resource-comparison.md) with explicitly
-selected baseline and candidate sources. Reuse valid evidence while it covers
-the final change and conditions. This is separate from correctness/presentation
-verification; measured increases are advisory. Do not make unmeasured
-optimization claims.
+selected baseline and candidate sources. Reserve fresh comparisons for the
+acceptance candidate or repairs that can change rendering or frame-scheduling
+cost, and reuse valid evidence while it covers the final change and conditions.
+This is separate from correctness/presentation verification; measured increases
+are advisory. Do not make unmeasured optimization claims.
 
 Run applicable final verification when the change is ready. Reuse successful
 results while they cover the final change and relevant environment. Rerun when
@@ -157,9 +158,10 @@ Actions artifacts with seven-day retention.
 Visually assess affected presentation behavior using the
 [presentation review guide](../visual-acceptance/presentation.md) for capture
 scopes and comparisons. Generate captures that support this assessment or a
-specific automated assertion. Successful capture generation alone does not
-establish visual correctness; do not generate extra artifacts merely to show
-that verification ran.
+specific automated assertion, and regenerate them after a repair only when the
+change can affect the depicted settled state. Successful capture generation
+alone does not establish visual correctness; do not generate extra artifacts
+merely to show that verification ran.
 
 ## Explicit physical presentation acceptance
 

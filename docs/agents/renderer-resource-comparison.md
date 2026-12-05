@@ -2,9 +2,10 @@
 
 Run `npm run compare:renderer` before finishing potentially
 performance-affecting Renderer work. Select the baseline and candidate sources
-explicitly. Reuse a comparison while its source, build, workload, and execution
-conditions still cover the final change; a comparison is not required after
-every edit.
+explicitly. Reserve fresh comparisons for the acceptance candidate or repairs
+that can change rendering or frame-scheduling cost, and reuse a comparison
+while its source, build, workload, and execution conditions still cover the
+final change.
 
 ## Run a comparison
 

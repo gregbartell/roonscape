@@ -23,9 +23,10 @@ diagnose` directly. If Node itself is unavailable, select `.node-version` first.
 
 ## Subprocess permissions and host provisioning
 
+Run commands normally in unrestricted sessions without requesting escalation.
 Before probing tools, `dev:diagnose` checks that a child Node process runs and
-returns expected stdout and stderr. If that probe fails, tool prerequisites
-were not assessed. Follow
+returns expected stdout and stderr. If that probe fails in a restricted
+sandbox, tool prerequisites were not assessed: follow
 [Agent execution permissions](verification.md#agent-execution-permissions) to
 request the execution permissions required for subprocess IPC before
 interpreting tool or font failures.
@@ -68,9 +69,8 @@ do not block preparation, automated checks, or packaged-fallback captures.
   capture control uses Unix sockets); an explicit `XDG_RUNTIME_DIR` must also
   be usable.
 - Command scratch and diagnostics default to `/var/tmp/roonscape` (override
-  with `ROONSCAPE_SCRATCH_DIR`, keeping the path short because tests also place
-  temporary runtime directories and Unix sockets under it). Scripts create it
-  when missing; grant write access in sandboxed environments.
+  with `ROONSCAPE_SCRATCH_DIR`). Scripts create it when missing; grant write
+  access in sandboxed environments.
 - Read-only probes cannot prove free disk space, socket-binding permission, or
   Xvfb startup. Run the relevant verification command under the intended
   permissions to confirm those.
