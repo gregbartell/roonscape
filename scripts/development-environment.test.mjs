@@ -5,6 +5,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -12,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import test from "node:test";
 import { createScratchDirectorySync } from "./scratch-root.mjs";
 import { findExecutable } from "./native-test-environment.mjs";
@@ -106,16 +107,14 @@ for (const [failure, body, message] of [
   });
 }
 
-function environment(context) {
-  const root = createScratchDirectorySync("task.");
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const directory of [
-    "scripts",
-    "bin",
-    "personal",
-    "runtime",
-    "evidence",
-  ]) {
+function environment(context, scratchEnvironment = process.env) {
+  const root = createScratchDirectorySync("task.", scratchEnvironment);
+  const runtime = mkdtempSync(path.join(tmpdir(), "rs-dev."));
+  context.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(runtime, { recursive: true, force: true });
+  });
+  for (const directory of ["scripts", "bin", "personal", "evidence"]) {
     mkdirSync(path.join(root, directory));
   }
   for (const file of [
@@ -196,7 +195,7 @@ function environment(context) {
     PATH: path.join(root, "bin"),
     HOME: path.join(root, "personal"),
     XDG_CONFIG_HOME: path.join(root, "personal"),
-    TMPDIR: path.join(root, "runtime"),
+    TMPDIR: runtime,
   };
   return {
     root,
@@ -316,6 +315,19 @@ test("diagnosis accepts a creatable evidence directory without creating it", (co
   const result = fixture.run("diagnose", ["--evidence", evidence]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.ok(!existsSync(path.join(fixture.root, "new")));
+});
+
+test("diagnosis succeeds when ROONSCAPE_SCRATCH_DIR is long", (context) => {
+  const outer = createScratchDirectorySync("task.");
+  context.after(() => rmSync(outer, { recursive: true, force: true }));
+  const longScratch = path.join(outer, "a".repeat(60), "b".repeat(60));
+  const fixture = environment(context, {
+    ...process.env,
+    ROONSCAPE_SCRATCH_DIR: longScratch,
+  });
+  const result = fixture.run("diagnose");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /Automated checks: ready/);
 });
 
 test("preparation reports failed downloads and does not continue installation", (context) => {
