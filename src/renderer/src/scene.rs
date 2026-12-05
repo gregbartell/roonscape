@@ -21,6 +21,7 @@ pub(crate) struct Foreground<'a> {
     pub status: PresentationStatus,
     pub status_opacity: f32,
     pub timing_opacity: f32,
+    pub timing_lowering: f32,
     pub persistent_progress: bool,
     pub lyrics: Option<&'a LyricFrame>,
 }
@@ -136,8 +137,15 @@ fn now_playing<'window>(
     }
     tag(scene, status_start, Field::Status);
     let metadata_bottom = draw_metadata(scene, content, layout, progress, frame, clip);
+    let amount = composition_geometry(progress) as f32;
+    let identity = if amount >= 0.5 {
+        &content.lyric_identity
+    } else {
+        &content.ordinary_identity
+    };
+    let identity_y = layout.footer_anchor.bottom_viewport_y_px as f32 - identity.height;
+    let timing_offset = (identity.height + layout.footer_gap_px as f32) * frame.timing_lowering;
     if let (Some(reel), Some(lyrics)) = (&content.reel, frame.lyrics) {
-        let amount = composition_geometry(progress) as f32;
         let travel =
             (1.0 - amount) * (reel.bottom - reel.top + 2.0 * layout.typography.lyric_cue_px as f32);
         let settled_metadata_bottom = content
@@ -153,23 +161,17 @@ fn now_playing<'window>(
             .fold(0.0, f32::max);
         let clearance = (reel.top - settled_metadata_bottom).max(0.0);
         let top = (reel.top + travel).max(metadata_bottom + clearance);
+        let bottom = reel.bottom + timing_offset;
         draw_reel(
             scene,
             reel,
             lyrics,
-            Rect::new(rail, top, reel.width, (reel.bottom - top).max(0.0)),
+            Rect::new(rail, top, reel.width, (bottom - top).max(0.0)),
             travel,
             frame.palette,
             frame.opacity,
         );
     }
-    let amount = composition_geometry(progress) as f32;
-    let identity = if amount >= 0.5 {
-        &content.lyric_identity
-    } else {
-        &content.ordinary_identity
-    };
-    let identity_y = layout.footer_anchor.bottom_viewport_y_px as f32 - identity.height;
     let mix = |a: f32, b: f32| a + (b - a) * amount;
     for (index, text) in identity.text.iter().enumerate() {
         let start = scene.sprites.len();
@@ -213,7 +215,7 @@ fn now_playing<'window>(
         tag(scene, start, Field::Separator);
     }
     let timing_height = layout.timing_height_px() as f32;
-    let timing_y = identity_y - layout.footer_gap_px as f32 - timing_height;
+    let timing_y = identity_y - layout.footer_gap_px as f32 - timing_height + timing_offset;
     let opacity = frame.opacity * frame.timing_opacity;
     if let Some(progress) = &presentation.progress {
         let opacity = if frame.persistent_progress {
@@ -628,11 +630,12 @@ fn draw_reel<'window>(
     if clip.height <= 0.0 {
         return;
     }
+    let clip_bottom = clip.y + clip.height;
     for ((cue, prepared), top) in cues.into_iter().zip(tops) {
         let y = reel.top + travel + reel.primary_y + (top - anchor) as f32;
         if cue.opacity <= 0.0
             || cue.text.trim().is_empty()
-            || y >= reel.bottom
+            || y >= clip_bottom
             || y + prepared.height < clip.y
         {
             continue;

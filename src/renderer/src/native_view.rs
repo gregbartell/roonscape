@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    Availability, IdentityRowVisibility, NowPlayingIdentityRow, NowPlayingLayout,
-    NowPlayingOrientation, Presentation, PresentationActivity, PresentationBehavior,
-    PresentationPalette, PresentationStatus, PresentationStatusSymbol, ReplacementFade,
+    IdentityNames, IdentityRowVisibility, NowPlayingIdentityRow, NowPlayingLayout,
+    NowPlayingOrientation, NowPlayingPresentation, Presentation, PresentationActivity,
+    PresentationBehavior, PresentationPalette, PresentationStatus, PresentationStatusSymbol,
+    ReplacementFade,
 };
 
 use crate::lyric_motion::LyricMotion;
@@ -174,6 +175,7 @@ struct Reveal<'window> {
     previous_composition: f64,
     started: Duration,
     full_field: bool,
+    identity_enters: bool,
     same_art: bool,
     whole_foreground: bool,
 }
@@ -263,6 +265,12 @@ impl<'window> NativeView<'window> {
     }
 
     pub fn begin_departure(&mut self, destination: &Presentation, now: Duration, animated: bool) {
+        if let (Presentation::NowPlaying(_), Presentation::NowPlaying(value), true) =
+            (&self.latest, destination, animated)
+        {
+            self.identity_row
+                .observe_live_names(now, identity_names(value));
+        }
         let whole_foreground = self.fades_whole_foreground(destination);
         if whole_foreground && !animated {
             return;
@@ -342,6 +350,11 @@ impl<'window> NativeView<'window> {
                 &prepared.presentation,
             );
         let mut incoming = Self::with_identity_row(prepared, revision, self.identity_row.clone());
+        if !now_playing_replacement {
+            incoming.observe_full_field();
+        }
+        let identity_enters = incoming.identity_row.entry_pending()
+            && matches!(presentation, Presentation::NowPlaying(_));
         if matches!(presentation, Presentation::FullField(_)) {
             incoming.orientation = self.orientation;
         }
@@ -361,8 +374,9 @@ impl<'window> NativeView<'window> {
             }
         }
         if now_playing_replacement && !whole_foreground {
-            incoming.fields =
-                std::mem::replace(&mut self.fields, SelectiveForeground::new(presentation));
+            incoming
+                .fields
+                .inherit_for_replacement(&mut self.fields, identity_enters);
             incoming.fields.request(presentation, now, animated);
             incoming.fields.reflow();
             incoming.fields.reveal_prepared(presentation, now);
@@ -372,7 +386,7 @@ impl<'window> NativeView<'window> {
             && !now_playing_replacement
             && matches!(presentation, Presentation::NowPlaying(_))
         {
-            incoming.fields.reveal_all(now);
+            incoming.fields.reveal_non_identity(now);
         }
         incoming.latest = presentation.clone();
         if animated {
@@ -404,6 +418,7 @@ impl<'window> NativeView<'window> {
                 previous_composition,
                 started: now,
                 full_field: matches!(presentation, Presentation::FullField(_)),
+                identity_enters,
                 same_art,
                 whole_foreground,
             });
@@ -463,8 +478,8 @@ impl<'window> NativeView<'window> {
         self.revision = revision;
     }
 
-    pub fn observe_availability(&mut self, availability: Availability) {
-        self.identity_row.observe_availability(availability);
+    pub fn observe_full_field(&mut self) {
+        self.identity_row.observe_full_field();
     }
 
     pub fn render(&mut self, now: Duration, animated: bool) -> Scene<'window> {
@@ -526,6 +541,7 @@ impl<'window> NativeView<'window> {
         let mut weight = 1.0;
         let mut opacity = 1.0;
         let mut whole_foreground = false;
+        let mut identity_enters = false;
         if let Some(reveal) = &mut self.reveal {
             weight = phase(now, reveal.started, PHASE) as f32;
             if !reveal.same_art {
@@ -550,6 +566,7 @@ impl<'window> NativeView<'window> {
                 weight = 1.0;
             }
             whole_foreground = reveal.whole_foreground;
+            identity_enters = reveal.identity_enters;
             if now.saturating_sub(reveal.started)
                 >= if reveal.full_field { PHASE * 2 } else { PHASE }
             {
@@ -564,6 +581,7 @@ impl<'window> NativeView<'window> {
         );
         let artwork_reveal_weight = if whole_foreground { weight } else { 1.0 };
         if let Some(departure) = &self.departure {
+            identity_enters = false;
             opacity = departure.opacity * (1.0 - phase(now, departure.started, PHASE) as f32);
             whole_foreground = departure.whole_foreground;
             if whole_foreground
@@ -594,6 +612,19 @@ impl<'window> NativeView<'window> {
                 }
             }
         }
+        self.identity_visibility = match &presentation {
+            Presentation::NowPlaying(value) => {
+                let names = (self.departure.is_none()
+                    && self.fields.identity_is_visible(now)
+                    && (identity_enters || !whole_foreground || opacity == 1.0))
+                    .then(|| identity_names(value));
+                self.identity_row.update_visibility(now, animated, names)
+            }
+            Presentation::FullField(_) => {
+                self.observe_full_field();
+                IdentityRowVisibility::Visible
+            }
+        };
         scene::foreground(
             &mut scene,
             &self.prepared,
@@ -615,46 +646,27 @@ impl<'window> NativeView<'window> {
                     .as_ref()
                     .map_or(self.persistent_progress, |departure| departure.now_playing),
                 lyrics: Some(&lyric_frame),
+                timing_lowering: self.identity_visibility.lowered_fraction(),
             },
         );
-        match &presentation {
-            Presentation::NowPlaying(_) => {
-                let palette = self.palette(now);
-                self.fields
-                    .apply(&mut scene, &presentation, now, animated, palette);
-                let displayed_names = if self.departure.is_none() {
-                    self.fields.displayed_identity()
-                } else {
-                    None
-                };
-                self.identity_visibility =
-                    self.identity_row
-                        .visibility_at(now, animated, displayed_names);
-                let opacity = self.identity_visibility.opacity();
-                if opacity < 1.0 {
-                    for sprite in &mut scene.sprites {
-                        if matches!(
-                            sprite.field,
-                            Some(
-                                Field::OutputLabel
-                                    | Field::Output
-                                    | Field::ZoneLabel
-                                    | Field::Zone
-                                    | Field::Separator
-                            )
-                        ) {
-                            sprite.geometry.color.alpha *= opacity;
-                        }
+        if matches!(presentation, Presentation::NowPlaying(_)) {
+            let palette = self.palette(now);
+            self.fields
+                .apply(&mut scene, &presentation, now, animated, palette);
+            let opacity = self.identity_visibility.opacity();
+            if opacity < 1.0 {
+                for sprite in &mut scene.sprites {
+                    if sprite.field.is_some_and(Field::is_identity) {
+                        sprite.geometry.color.alpha *= opacity;
                     }
                 }
-            }
-            Presentation::FullField(_) => {
-                self.identity_visibility = IdentityRowVisibility::Visible;
             }
         }
         if whole_foreground && opacity < 1.0 {
             for sprite in &mut scene.sprites {
-                sprite.geometry.color.alpha *= opacity;
+                if !identity_enters || !sprite.field.is_some_and(Field::is_identity) {
+                    sprite.geometry.color.alpha *= opacity;
+                }
             }
         }
         if let Some(text) = &self.prepared.diagnostics {
@@ -675,10 +687,8 @@ impl<'window> NativeView<'window> {
     }
 
     pub fn active(&self, now: Duration) -> bool {
-        matches!(
-            self.identity_visibility,
-            IdentityRowVisibility::Fading { .. }
-        ) || self.departure.is_some()
+        self.identity_visibility.is_animating()
+            || self.departure.is_some()
             || self.reveal.is_some()
             || self.graphics.active()
             || self.fields.active()
@@ -727,6 +737,13 @@ impl<'window> NativeView<'window> {
                 .cues
                 .iter()
                 .any(|cue| !cue.text.trim().is_empty() && cue.opacity > 0.0)
+    }
+}
+
+fn identity_names(value: &NowPlayingPresentation) -> IdentityNames<&str> {
+    IdentityNames {
+        tracked_output: &value.tracked_output,
+        tracked_zone: &value.tracked_zone,
     }
 }
 

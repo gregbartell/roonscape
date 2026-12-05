@@ -698,8 +698,10 @@ impl Runtime<'_> {
                     };
                     if let Err(error) = result {
                         eprintln!("RoonScape Renderer: {error}");
-                    } else if let Some(view) = &mut self.view {
-                        view.observe_availability(availability);
+                    } else if availability != Availability::Available
+                        && let Some(view) = &mut self.view
+                    {
+                        view.observe_full_field();
                     }
                 }
                 SnapshotEvent::ConnectionChanged(connection) => {
@@ -709,7 +711,7 @@ impl Runtime<'_> {
                     if connection == ConnectionState::Disconnected {
                         self.state.disconnect(now);
                         if let Some(view) = &mut self.view {
-                            view.observe_availability(Availability::Disconnected);
+                            view.observe_full_field();
                         }
                     }
                 }

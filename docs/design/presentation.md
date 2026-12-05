@@ -178,8 +178,9 @@ Album follows Artist's origin displacement at its existing size while fading
 from the start of metadata movement. The entire Lyric Reel rolls upward from
 below its viewport on entry and downward on exit, with no additional cue or
 whole-reel fade. A shared upper clipping boundary keeps lyrics below visible
-moving metadata, including multiline bounds and glyph overhangs. The settled
-edge fades, footer clearance, and Primary Position remain unchanged.
+moving metadata, including multiline bounds and glyph overhangs. The edge
+fades keep their depths, the lower edge maintains its footer clearance, and
+the settled Primary Position remains fixed.
 Preparation starts three seconds before the first nonblank cue's timestamp,
 using only the available time when the track starts or the timeline arrives
 later. A cue at zero activates immediately, and cue arrival may overlap the
@@ -441,20 +442,35 @@ leave the orientation in place. A `null` dwell disables the swap. Full-field
 Presentations retain their centered layout, and Static Fixture Mode defaults
 to `ArtworkLeft`.
 
-The Now Playing identity row holds at full opacity for 10 seconds, then fades
-to zero over one second. The hold starts when Now Playing first appears after
-Renderer startup, when it returns after Disconnected, Output unavailable, or
-Pairing required, or when the displayed Tracked Output or Tracked Zone name
-changes. Each trigger starts a fresh hold at full row opacity. Brief outages
-count even if Now Playing returns before the unavailable presentation appears.
-Routine Now Playing Transitions with the same names, playback state changes,
-seeks, and Lyric Composition Transitions leave the hold or fade on its schedule.
+The `OUTPUT · ZONE` identity row enters Now Playing fully visible, with the
+timing slot raised. This starts a fresh 10-second hold on the first Now Playing
+after Renderer startup or on entry from any Full-field Presentation, including
+Idle and Starting without content. Brief outages count even when Now Playing
+returns before the unavailable presentation appears.
 
-The unified footer reserves the identity row's height at every opacity, keeping
-progress, indeterminate activity, and the Lyric Reel's lower fade boundary in
-place. Reduced animation hides the row in one step at the end of the hold.
-The Renderer wakes at the hold deadline and requests continuous frames for the
-row only during its fade. Static Fixture Mode keeps the row at full opacity.
+At the end of the hold, the identity row fades out over 400 ms. The timing
+slot then slides down over 350 ms with cubic ease-in-out until its bottom
+occupies the raised optical baseline previously used by the identity row.
+The entire slot moves in both ordinary Now Playing and the Synchronized Lyric
+Composition. It carries the progress bar and elapsed and remaining timestamps,
+or the Presentation Activity waveform and copy. Ordinary Title, Artist, and
+Album keep their vertical positions and fitting. The Lyric Reel's lower clip
+and bottom fade follow the progress bar top with the same lyric margin so
+more upcoming cues can appear. The Primary Position and cue fitting stay fixed.
+
+A live Tracked Output or Tracked Zone name change renews the hold. If the row is
+hidden, the timing slot slides up over 350 ms with cubic ease-in-out, then the
+identity row fades in over 350 ms. The 10-second hold begins once both names
+are fully visible. A name change during hiding reverses the current fade or
+slide from its current position. Timing movement and visible identity text
+never overlap. Routine Now Playing Transitions with the same names, playback
+state changes, seeks, and Lyric Composition Transitions preserve the identity
+row and timing motion.
+
+The Renderer schedules a wakeup at the end of the hold and requests continuous
+frames for the footer only during a fade or slide. Reduced animation changes
+directly between the raised visible and lowered hidden positions. Static
+Fixture Mode keeps the identity row visible and the timing slot raised.
 Full-field Presentations keep their applicable identities visible, subject to
 inactivity dimming.
 
@@ -499,15 +515,16 @@ it over 225 ms together with changed artwork and its background. Fields changing
 together share these phases. Identical artwork remains continuously visible.
 Incoming timing and lyric motion remain live throughout the reveal; track
 replacements retain the existing lyric fade without comparing lyric text.
-Entry from a Full-field Presentation retains its complete foreground fade.
+On entry from a Full-field Presentation, the identity row is visible from
+the first Now Playing frame, including when orientation flips. This is an
+exception to the coordinated incoming reveal described in the
+[layered compositing decision](../adr/0004-use-layered-compositing-for-now-playing-transitions.md).
 
 Smoothly reposition retained text over the reveal when new wrapping, fitting, or
 composition geometry changes its bounds. Move incoming text bounds with it so
 fields remain separated throughout the reveal. Interpolate visible foreground colors
 with the artwork palette, including during interrupted reveals, so retained
 content never exposes an abrupt palette switch.
-The [layered compositing decision](../adr/0004-use-layered-compositing-for-now-playing-transitions.md)
-records the architectural tradeoff supporting this behavior.
 
 The Renderer presents received content with fallbacks and adds no wait for
 missing content. The Bridge holds a pending Presentation Snapshot during artwork

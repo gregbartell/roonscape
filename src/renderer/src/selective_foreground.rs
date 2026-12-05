@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    IdentityNames, Presentation, PresentationPalette, PresentationStatus,
-    PresentationStatusEmphasis,
+    Presentation, PresentationPalette, PresentationStatus, PresentationStatusEmphasis,
 };
 
 use crate::qt_window::{Color, Field, Rect, Scene, Sprite};
@@ -140,11 +139,33 @@ impl<'window> SelectiveForeground<'window> {
         }
     }
 
-    pub fn reveal_all(&mut self, now: Duration) {
-        for state in &mut self.fields {
+    pub fn inherit_for_replacement(&mut self, outgoing: &mut Self, identity_enters: bool) {
+        for (incoming, outgoing) in self.fields.iter_mut().zip(&mut outgoing.fields) {
+            if !identity_enters || !incoming.field.is_identity() {
+                std::mem::swap(incoming, outgoing);
+            }
+        }
+    }
+
+    pub fn reveal_non_identity(&mut self, now: Duration) {
+        for state in self
+            .fields
+            .iter_mut()
+            .filter(|state| !state.field.is_identity())
+        {
             state.opacity = 0.0;
             state.reveal = Some((now, 0.0));
         }
+    }
+
+    pub fn identity_is_visible(&self, now: Duration) -> bool {
+        self.fields
+            .iter()
+            .filter(|state| state.field.is_identity())
+            .all(|state| {
+                state.departure.is_none()
+                    && state.reveal.is_none_or(|(start, _)| now >= start + PHASE)
+            })
     }
 
     pub fn departure_deadline(&self) -> Option<Duration> {
@@ -158,19 +179,6 @@ impl<'window> SelectiveForeground<'window> {
         for state in &mut self.fields {
             state.reflow = Reflow::Retained;
         }
-    }
-
-    pub fn displayed_identity(&self) -> Option<IdentityNames<&str>> {
-        let name = |field| {
-            self.fields.iter().find_map(|state| match &state.displayed {
-                FieldValue::Text(Some(name)) if state.field == field => Some(name.as_str()),
-                _ => None,
-            })
-        };
-        Some(IdentityNames {
-            tracked_output: name(Field::Output)?,
-            tracked_zone: name(Field::Zone)?,
-        })
     }
 
     /// The supplied scene contains only prepared content. A departure may finish

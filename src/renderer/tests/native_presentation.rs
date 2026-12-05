@@ -675,6 +675,7 @@ fn composition_keeps_shared_metadata_visible(
             status: value.status,
             status_opacity: 1.0,
             timing_opacity: 1.0,
+            timing_lowering: 0.0,
             persistent_progress: false,
             lyrics: Some(&frame),
         },
@@ -764,6 +765,7 @@ fn composition_preserves_clipped_title_at_motion_boundary(
                 status: value.status,
                 status_opacity: 1.0,
                 timing_opacity: 1.0,
+                timing_lowering: 0.0,
                 persistent_progress: false,
                 lyrics: Some(&frame),
             },
@@ -840,6 +842,7 @@ fn composition_reel_translation_and_clipping(
                     status: value.status,
                     status_opacity: 1.0,
                     timing_opacity: 1.0,
+                    timing_lowering: 0.0,
                     persistent_progress: false,
                     lyrics: Some(frame),
                 },
@@ -1050,6 +1053,7 @@ fn wrapping_words_do_not_collide_during_composition(
                 status: value.status,
                 status_opacity: 1.0,
                 timing_opacity: 1.0,
+                timing_lowering: 0.0,
                 persistent_progress: false,
                 lyrics: Some(&frame),
             },
@@ -1145,6 +1149,7 @@ fn partially_retained_words_follow_native_ellipsis(
             status: value.status,
             status_opacity: 1.0,
             timing_opacity: 1.0,
+            timing_lowering: 0.0,
             persistent_progress: false,
             lyrics: Some(&frame),
         },
@@ -2174,48 +2179,338 @@ fn identity_reflow_waits_for_invisible_replacement(
     }
 }
 
-fn identity_row_fades_without_moving_progress(
+fn identity_row_fades_before_lowering_the_footer(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
 ) {
-    let mut view = dynamic_view(
-        preparation
-            .prepare(
-                &fixture("paused"),
-                Viewport::new(1280, 720),
-                repository,
-                true,
-            )
-            .unwrap(),
-        1,
-    );
-    let progress_top = |scene: &Scene<'_>| {
-        scene
-            .sprites
-            .iter()
-            .find(|sprite| sprite.geometry.kind == SpriteKind::Progress)
-            .unwrap()
-            .geometry
-            .bounds
-            .y
+    let viewport = Viewport::new(1280, 720);
+    let presentation = fixture("paused");
+    let Presentation::NowPlaying(value) = &presentation else {
+        panic!("Now Playing");
     };
+    let layout = roonscape_renderer::NowPlayingLayout::for_presentation(value, viewport);
+    let prepared = preparation
+        .prepare(&presentation, viewport, repository, true)
+        .unwrap();
+    let PreparedContent::NowPlaying(content) = &prepared.content else {
+        panic!("Now Playing");
+    };
+    let travel = content.ordinary_identity.height + layout.footer_gap_px as f32;
+    let mut view = dynamic_view(prepared, 1);
     let first = view.render(ms(4_000), true);
     let top = progress_top(&first);
-    for (time, opacity, wakeup, active) in [
-        (13_999, 1.0, Some(ms(14_000)), false),
-        (14_000, 1.0, None, true),
-        (14_250, 0.75, None, true),
-        (14_500, 0.5, None, true),
-        (14_750, 0.25, None, true),
-        (15_000, 0.0, None, false),
-        (16_000, 0.0, None, false),
+    for (time, opacity, lowered, wakeup, active) in [
+        (13_999, 1.0, 0.0, Some(ms(14_000)), false),
+        (14_000, 1.0, 0.0, None, true),
+        (14_200, 0.5, 0.0, None, true),
+        (14_400, 0.0, 0.0, None, true),
+        (14_575, 0.0, 0.5, None, true),
+        (14_750, 0.0, 1.0, None, false),
+        (16_000, 0.0, 1.0, None, false),
     ] {
         let frame = view.render(ms(time), true);
-        close(progress_top(&frame), top);
+        close(progress_top(&frame), top + travel * lowered);
         assert_identity_alpha(&frame, opacity);
         assert_eq!(view.identity_wakeup(), wakeup);
         assert_eq!(view.active(ms(time)), active);
     }
+}
+
+fn progress_top(scene: &Scene<'_>) -> f32 {
+    scene
+        .sprites
+        .iter()
+        .find(|sprite| sprite.geometry.kind == SpriteKind::Progress)
+        .unwrap()
+        .geometry
+        .bounds
+        .y
+}
+
+fn lowered_timing_slot_respects_the_footer_anchor(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    use qt_window::Field;
+
+    for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
+        for scenario in [
+            "paused",
+            "indeterminate-progress",
+            "lyrics-reel-lift-tour-paused",
+        ] {
+            let presentation = fixture(scenario);
+            let Presentation::NowPlaying(value) = &presentation else {
+                panic!("Now Playing");
+            };
+            let layout = roonscape_renderer::NowPlayingLayout::for_presentation(value, viewport);
+            let prepared = preparation
+                .prepare(&presentation, viewport, repository, true)
+                .unwrap();
+            let PreparedContent::NowPlaying(content) = &prepared.content else {
+                panic!("Now Playing");
+            };
+            let identity = if value.lyrics.is_some() {
+                &content.lyric_identity
+            } else {
+                &content.ordinary_identity
+            };
+            let travel = identity.height + layout.footer_gap_px as f32;
+            let timing_height = layout.timing_height_px() as f32;
+            let anchor = layout.footer_anchor.bottom_viewport_y_px as f32;
+            let progress_height = (layout.progress_fill_height_px + layout.time_spacing_px) as f32
+                + content.time_height;
+            let mut view = dynamic_view(prepared, 1);
+            let raised = view.render(ms(0), false);
+            let lowered = view.render(ms(10_000), false);
+            assert_identity_alpha(&raised, 1.0);
+            assert_identity_alpha(&lowered, 0.0);
+            let timing_elements = if let Some(progress) = &value.progress {
+                let slot_bottom = progress_top(&lowered) + (timing_height + progress_height) / 2.0;
+                close(slot_bottom, anchor);
+                1 + progress.elapsed.chars().count() + progress.remaining.chars().count()
+            } else {
+                let activity = value.activity.as_ref().unwrap();
+                activity.waveform.reference_heights_percent.len() + 2
+            };
+            let timing = |scene: &Scene<'_>| {
+                scene
+                    .sprites
+                    .iter()
+                    .filter(|sprite| sprite.field.is_none() && sprite.geometry.fade_bottom == 0.0)
+                    .map(|sprite| sprite.geometry.bounds)
+                    .collect::<Vec<_>>()
+            };
+            let (raised_timing, lowered_timing) = (timing(&raised), timing(&lowered));
+            assert_eq!(
+                raised_timing.len(),
+                timing_elements,
+                "{scenario} at {viewport:?}"
+            );
+            assert_eq!(
+                lowered_timing.len(),
+                timing_elements,
+                "{scenario} at {viewport:?}"
+            );
+            assert!(anchor + 12.0 <= viewport.height_px as f32);
+            for (before, after) in raised_timing.iter().zip(lowered_timing) {
+                close(after.y - before.y, travel);
+                close(after.x, before.x);
+                close(after.width, before.width);
+                close(after.height, before.height);
+                assert!(after.y + after.height + 12.0 <= viewport.height_px as f32);
+            }
+            let metadata_y = |scene: &Scene<'_>| {
+                scene
+                    .sprites
+                    .iter()
+                    .filter(|sprite| {
+                        matches!(
+                            sprite.field,
+                            Some(Field::Title | Field::Artist | Field::Album)
+                        )
+                    })
+                    .map(|sprite| sprite.geometry.bounds.y)
+                    .collect::<Vec<_>>()
+            };
+            assert!(!metadata_y(&raised).is_empty());
+            assert_eq!(metadata_y(&raised), metadata_y(&lowered));
+        }
+    }
+}
+
+fn lyric_reel_expands_below_its_fixed_primary_position(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let Presentation::NowPlaying(paused) = fixture("paused") else {
+        panic!("Now Playing");
+    };
+    let mut presentation = fixture("lyrics-reel-capacity");
+    let Presentation::NowPlaying(value) = &mut presentation else {
+        panic!("Now Playing");
+    };
+    value.status = paused.status;
+    let prepared = preparation
+        .prepare(&presentation, Viewport::new(1280, 720), repository, true)
+        .unwrap();
+    let primary_ink = qt_window::Color::new(prepared.palette.primary_text, 1.0);
+    let mut view = dynamic_view(prepared, 1);
+    let raised = view.render(ms(0), true);
+    let select_cues = |scene: &Scene<'_>| {
+        scene
+            .sprites
+            .iter()
+            .map(|sprite| sprite.geometry)
+            .filter(|geometry| geometry.fade_bottom > 0.0)
+            .collect::<Vec<_>>()
+    };
+    let raised_cues = select_cues(&raised);
+    let focal = |cues: &[qt_window::SpriteGeometry]| {
+        cues.iter()
+            .copied()
+            .find(|cue| {
+                cue.color.red == primary_ink.red
+                    && cue.color.green == primary_ink.green
+                    && cue.color.blue == primary_ink.blue
+            })
+            .unwrap()
+    };
+    let clip_bottom = |cue: qt_window::SpriteGeometry| cue.clip.y + cue.clip.height;
+    let initial = focal(&raised_cues);
+    let margin = progress_top(&raised) - clip_bottom(initial);
+    assert!(margin > 0.0);
+    for time in [10_575, 10_750] {
+        let frame = view.render(ms(time), true);
+        let cues = select_cues(&frame);
+        let current = focal(&cues);
+        let timing_y = progress_top(&frame);
+        assert!(timing_y > progress_top(&raised));
+        close(timing_y - clip_bottom(current), margin);
+        close(current.clip.y, initial.clip.y);
+        close(current.fade_bottom, initial.fade_bottom);
+        close(current.bounds.y, initial.bounds.y);
+        close(current.bounds.width, initial.bounds.width);
+        close(current.bounds.height, initial.bounds.height);
+        assert!(cues.iter().any(|cue| {
+            cue.bounds.y + cue.bounds.height > clip_bottom(initial)
+                && cue.bounds.y < clip_bottom(current)
+        }));
+    }
+}
+
+fn reentry_from_idle_starts_with_the_identity_visible(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let viewport = Viewport::new(1280, 720);
+    let idle = fixture("stopped");
+    let mut paused = fixture("paused");
+    let Presentation::NowPlaying(value) = &mut paused else {
+        panic!("Now Playing");
+    };
+    value.orientation = NowPlayingOrientation::ArtworkRight;
+    let mut view = dynamic_view(
+        preparation
+            .prepare(&idle, viewport, repository, true)
+            .unwrap(),
+        1,
+    );
+    view.render(ms(0), true);
+    view.begin_departure(&paused, ms(1_000), true);
+    view.replace(
+        preparation
+            .prepare(&paused, viewport, repository, true)
+            .unwrap(),
+        &paused,
+        2,
+        ms(1_225),
+        true,
+    );
+
+    let entry = view.render(ms(1_225), true);
+    assert_identity_alpha(&entry, 1.0);
+    assert_eq!(view.identity_wakeup(), Some(ms(11_225)));
+    let settled = view.render(ms(1_450), true);
+    close(progress_top(&entry), progress_top(&settled));
+}
+
+fn recovery_before_a_full_field_paint_shows_the_new_identity_immediately(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let viewport = Viewport::new(1280, 720);
+    let paused = fixture("paused");
+    let mut view = dynamic_view(
+        preparation
+            .prepare(&paused, viewport, repository, true)
+            .unwrap(),
+        1,
+    );
+    let upper = progress_top(&view.render(ms(0), true));
+    assert!(progress_top(&view.render(ms(10_750), true)) > upper);
+    view.observe_full_field();
+    let mut renamed = paused;
+    let Presentation::NowPlaying(value) = &mut renamed else {
+        panic!("Now Playing");
+    };
+    value.tracked_zone = "Living Room + Kitchen".into();
+    let prepared = preparation
+        .prepare(&renamed, viewport, repository, true)
+        .unwrap();
+    let expected_zone = {
+        let PreparedContent::NowPlaying(content) = &prepared.content else {
+            panic!("Now Playing");
+        };
+        content
+            .ordinary_identity
+            .text
+            .last()
+            .unwrap()
+            .text
+            .sprite(
+                0.0,
+                0.0,
+                qt_window::Color::new(WHITE, 1.0),
+                Rect::viewport(viewport),
+            )
+            .texture
+            .unwrap()
+            .identity()
+    };
+    view.begin_departure(&renamed, ms(12_000), true);
+    view.render(ms(12_000), true);
+    view.replace(prepared, &renamed, 2, ms(12_225), true);
+
+    let recovered = view.render(ms(12_225), true);
+    assert_identity_alpha(&recovered, 1.0);
+    close(progress_top(&recovered), upper);
+    assert_eq!(view.identity_wakeup(), Some(ms(22_225)));
+    let zone = recovered
+        .sprites
+        .iter()
+        .find(|sprite| sprite.field == Some(qt_window::Field::Zone))
+        .unwrap();
+    assert_eq!(zone.texture.as_ref().unwrap().identity(), expected_zone);
+}
+
+fn a_slow_rename_gets_a_full_hold_after_its_text_is_visible(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let viewport = Viewport::new(1280, 720);
+    let paused = fixture("paused");
+    let mut view = dynamic_view(
+        preparation
+            .prepare(&paused, viewport, repository, true)
+            .unwrap(),
+        1,
+    );
+    let upper = progress_top(&view.render(ms(0), true));
+    assert!(progress_top(&view.render(ms(10_750), true)) > upper);
+    let mut renamed = paused;
+    let Presentation::NowPlaying(value) = &mut renamed else {
+        panic!("Now Playing");
+    };
+    value.tracked_zone = "Living Room + Kitchen".into();
+    view.begin_departure(&renamed, ms(12_000), true);
+    view.render(ms(12_000), true);
+    let waiting = view.render(ms(23_000), true);
+    close(progress_top(&waiting), upper);
+    assert_eq!(view.identity_wakeup(), None);
+    view.replace(
+        preparation
+            .prepare(&renamed, viewport, repository, true)
+            .unwrap(),
+        &renamed,
+        2,
+        ms(23_100),
+        true,
+    );
+    view.render(ms(23_200), true);
+    assert_eq!(view.identity_wakeup(), None);
+    assert_identity_alpha(&view.render(ms(23_325), true), 1.0);
+    assert_eq!(view.identity_wakeup(), Some(ms(33_325)));
 }
 
 fn assert_identity_alpha(scene: &Scene<'_>, opacity: f32) {
@@ -2296,7 +2591,7 @@ fn routine_now_playing_updates_do_not_reveal_the_identity_row(
     };
     value.title = Some("Next song".into());
     view.begin_departure(&next, ms(10_100), true);
-    assert_identity_alpha(&view.render(ms(10_100), true), 0.9);
+    assert_identity_alpha(&view.render(ms(10_100), true), 0.75);
     view.replace(
         preparation
             .prepare(&next, viewport, repository, true)
@@ -2306,8 +2601,10 @@ fn routine_now_playing_updates_do_not_reveal_the_identity_row(
         ms(10_325),
         true,
     );
-    assert_identity_alpha(&view.render(ms(10_500), true), 0.5);
-    assert_identity_alpha(&view.render(ms(11_000), true), 0.0);
+    assert_identity_alpha(&view.render(ms(10_350), true), 0.125);
+    let lowered = view.render(ms(11_000), true);
+    let lowered_y = progress_top(&lowered);
+    assert_identity_alpha(&lowered, 0.0);
 
     let mut playing = fixture("playing");
     let Presentation::NowPlaying(value) = &mut playing else {
@@ -2336,7 +2633,31 @@ fn routine_now_playing_updates_do_not_reveal_the_identity_row(
     );
     view.update(&playing, 4);
     assert_identity_alpha(&view.render(ms(12_250), true), 0.0);
-    assert_identity_alpha(&view.render(ms(13_000), true), 0.0);
+    let synchronized = view.render(ms(13_000), true);
+    assert_identity_alpha(&synchronized, 0.0);
+    close(progress_top(&synchronized), lowered_y);
+
+    let Presentation::NowPlaying(value) = &mut playing else {
+        panic!("Now Playing");
+    };
+    value.orientation = NowPlayingOrientation::ArtworkRight;
+    value.title = Some("Next orientation".into());
+    view.begin_departure(&playing, ms(13_100), true);
+    let departing = view.render(ms(13_200), true);
+    assert_identity_alpha(&departing, 0.0);
+    close(progress_top(&departing), lowered_y);
+    view.replace(
+        preparation
+            .prepare(&playing, viewport, repository, true)
+            .unwrap(),
+        &playing,
+        5,
+        ms(13_325),
+        true,
+    );
+    let flipped = view.render(ms(13_600), true);
+    assert_identity_alpha(&flipped, 0.0);
+    close(progress_top(&flipped), lowered_y);
 }
 
 fn remaining_time_aligns_with_progress_rail_end(
@@ -2679,7 +3000,15 @@ fn main() {
     delayed_reveal_uses_one_clock(&mut preparation, repository);
     partial_removal_preserves_field_spacing(&mut preparation, repository);
     identity_reflow_waits_for_invisible_replacement(&mut preparation, repository);
-    identity_row_fades_without_moving_progress(&mut preparation, repository);
+    identity_row_fades_before_lowering_the_footer(&mut preparation, repository);
+    reentry_from_idle_starts_with_the_identity_visible(&mut preparation, repository);
+    recovery_before_a_full_field_paint_shows_the_new_identity_immediately(
+        &mut preparation,
+        repository,
+    );
+    a_slow_rename_gets_a_full_hold_after_its_text_is_visible(&mut preparation, repository);
+    lowered_timing_slot_respects_the_footer_anchor(&mut preparation, repository);
+    lyric_reel_expands_below_its_fixed_primary_position(&mut preparation, repository);
     hidden_identity_stays_hidden_during_reduced_animation_departure(&mut preparation, repository);
     routine_now_playing_updates_do_not_reveal_the_identity_row(&mut preparation, repository);
     palette_surfaces(&mut preparation, repository);

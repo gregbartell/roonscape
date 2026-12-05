@@ -12,6 +12,13 @@ import { waitFor } from "./process-harness.mjs";
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const rendererPath = path.join(repository, "target/debug/roonscape-renderer");
 const progressSpriteKind = 4;
+const identityFields = new Set([
+  "outputLabel",
+  "output",
+  "zoneLabel",
+  "zone",
+  "separator",
+]);
 
 async function fixture(name, revision) {
   const source = await readFile(
@@ -43,21 +50,35 @@ function nowPlayingFrames(events) {
         (sprite) => sprite.kind === progressSpriteKind,
       );
       if (!progress) return [];
-      const identity = sprites.filter(
-        (sprite) => sprite.bounds.y > progress.bounds.y + 60,
+      const identity = event.values.sprites.filter((sprite) =>
+        identityFields.has(sprite.field),
       );
+      const cue = sprites.find((sprite) => sprite.fade_bottom > 0);
       return [
         {
           time: event.frameTimeMicros,
           progressY: progress.bounds.y,
-          alpha: Math.max(0, ...identity.map((sprite) => sprite.color.alpha)),
+          lyricBottom: cue ? cue.clip.y + cue.clip.height : undefined,
+          alpha: Math.max(
+            0,
+            ...identity.map((sprite) => sprite.geometry.color.alpha),
+          ),
           fullIdentity:
-            identity.length === 5 &&
-            identity.every((sprite) => sprite.color.alpha === 1),
+            identity.length === identityFields.size &&
+            identity.every((sprite) => sprite.geometry.color.alpha === 1),
           animating: animationStates.get(event.frame),
         },
       ];
     });
+}
+
+function receivedMicrosFor(events, revision) {
+  const received = events.find(
+    (event) =>
+      event.event === "snapshot-received" && event.revision === revision,
+  );
+  assert.ok(received, `Renderer has not received revision ${revision}`);
+  return received.receivedMicros;
 }
 
 function assertQuietPaints(events, from, until, phase) {
@@ -100,14 +121,12 @@ async function checkIdentityRow(reduced) {
       );
 
     await observe("initial Full-field Presentation", (events) => {
-      const received = events.find(
-        (event) => event.event === "snapshot-received" && event.revision === 1,
-      );
+      const received = receivedMicrosFor(events, 1);
       assert.ok(
         events.some(
           (event) =>
             event.source === "composition-painted" &&
-            event.frameTimeMicros >= received?.receivedMicros,
+            event.frameTimeMicros >= received,
         ),
       );
     });
@@ -117,14 +136,18 @@ async function checkIdentityRow(reduced) {
       "identity row to hide in a settled Paused presentation",
       (events) => {
         const frames = nowPlayingFrames(events);
-        const first = frames.find((frame) => frame.alpha > 0);
+        const first = frames.find((frame) => frame.fullIdentity);
         assert.ok(first);
         const settled = frames.find(
           (frame) => frame.fullIdentity && !frame.animating,
         );
         assert.ok(settled);
         const end = frames.find(
-          (frame) => frame.time > settled.time && frame.alpha === 0,
+          (frame) =>
+            frame.time > settled.time &&
+            frame.alpha === 0 &&
+            frame.progressY > settled.progressY &&
+            !frame.animating,
         );
         assert.ok(end);
         return { first, settled, end, frames };
@@ -133,20 +156,24 @@ async function checkIdentityRow(reduced) {
     );
 
     const age = (frame) => (frame.time - hidden.first.time) / 1_000_000;
-    const fade = hidden.frames.filter(
+    const hiding = hidden.frames.filter(
       (frame) =>
         frame.time >= hidden.settled.time && frame.time <= hidden.end.time,
     );
+    const raisedY = hidden.settled.progressY;
+    const loweredY = hidden.end.progressY;
+    assert.ok(loweredY - raisedY > 18);
     assert.ok(
-      fade.every((frame) => frame.progressY === hidden.settled.progressY),
-    );
-    assert.ok(
-      fade.every(
-        (frame) => age(frame) < 1 || age(frame) >= 9.5 || !frame.animating,
-      ),
+      hiding.every((frame) => frame.alpha === 0 || frame.progressY === raisedY),
     );
     assert.ok(age(hidden.end) >= (reduced ? 9.5 : 10.5));
-    assert.equal(hidden.end.animating, false);
+    const clearance = hidden.settled.progressY - hidden.settled.lyricBottom;
+    assert.ok(clearance > 0);
+    for (const frame of hiding) {
+      assert.ok(
+        Math.abs(frame.progressY - frame.lyricBottom - clearance) < 0.01,
+      );
+    }
 
     await delay(600);
     const events = await readEvidence(evidencePath);
@@ -165,38 +192,53 @@ async function checkIdentityRow(reduced) {
 
     if (reduced) {
       assert.ok(
-        fade.every(
+        hiding.every(
           (frame) =>
-            !frame.animating && (frame.alpha === 0 || frame.alpha === 1),
+            !frame.animating &&
+            ((frame.alpha === 0 && frame.progressY === loweredY) ||
+              (frame.alpha === 1 && frame.progressY === raisedY)),
         ),
       );
-      return;
+    } else {
+      await checkLiveRename({
+        publisher,
+        paused,
+        observe,
+        hiding,
+        raisedY,
+        loweredY,
+      });
     }
-    assert.ok(
-      fade.some(
-        (frame) => frame.animating && frame.alpha > 0 && frame.alpha < 1,
-      ),
-    );
-
-    publisher.publish(await fixture("output-unavailable", 3));
-    publisher.publish({ ...paused, revision: 4 });
-    await observe("identity row to reappear after a brief outage", (events) => {
-      const outage = events.find(
-        (event) => event.event === "snapshot-received" && event.revision === 3,
-      );
-      const received = events.find(
-        (event) => event.event === "snapshot-received" && event.revision === 4,
-      );
-      assert.ok(outage);
-      assert.ok(received);
-      assert.ok(received.receivedMicros - outage.receivedMicros < 225_000);
+    const idleRevision = reduced ? 3 : 4;
+    publisher.publish(await fixture("stopped", idleRevision));
+    await observe("the Idle presentation", (events) => {
+      const received = receivedMicrosFor(events, idleRevision);
       assert.ok(
-        nowPlayingFrames(events).some(
-          (frame) =>
-            frame.time >= received.receivedMicros && frame.fullIdentity,
+        events.some(
+          (event) =>
+            event.source === "composition-painted" &&
+            event.frameTimeMicros >= received &&
+            event.values.sprites.length > 0 &&
+            !event.values.sprites.some(
+              (sprite) => sprite.geometry.kind === progressSpriteKind,
+            ),
         ),
       );
     });
+    publisher.publish({ ...paused, revision: idleRevision + 1 });
+    await observe(
+      "Now Playing to enter directly in the raised position",
+      (events) => {
+        const received = receivedMicrosFor(events, idleRevision + 1);
+        const first = nowPlayingFrames(events).find(
+          (frame) => frame.time >= received,
+        );
+        assert.ok(first);
+        assert.equal(first.progressY, raisedY);
+        assert.ok(first.fullIdentity);
+        if (reduced) assert.equal(first.animating, false);
+      },
+    );
   } finally {
     try {
       await publisher?.close();
@@ -206,10 +248,70 @@ async function checkIdentityRow(reduced) {
   }
 }
 
-test("settled Paused wakes for the identity fade and recovers after a brief outage", async () => {
+async function checkLiveRename({
+  publisher,
+  paused,
+  observe,
+  hiding,
+  raisedY,
+  loweredY,
+}) {
+  assert.ok(
+    hiding.some(
+      (frame) => frame.animating && frame.alpha > 0 && frame.alpha < 1,
+    ),
+  );
+  assert.ok(
+    hiding.some(
+      (frame) =>
+        frame.animating &&
+        frame.progressY > raisedY &&
+        frame.progressY < loweredY,
+    ),
+  );
+
+  publisher.publish({
+    ...paused,
+    revision: 3,
+    trackedZone: { ...paused.trackedZone, name: "Living Room + Kitchen" },
+  });
+  const showing = await observe(
+    "the footer to rise and reveal the renamed Tracked Zone",
+    (events) => {
+      const received = receivedMicrosFor(events, 3);
+      const frames = nowPlayingFrames(events).filter(
+        (frame) => frame.time >= received,
+      );
+      assert.ok(frames.some((frame) => frame.fullIdentity && !frame.animating));
+      return frames;
+    },
+  );
+  const sliding = showing.find(
+    (frame) =>
+      frame.animating &&
+      frame.alpha === 0 &&
+      frame.progressY > raisedY &&
+      frame.progressY < loweredY,
+  );
+  assert.ok(sliding);
+  assert.ok(
+    showing.some(
+      (frame) =>
+        frame.time > sliding.time &&
+        frame.animating &&
+        frame.alpha > 0 &&
+        frame.alpha < 1,
+    ),
+  );
+  assert.ok(
+    showing.every((frame) => frame.alpha === 0 || frame.progressY === raisedY),
+  );
+}
+
+test("settled Paused wakes for the footer motion and a live Tracked Zone name change", async () => {
   await checkIdentityRow(false);
 });
 
-test("settled Paused hides the identity row directly with reduced animation", async () => {
+test("reduced animation snaps the footer and raises it on entry from Idle", async () => {
   await checkIdentityRow(true);
 });

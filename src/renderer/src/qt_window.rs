@@ -216,7 +216,8 @@ pub(crate) struct SpriteGeometry {
     pub kind: SpriteKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum Field {
     Title,
     Artist,
@@ -227,6 +228,15 @@ pub(crate) enum Field {
     ZoneLabel,
     Zone,
     Separator,
+}
+
+impl Field {
+    pub(crate) fn is_identity(self) -> bool {
+        matches!(
+            self,
+            Self::OutputLabel | Self::Output | Self::ZoneLabel | Self::Zone | Self::Separator
+        )
+    }
 }
 
 #[derive(Clone, Default)]

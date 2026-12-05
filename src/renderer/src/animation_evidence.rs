@@ -10,7 +10,7 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 
-use crate::qt_window::{GraphicGeometry, PaintedFrame, Scene, SpriteGeometry};
+use crate::qt_window::{Field, GraphicGeometry, PaintedFrame, Scene, SpriteGeometry};
 use roonscape_renderer::Viewport;
 use serde::Serialize;
 use serde_json::json;
@@ -27,6 +27,8 @@ struct GraphicValues {
 #[derive(Serialize)]
 struct SpriteValues {
     geometry: SpriteGeometry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<Field>,
     texture: Option<u64>,
     foreground: Option<u64>,
 }
@@ -53,6 +55,7 @@ impl SceneValues {
                 .filter(|sprite| sprite.geometry.color.alpha > 0.0)
                 .map(|sprite| SpriteValues {
                     geometry: sprite.geometry,
+                    field: sprite.field,
                     texture: sprite.texture.as_ref().map(|texture| texture.identity()),
                     foreground: sprite.foreground.as_ref().map(|texture| texture.identity()),
                 })
