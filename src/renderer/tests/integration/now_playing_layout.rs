@@ -7,10 +7,40 @@ use gtk::pango::{self, FontDescription, Layout};
 use gtk::prelude::FontMapExt;
 use roonscape_renderer::{
     ArtworkContent, ArtworkDecoration, ArtworkDimensions, ArtworkLayout, ArtworkReference,
-    NowPlayingFooterContent, NowPlayingLayout, NowPlayingRole, Presentation,
+    NowPlayingFooterContent, NowPlayingLayout, NowPlayingOrientation, NowPlayingRole, Presentation,
     PresentationStatusDecoration, parse_snapshot, presentation_from_snapshot,
     register_packaged_fallback_fonts, resolve_presentation,
 };
+
+#[test]
+fn artwork_right_keeps_its_outer_edge_during_lyric_composition_travel() {
+    let mut presentation = now_playing("lyrics-one-line.json");
+    presentation.orientation = NowPlayingOrientation::ArtworkRight;
+    for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
+        let ordinary = NowPlayingLayout::for_composition_progress(&presentation, viewport, 0.0);
+        let midpoint = NowPlayingLayout::for_composition_progress(&presentation, viewport, 0.5);
+        let lyrics = NowPlayingLayout::for_composition_progress(&presentation, viewport, 1.0);
+        assert!(ordinary.artwork_field_width_px > midpoint.artwork_field_width_px);
+        assert!(midpoint.artwork_field_width_px > lyrics.artwork_field_width_px);
+        for layout in [ordinary, midpoint, lyrics] {
+            let gutter = layout.outer_gutter_px;
+            assert_eq!(layout.information.left_viewport_x_px, gutter);
+            assert_eq!(
+                layout.artwork_left_viewport_x_px + layout.artwork_field_width_px,
+                viewport.width_px - gutter
+            );
+            assert_eq!(
+                gutter + layout.information.utility_width_px + layout.column_gap_px,
+                layout.artwork_left_viewport_x_px
+            );
+            let cap = (viewport.height_px as f64 * 0.72).round() as u32;
+            assert_eq!(
+                layout.information.musical_metadata_width_px,
+                layout.information.utility_width_px.min(cap)
+            );
+        }
+    }
+}
 
 #[test]
 fn preferred_cue_size_scales_with_viewport_height() {

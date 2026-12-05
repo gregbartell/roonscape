@@ -171,6 +171,14 @@ pub(crate) struct Graphic<'window> {
     pub geometry: GraphicGeometry,
 }
 
+impl Graphic<'_> {
+    pub fn clear_artwork(&mut self) {
+        self.artwork = None;
+        self.geometry.artwork_bounds = Rect::default();
+        self.geometry.plate_bounds = Rect::default();
+    }
+}
+
 // Numeric values are shared with the native sprite shader and evidence JSON.
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[repr(u32)]
@@ -247,6 +255,28 @@ pub(crate) struct Scene<'window> {
 }
 
 impl Scene<'_> {
+    pub fn fade_artwork(&mut self, opacity: f32) {
+        if opacity == 1.0 {
+            return;
+        }
+        let mut backgrounds = Vec::new();
+        for graphic in &mut self.graphics {
+            if graphic.geometry.artwork_bounds.width == 0.0 {
+                continue;
+            }
+            if opacity == 0.0 {
+                graphic.clear_artwork();
+            } else {
+                let mut background = graphic.clone();
+                background.clear_artwork();
+                background.geometry.weight *= 1.0 - opacity;
+                backgrounds.push(background);
+                graphic.geometry.weight *= opacity;
+            }
+        }
+        self.graphics.extend(backgrounds);
+    }
+
     pub fn apply_oled_protection(
         &mut self,
         physical_offset: LayoutOffset,

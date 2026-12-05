@@ -394,3 +394,27 @@ fn linear_to_srgb(value: f64) -> f64 {
         1.055 * value.powf(1.0 / 2.4) - 0.055
     }
 }
+#[test]
+fn mirrored_lookup_keeps_artwork_and_metadata_colors_behind_their_fields() {
+    use roonscape_renderer::{NowPlayingGradientLookup, NowPlayingOrientation};
+
+    let viewport = Viewport::new(2560, 1080);
+    let palette = gradient_palette(rgb(200, 40, 60), rgb(90, 50, 80), rgb(40, 70, 130));
+    let lookup = NowPlayingGradientLookup::new(palette, viewport);
+    let [origin, horizontal, vertical] =
+        NowPlayingGradientLookup::position_steps(viewport, NowPlayingOrientation::ArtworkRight);
+    let index = |start: u32, step_x: u32, step_y: u32, x: u32, y: u32| {
+        (start
+            .wrapping_add(step_x.wrapping_mul(x))
+            .wrapping_add(step_y.wrapping_mul(y))
+            >> 16) as usize
+    };
+    let color = |x, y| lookup.colors[index(origin, horizontal, vertical, x, y)];
+    for y in [0, 540, 1079] {
+        for x in [0, 150, 1280, 2409, 2559] {
+            let expected = index(lookup.origin, lookup.step_x, lookup.step_y, 2559 - x, y);
+            assert_eq!(color(x, y), lookup.colors[expected], "({x}, {y})");
+        }
+    }
+    assert_ne!(color(0, 540), color(2559, 540));
+}

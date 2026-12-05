@@ -317,7 +317,8 @@ impl<'window> PreparedPresentation<'window> {
             );
             let footprint =
                 artwork.visible_decoration_with_border(reservation, layout.artwork_border_width_px);
-            let x = layout.outer_gutter_px + (reservation.width_px - footprint.width_px) / 2;
+            let x =
+                layout.artwork_left_viewport_x_px + (reservation.width_px - footprint.width_px) / 2;
             let y = (self.viewport.height_px - footprint.height_px) / 2;
             geometry.artwork_bounds = Rect::new(
                 x as f32,
@@ -361,7 +362,6 @@ struct PreparedGradient<'window> {
     palette: PresentationPalette,
     viewport: Viewport,
     texture: Texture<'window>,
-    steps: [u32; 3],
 }
 
 pub(crate) struct PresentationPreparation<'window> {
@@ -478,22 +478,21 @@ impl<'window> PresentationPreparation<'window> {
         }
         let resolved = resolve_presentation_with_palette(presentation, artwork_palette);
         let (gradient, gradient_steps) =
-            if matches!(resolved.presentation, Presentation::NowPlaying(_)) {
+            if let Presentation::NowPlaying(value) = &resolved.presentation {
                 let physical = Viewport::new(
                     (viewport.width_px as f64 * self.scale).round() as u32,
                     (viewport.height_px as f64 * self.scale).round() as u32,
                 );
-                if let Some(index) = self.gradients.iter().position(|previous| {
+                let texture = if let Some(index) = self.gradients.iter().position(|previous| {
                     previous.palette == resolved.palette && previous.viewport == physical
                 }) {
                     let previous = self.gradients.remove(index).unwrap();
-                    let result = (Some(previous.texture.clone()), previous.steps);
+                    let texture = previous.texture.clone();
                     self.gradients.push_back(previous);
-                    result
+                    texture
                 } else {
                     let lookup = NowPlayingGradientLookup::new(resolved.palette, physical);
                     let texture = self.uploader.lookup(&lookup.colors)?;
-                    let steps = [lookup.origin, lookup.step_x, lookup.step_y];
                     // Keep palette reuse independent of metadata churn. Each
                     // fixed-size lookup occupies about one MiB on the device.
                     if self.gradients.len() >= 4 {
@@ -503,10 +502,13 @@ impl<'window> PresentationPreparation<'window> {
                         palette: resolved.palette,
                         viewport: physical,
                         texture: texture.clone(),
-                        steps,
                     });
-                    (Some(texture), steps)
-                }
+                    texture
+                };
+                (
+                    Some(texture),
+                    NowPlayingGradientLookup::position_steps(physical, value.orientation),
+                )
             } else {
                 (None, [0; 3])
             };
@@ -844,7 +846,8 @@ impl<'window> PresentationPreparation<'window> {
                         (lyrics.typography.lyric_masthead_artist_px as f64 * 0.25).round() as f32;
                 }
                 let native = self.text.layout(text, face, size, 0);
-                native.set_width(lyrics.lyric_width_px.max(1) as i32 * gtk::pango::SCALE);
+                let width = lyrics.information.musical_metadata_width_px;
+                native.set_width(width.max(1) as i32 * gtk::pango::SCALE);
                 native.set_single_paragraph_mode(true);
                 native.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 let prepared = self.text.rasterize(&native, 1.0)?;
@@ -859,7 +862,7 @@ impl<'window> PresentationPreparation<'window> {
                         words: self.text.words(&native, false)?,
                         size: size as f32,
                         y: lyrics.metadata_region_top_viewport_y_px as f32 + top,
-                        width: lyrics.lyric_width_px as f32,
+                        width: width as f32,
                     },
                     role,
                 ));

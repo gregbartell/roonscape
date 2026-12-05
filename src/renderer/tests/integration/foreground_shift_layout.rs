@@ -1,8 +1,8 @@
 use crate::{representative_viewports, support};
 
 use roonscape_renderer::{
-    FullFieldLayout, NowPlayingLayout, Presentation, Viewport, parse_snapshot,
-    presentation_from_snapshot,
+    FullFieldLayout, NowPlayingLayout, NowPlayingOrientation, Presentation, Viewport,
+    parse_snapshot, presentation_from_snapshot,
 };
 
 fn assert_shift_clearance(
@@ -27,16 +27,26 @@ fn assert_shift_clearance(
 #[test]
 fn now_playing_layout_keeps_foreground_inside_the_pixel_shift_envelope() {
     let snapshot = parse_snapshot(&support::fixture("playing.json")).unwrap();
-    let Presentation::NowPlaying(presentation) = presentation_from_snapshot(&snapshot).unwrap()
+    let Presentation::NowPlaying(mut presentation) = presentation_from_snapshot(&snapshot).unwrap()
     else {
         panic!("expected Now Playing");
     };
 
-    for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
+    for (viewport, orientation) in representative_viewports::REPRESENTATIVE_VIEWPORTS
+        .into_iter()
+        .flat_map(|viewport| {
+            [
+                NowPlayingOrientation::ArtworkLeft,
+                NowPlayingOrientation::ArtworkRight,
+            ]
+            .map(|orientation| (viewport, orientation))
+        })
+    {
+        presentation.orientation = orientation;
         for progress in [0.0, 0.5, 1.0] {
             let layout =
                 NowPlayingLayout::for_composition_progress(&presentation, viewport, progress);
-            let artwork_left = layout.outer_gutter_px;
+            let artwork_left = layout.artwork_left_viewport_x_px;
             let artwork_right = artwork_left + layout.artwork_field_width_px;
             let artwork_top = (viewport.height_px - layout.artwork_field_height_px) / 2;
             let artwork_bottom = artwork_top + layout.artwork_field_height_px;

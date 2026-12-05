@@ -32,8 +32,8 @@ use native_view::NativeView;
 use prepared_presentation::{PreparedContent, PreparedPresentation, PresentationPreparation};
 use qt_window::{Rect, Scene, SpriteKind, Window};
 use roonscape_renderer::{
-    LayoutOffset, NowPlayingTitleFace, Presentation, PresentationBehavior, PresentationPalette,
-    PresentationStatusSymbol, Rgb, TypographySelection, Viewport,
+    LayoutOffset, NowPlayingOrientation, NowPlayingTitleFace, Presentation, PresentationBehavior,
+    PresentationPalette, PresentationStatusSymbol, Rgb, TypographySelection, Viewport,
     load_oled_protection_configuration, parse_snapshot, presentation_from_snapshot,
     register_packaged_fallback_fonts, select_capture_typography,
 };
@@ -85,14 +85,259 @@ fn graphics_complete(scene: &Scene<'_>) {
     close(scene.graphics.iter().map(|g| g.geometry.weight).sum(), 1.0);
 }
 
+fn orientation_flip_fades_the_whole_foreground(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let viewport = Viewport::new(1280, 720);
+    let outgoing = fixture("playing");
+    let mut incoming = outgoing.clone();
+    let Presentation::NowPlaying(value) = &mut incoming else {
+        panic!("expected Now Playing");
+    };
+    value.title = Some("Same album, next track".into());
+    value.orientation = NowPlayingOrientation::ArtworkRight;
+    let mut prepare = |presentation: &Presentation| {
+        preparation
+            .prepare(presentation, viewport, repository, true)
+            .unwrap()
+    };
+    let mut view = dynamic_view(prepare(&outgoing), 1);
+    let before = view.render(ms(0), true);
+    view.begin_departure(&incoming, ms(10), true);
+    let art_weight = |scene: &Scene<'_>| {
+        scene
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.geometry.artwork_bounds.width > 0.0)
+            .map(|graphic| graphic.geometry.weight)
+            .sum()
+    };
+    let assert_whole_fade = |scene: &Scene<'_>, full: &Scene<'_>| {
+        graphics_complete(scene);
+        assert!((0.49..0.51).contains(&art_weight(scene)));
+        for (faded, original) in scene.sprites.iter().zip(&full.sprites) {
+            if original.geometry.color.alpha > 0.0 {
+                assert_eq!(faded.field, original.field);
+                close(faded.geometry.bounds.x, original.geometry.bounds.x);
+                assert!(
+                    (0.49..0.51)
+                        .contains(&(faded.geometry.color.alpha / original.geometry.color.alpha))
+                );
+            }
+        }
+        assert_eq!(scene.sprites.len(), full.sprites.len());
+    };
+    let departing = view.render(ms(122), true);
+    assert_whole_fade(&departing, &before);
+    assert!(!view.departure_complete(ms(234), true));
+    assert!(view.departure_complete(ms(235), true));
+    let invisible = view.render(ms(235), true);
+    graphics_complete(&invisible);
+    close(art_weight(&invisible), 0.0);
+    assert!(
+        invisible
+            .sprites
+            .iter()
+            .all(|sprite| sprite.geometry.color.alpha == 0.0)
+    );
+
+    view.replace(prepare(&incoming), &incoming, 2, ms(235), true);
+    let boundary = view.render(ms(235), true);
+    close(art_weight(&boundary), 0.0);
+    assert!(
+        boundary
+            .sprites
+            .iter()
+            .all(|sprite| sprite.geometry.color.alpha == 0.0)
+    );
+    let revealing = view.render(ms(347), true);
+    let settled = view.render(ms(460), true);
+    assert_whole_fade(&revealing, &settled);
+    let art = settled.graphics[0].geometry;
+    assert!(art.artwork_bounds.x > before.graphics[0].geometry.artwork_bounds.x);
+    assert!(art.plate_bounds.x > art.artwork_bounds.x);
+    assert!(art.plate_bounds.y > art.artwork_bounds.y);
+    assert_ne!(art.step_x, before.graphics[0].geometry.step_x);
+
+    let mut reduced = dynamic_view(prepare(&outgoing), 1);
+    reduced.render(ms(0), false);
+    reduced.begin_departure(&incoming, ms(10), false);
+    assert!(reduced.departure_complete(ms(10), false));
+    let waiting = reduced.render(ms(300), false);
+    close(art_weight(&waiting), 1.0);
+    close(progress_alpha(&waiting), 1.0);
+    close(
+        waiting.graphics[0].geometry.artwork_bounds.x,
+        before.graphics[0].geometry.artwork_bounds.x,
+    );
+    reduced.replace(prepare(&incoming), &incoming, 2, ms(300), false);
+    let immediate = reduced.render(ms(300), false);
+    close(art_weight(&immediate), 1.0);
+    close(progress_alpha(&immediate), 1.0);
+    close(
+        immediate.graphics[0].geometry.artwork_bounds.x,
+        art.artwork_bounds.x,
+    );
+    assert!(!reduced.active(ms(300)));
+
+    let mut interrupted_reveal = dynamic_view(prepare(&outgoing), 1);
+    interrupted_reveal.render(ms(0), true);
+    interrupted_reveal.begin_departure(&incoming, ms(10), true);
+    interrupted_reveal.replace(prepare(&incoming), &incoming, 2, ms(235), true);
+    let revealing = interrupted_reveal.render(ms(347), true);
+    let mut next = incoming.clone();
+    if let Presentation::NowPlaying(value) = &mut next {
+        value.title = Some("Another track".into());
+    }
+    interrupted_reveal.begin_departure(&next, ms(347), true);
+    let retargeted = interrupted_reveal.render(ms(347), true);
+    assert_whole_fade(&retargeted, &settled);
+    close(progress_alpha(&retargeted), progress_alpha(&revealing));
+    close(art_weight(&retargeted), art_weight(&revealing));
+    let retiring = interrupted_reveal.render(ms(430), true);
+    assert!(progress_alpha(&retiring) < progress_alpha(&retargeted));
+    assert!(art_weight(&retiring) < art_weight(&retargeted));
+
+    let mut ordinary_then_flip = dynamic_view(prepare(&outgoing), 1);
+    ordinary_then_flip.render(ms(0), true);
+    let mut same_side = outgoing.clone();
+    if let Presentation::NowPlaying(value) = &mut same_side {
+        value.title = Some("Intermediate track".into());
+    }
+    ordinary_then_flip.begin_departure(&same_side, ms(10), true);
+    ordinary_then_flip.replace(prepare(&same_side), &same_side, 2, ms(235), true);
+    let ordinary_revealing = ordinary_then_flip.render(ms(347), true);
+    close(progress_alpha(&ordinary_revealing), 1.0);
+    close(art_weight(&ordinary_revealing), 1.0);
+    ordinary_then_flip.begin_departure(&incoming, ms(347), true);
+    let flip_started = ordinary_then_flip.render(ms(347), true);
+    close(progress_alpha(&flip_started), 1.0);
+    close(art_weight(&flip_started), 1.0);
+    let flip_retiring = ordinary_then_flip.render(ms(430), true);
+    assert!(progress_alpha(&flip_retiring) < 1.0);
+    assert!(art_weight(&flip_retiring) < 1.0);
+
+    let mut promoted_departure = dynamic_view(prepare(&outgoing), 1);
+    promoted_departure.render(ms(0), true);
+    promoted_departure.begin_departure(&same_side, ms(10), true);
+    let before_promotion = promoted_departure.render(ms(210), true);
+    close(progress_alpha(&before_promotion), 1.0);
+    close(art_weight(&before_promotion), 1.0);
+    promoted_departure.begin_departure(&incoming, ms(210), true);
+    let at_promotion = promoted_departure.render(ms(210), true);
+    close(progress_alpha(&at_promotion), 1.0);
+    close(art_weight(&at_promotion), 1.0);
+    assert!(!promoted_departure.departure_complete(ms(235), true));
+    assert_eq!(promoted_departure.reveal_at(ms(210)), ms(435));
+    let mid_promoted = promoted_departure.render(ms(322), true);
+    assert!((0.45..0.55).contains(&art_weight(&mid_promoted)));
+    assert!((0.45..0.55).contains(&progress_alpha(&mid_promoted)));
+
+    let idle = fixture("stopped");
+    let mut idle_reveal_flip = dynamic_view(prepare(&outgoing), 1);
+    idle_reveal_flip.render(ms(0), true);
+    idle_reveal_flip.begin_departure(&idle, ms(10), true);
+    idle_reveal_flip.replace(prepare(&idle), &idle, 2, ms(235), true);
+    let idle_invisible = idle_reveal_flip.render(ms(347), true);
+    assert!(
+        idle_invisible
+            .sprites
+            .iter()
+            .all(|sprite| sprite.geometry.color.alpha < 0.001)
+    );
+    idle_reveal_flip.begin_departure(&incoming, ms(347), true);
+    let idle_departing = idle_reveal_flip.render(ms(347), true);
+    assert!(
+        idle_departing
+            .sprites
+            .iter()
+            .all(|sprite| sprite.geometry.color.alpha < 0.001)
+    );
+
+    let mut incoming_without_timing = incoming.clone();
+    if let Presentation::NowPlaying(value) = &mut incoming_without_timing {
+        value.progress = None;
+        value.timing_grace_active = true;
+    }
+    let mut grace = dynamic_view(prepare(&outgoing), 1);
+    close(progress_alpha(&grace.render(ms(0), true)), 1.0);
+    grace.begin_departure(&incoming_without_timing, ms(10), true);
+    grace.replace(
+        prepare(&incoming_without_timing),
+        &incoming_without_timing,
+        2,
+        ms(235),
+        true,
+    );
+    assert!((0.49..0.51).contains(&progress_alpha(&grace.render(ms(347), true))));
+    close(progress_alpha(&grace.render(ms(460), true)), 1.0);
+
+    let mut prepared = prepare(&outgoing);
+    prepared.diagnostics = Some(preparation.diagnostics("Diagnostics").unwrap());
+    let mut interrupted = dynamic_view(prepared, 1);
+    let before = interrupted.render(ms(0), true);
+    let overlay_texture = before
+        .sprites
+        .last()
+        .unwrap()
+        .texture
+        .as_ref()
+        .unwrap()
+        .identity();
+    interrupted.begin_departure(&incoming, ms(10), true);
+    let midpoint = interrupted.render(ms(122), true);
+    let overlay = midpoint
+        .sprites
+        .iter()
+        .find(|sprite| {
+            sprite
+                .texture
+                .as_ref()
+                .is_some_and(|texture| texture.identity() == overlay_texture)
+        })
+        .unwrap();
+    close(overlay.geometry.color.alpha, 1.0);
+    let unavailable = fixture("disconnected");
+    interrupted.begin_departure(&unavailable, ms(122), true);
+    close(
+        art_weight(&interrupted.render(ms(122), true)),
+        art_weight(&midpoint),
+    );
+    interrupted.replace(
+        preparation
+            .prepare(&unavailable, viewport, repository, true)
+            .unwrap(),
+        &unavailable,
+        3,
+        ms(235),
+        true,
+    );
+    close(art_weight(&interrupted.render(ms(235), true)), 0.0);
+}
+
 fn shifted_foreground_stays_visible(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
 ) {
+    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+
     for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS {
-        for name in ["paused", "loading", "lyrics-reel-capacity", "stopped"] {
+        for (name, orientation) in [
+            ("paused", ArtworkLeft),
+            ("loading", ArtworkLeft),
+            ("lyrics-reel-capacity", ArtworkLeft),
+            ("stopped", ArtworkLeft),
+            ("paused", ArtworkRight),
+            ("loading", ArtworkRight),
+            ("lyrics-reel-capacity", ArtworkRight),
+        ] {
+            let mut presentation = fixture(name);
+            if let Presentation::NowPlaying(value) = &mut presentation {
+                value.orientation = orientation;
+            }
             let prepared = preparation
-                .prepare(&fixture(name), viewport, repository, true)
+                .prepare(&presentation, viewport, repository, true)
                 .unwrap();
             let scene = dynamic_view(prepared, 1).render(ms(0), false);
             assert!(!scene.sprites.is_empty(), "{name} at {viewport:?}");
@@ -2352,6 +2597,7 @@ fn main() {
     gradient_reuse_survives_content_changes(&mut preparation, repository);
     metadata_wrapping(&mut preparation, repository);
     transitions(&mut preparation, repository);
+    orientation_flip_fades_the_whole_foreground(&mut preparation, repository);
     continuous_progress(&mut preparation, repository);
     disabling_animation_settles_active_graphics(&mut preparation, repository);
     lyrics(&mut preparation, repository);

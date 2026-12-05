@@ -3,13 +3,176 @@ use crate::support;
 use std::time::{Duration, UNIX_EPOCH};
 
 use roonscape_renderer::{
-    LayoutOffset, LyricCue, NowPlaying, OledProtectionConfiguration, Playback, Presentation,
-    PresentationIdentity, PresentationState, PresentationTime, PresentationUpdate,
-    SynchronizedLyrics, Timing, TimingPosition, classify_presentation_update, parse_snapshot,
-    presentation_from_snapshot,
+    LayoutOffset, LyricCue, NowPlaying, NowPlayingOrientation, OledProtectionConfiguration,
+    Playback, Presentation, PresentationIdentity, PresentationState, PresentationTime,
+    PresentationUpdate, SynchronizedLyrics, Timing, TimingPosition, classify_presentation_update,
+    parse_snapshot, presentation_from_snapshot, resolve_presentation_with_palette,
 };
 
 const PLAYING_SAMPLED_AT: u64 = 1_786_821_600;
+
+fn display(state: &mut PresentationState, seconds: u64) {
+    let now = Duration::from_secs(seconds);
+    let presentation = state.presentation_at(now).unwrap();
+    state.observe_displayed(&presentation, now);
+}
+
+#[test]
+fn layout_dwell_counts_paused_now_playing_and_survives_full_field_presentations() {
+    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+
+    let time = |seconds| presentation_time(seconds, PLAYING_SAMPLED_AT + seconds);
+    let snapshot = |name| parse_snapshot(&support::fixture(name)).unwrap();
+    let mut state = PresentationState::new(snapshot("paused.json"), time(0)).unwrap();
+    display(&mut state, 0);
+    state.update(snapshot("stopped.json"), time(899)).unwrap();
+    display(&mut state, 899);
+    state
+        .update(snapshot("loading-empty.json"), time(1800))
+        .unwrap();
+    state.update(snapshot("playing.json"), time(2700)).unwrap();
+    assert_eq!(now_playing(&state, 2700).orientation, ArtworkLeft);
+    display(&mut state, 2700);
+
+    state.disconnect(Duration::from_secs(2701));
+    display(&mut state, 2701);
+    state.update(snapshot("playing.json"), time(3600)).unwrap();
+    assert_eq!(now_playing(&state, 3600).orientation, ArtworkRight);
+    display(&mut state, 3600);
+
+    state
+        .update(snapshot("long-metadata.json"), time(4499))
+        .unwrap();
+    assert_eq!(now_playing(&state, 4499).orientation, ArtworkRight);
+    display(&mut state, 4499);
+    state.update(snapshot("playing.json"), time(4500)).unwrap();
+    assert_eq!(now_playing(&state, 4500).orientation, ArtworkLeft);
+}
+
+#[test]
+fn compatible_updates_keep_orientation_even_after_layout_dwell_expires() {
+    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+
+    let time = |seconds| presentation_time(seconds, PLAYING_SAMPLED_AT + seconds);
+    let mut snapshot = parse_snapshot(&support::fixture("playing.json")).unwrap();
+    snapshot.now_playing.as_mut().unwrap().artist = None;
+    let mut state = PresentationState::new(snapshot.clone(), time(0)).unwrap();
+    display(&mut state, 0);
+    assert_eq!(now_playing(&state, 1200).orientation, ArtworkLeft);
+
+    snapshot.revision += 1;
+    snapshot.now_playing.as_mut().unwrap().artist = Some("Restored artist".into());
+    snapshot.artwork.as_mut().unwrap().revision += 1;
+    snapshot.lyrics = Some(SynchronizedLyrics {
+        cues: vec![LyricCue {
+            at_seconds: 0.0,
+            text: "A timed lyric".into(),
+        }],
+    });
+    snapshot.timing.as_mut().unwrap().position = Some(TimingPosition {
+        seconds: 0.0,
+        sampled_at: "2026-08-15T19:40:00Z".into(),
+    });
+    assert_eq!(
+        state.update(snapshot.clone(), time(1200)).unwrap(),
+        PresentationUpdate::InPlace
+    );
+    assert_eq!(now_playing(&state, 1200).orientation, ArtworkLeft);
+    assert!(now_playing(&state, 1200).lyrics.is_some());
+
+    snapshot.revision += 1;
+    snapshot.now_playing.as_mut().unwrap().title = Some("Next track".into());
+    assert_eq!(
+        state.update(snapshot, time(1201)).unwrap(),
+        PresentationUpdate::TransitionRequired
+    );
+    assert_eq!(now_playing(&state, 1201).orientation, ArtworkRight);
+}
+
+#[test]
+fn unreadable_artwork_full_field_does_not_earn_layout_dwell() {
+    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+
+    let time = |seconds| presentation_time(seconds, PLAYING_SAMPLED_AT + seconds);
+    let mut playing = parse_snapshot(&support::fixture("playing.json")).unwrap();
+    let mut state = PresentationState::new(playing.clone(), time(0)).unwrap();
+    display(&mut state, 0);
+
+    let mut artwork_only = playing.clone();
+    artwork_only.revision += 1;
+    artwork_only.now_playing = None;
+    state.update(artwork_only, time(400)).unwrap();
+    let candidate = state.presentation_at(Duration::from_secs(400)).unwrap();
+    assert!(matches!(candidate, Presentation::NowPlaying(_)));
+    let fallback = resolve_presentation_with_palette(&candidate, None).presentation;
+    assert!(matches!(fallback, Presentation::FullField(_)));
+    state.observe_displayed(&fallback, Duration::from_secs(400));
+
+    playing.revision += 2;
+    state.update(playing.clone(), time(2000)).unwrap();
+    assert_eq!(now_playing(&state, 2000).orientation, ArtworkLeft);
+    display(&mut state, 2000);
+
+    playing.revision += 1;
+    playing.tracked_zone.as_mut().unwrap().id = "replacement-zone".into();
+    assert_eq!(
+        state.update(playing, time(2500)).unwrap(),
+        PresentationUpdate::TransitionRequired
+    );
+    assert_eq!(now_playing(&state, 2500).orientation, ArtworkRight);
+}
+
+#[test]
+fn brief_unpainted_outage_does_not_flip_same_track_mid_song() {
+    use NowPlayingOrientation::{ArtworkLeft, ArtworkRight};
+
+    let time = |seconds| presentation_time(seconds, PLAYING_SAMPLED_AT + seconds);
+    let mut playing = parse_snapshot(&support::fixture("playing.json")).unwrap();
+    let mut state = PresentationState::new(playing.clone(), time(0)).unwrap();
+    display(&mut state, 0);
+
+    state.disconnect(Duration::from_secs(1000));
+    playing.revision += 1;
+    state.update(playing.clone(), time(1001)).unwrap();
+    assert_eq!(now_playing(&state, 1001).orientation, ArtworkLeft);
+
+    state.disconnect(Duration::from_secs(1002));
+    display(&mut state, 1002);
+    playing.revision += 1;
+    state.update(playing, time(1003)).unwrap();
+    assert_eq!(now_playing(&state, 1003).orientation, ArtworkRight);
+}
+
+#[test]
+fn disabled_layout_dwell_and_static_fixtures_stay_artwork_left() {
+    use roonscape_renderer::PresentationBehavior::{Dynamic, StaticFixture};
+
+    let time = |seconds| presentation_time(seconds, PLAYING_SAMPLED_AT + seconds);
+    let playing = parse_snapshot(&support::fixture("playing.json")).unwrap();
+    let next = parse_snapshot(&support::fixture("long-metadata.json")).unwrap();
+    let disabled = OledProtectionConfiguration::new(
+        Duration::from_secs(300),
+        0.35,
+        Duration::from_secs(60),
+        None,
+        false,
+    )
+    .unwrap();
+    for (config, behavior) in [
+        (disabled, Dynamic),
+        (OledProtectionConfiguration::default(), StaticFixture),
+    ] {
+        let mut state =
+            PresentationState::new_with_behavior(playing.clone(), time(0), config, behavior)
+                .unwrap();
+        display(&mut state, 0);
+        state.update(next.clone(), time(3600)).unwrap();
+        assert_eq!(
+            now_playing(&state, 3600).orientation,
+            NowPlayingOrientation::ArtworkLeft
+        );
+    }
+}
 
 #[test]
 fn lyric_reel_retains_destination_timeline_and_distinct_repeated_cues() {

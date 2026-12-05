@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    Availability, IdentityRowVisibility, NowPlayingIdentityRow, NowPlayingLayout, Presentation,
-    PresentationActivity, PresentationBehavior, PresentationPalette, PresentationStatus,
-    PresentationStatusSymbol, ReplacementFade,
+    Availability, IdentityRowVisibility, NowPlayingIdentityRow, NowPlayingLayout,
+    NowPlayingOrientation, Presentation, PresentationActivity, PresentationBehavior,
+    PresentationPalette, PresentationStatus, PresentationStatusSymbol, ReplacementFade,
 };
 
 use crate::lyric_motion::LyricMotion;
@@ -166,6 +166,7 @@ struct Departure {
     started: Duration,
     opacity: f32,
     now_playing: bool,
+    whole_foreground: bool,
 }
 
 struct Reveal<'window> {
@@ -174,6 +175,7 @@ struct Reveal<'window> {
     started: Duration,
     full_field: bool,
     same_art: bool,
+    whole_foreground: bool,
 }
 
 pub(crate) struct NativeView<'window> {
@@ -200,6 +202,7 @@ pub(crate) struct NativeView<'window> {
     last_frame: Duration,
     text_opacity: f32,
     revision: u64,
+    orientation: NowPlayingOrientation,
 }
 
 impl<'window> NativeView<'window> {
@@ -220,6 +223,10 @@ impl<'window> NativeView<'window> {
             Presentation::NowPlaying(value) => value.lyrics.as_deref(),
             _ => None,
         };
+        let orientation = match &prepared.presentation {
+            Presentation::NowPlaying(value) => value.orientation,
+            Presentation::FullField(_) => NowPlayingOrientation::default(),
+        };
         Self {
             latest: prepared.presentation.clone(),
             fields: SelectiveForeground::new(&prepared.presentation),
@@ -239,21 +246,63 @@ impl<'window> NativeView<'window> {
             last_frame: Duration::ZERO,
             text_opacity: 1.0,
             revision,
+            orientation,
         }
     }
 
+    fn fades_whole_foreground(&self, destination: &Presentation) -> bool {
+        matches!(destination, Presentation::NowPlaying(value) if value.orientation != self.orientation)
+            || self
+                .departure
+                .as_ref()
+                .is_some_and(|departure| departure.whole_foreground)
+            || self
+                .reveal
+                .as_ref()
+                .is_some_and(|reveal| reveal.whole_foreground)
+    }
+
     pub fn begin_departure(&mut self, destination: &Presentation, now: Duration, animated: bool) {
-        if matches!(self.latest, Presentation::NowPlaying(_)) {
+        let whole_foreground = self.fades_whole_foreground(destination);
+        if whole_foreground && !animated {
+            return;
+        }
+        if !whole_foreground && matches!(self.latest, Presentation::NowPlaying(_)) {
             self.fields.request(destination, now, animated);
         }
+        let now_playing = matches!(destination, Presentation::NowPlaying(_));
         if let Some(departure) = &mut self.departure {
-            departure.now_playing = matches!(destination, Presentation::NowPlaying(_));
-        }
-        if self.departure.is_none() {
+            if whole_foreground && !departure.whole_foreground {
+                departure.started = now;
+                departure.opacity = if !animated {
+                    0.0
+                } else if matches!(self.latest, Presentation::NowPlaying(_)) {
+                    1.0
+                } else {
+                    self.text_opacity
+                };
+            }
+            departure.now_playing = now_playing;
+            departure.whole_foreground = whole_foreground;
+        } else {
+            let opacity = if !animated {
+                0.0
+            } else if whole_foreground
+                && matches!(self.latest, Presentation::NowPlaying(_))
+                && !self
+                    .reveal
+                    .as_ref()
+                    .is_some_and(|reveal| reveal.whole_foreground)
+            {
+                1.0
+            } else {
+                self.text_opacity
+            };
             self.departure = Some(Departure {
                 started: now,
-                opacity: if animated { self.text_opacity } else { 0.0 },
-                now_playing: matches!(destination, Presentation::NowPlaying(_)),
+                opacity,
+                now_playing,
+                whole_foreground,
             });
         }
     }
@@ -263,9 +312,13 @@ impl<'window> NativeView<'window> {
     }
 
     pub fn reveal_at(&self, prepared_at: Duration) -> Duration {
-        let deadline = self.departure.as_ref().map_or(prepared_at, |departure| {
-            prepared_at.max(departure.started + PHASE)
-        });
+        let Some(departure) = &self.departure else {
+            return prepared_at.max(self.fields.departure_deadline().unwrap_or(prepared_at));
+        };
+        let deadline = prepared_at.max(departure.started + PHASE);
+        if departure.whole_foreground {
+            return deadline;
+        }
         deadline.max(self.fields.departure_deadline().unwrap_or(deadline))
     }
 
@@ -277,20 +330,24 @@ impl<'window> NativeView<'window> {
         now: Duration,
         animated: bool,
     ) {
-        let inherited = self.lyrics.inherit_composition(self.last_frame, now);
+        let whole_foreground = self.fades_whole_foreground(presentation);
         let previous_composition = self.lyrics.frame_at(self.last_frame).composition_progress;
-        let selective = matches!(
+        let now_playing_replacement = matches!(
             (&self.latest, presentation),
             (Presentation::NowPlaying(_), Presentation::NowPlaying(_))
         );
-        let same_art = same_artwork(
-            &self.graphics.current().presentation,
-            &prepared.presentation,
-        );
+        let same_art = !whole_foreground
+            && same_artwork(
+                &self.graphics.current().presentation,
+                &prepared.presentation,
+            );
         let mut incoming = Self::with_identity_row(prepared, revision, self.identity_row.clone());
-        if selective {
+        if matches!(presentation, Presentation::FullField(_)) {
+            incoming.orientation = self.orientation;
+        }
+        if now_playing_replacement {
             incoming.progress = std::mem::take(&mut self.progress);
-            incoming.persistent_progress = true;
+            incoming.persistent_progress = !whole_foreground;
             if let Presentation::NowPlaying(value) = presentation {
                 incoming.progress.replace(value, revision, now, animated);
                 if value.progress.is_none()
@@ -302,18 +359,26 @@ impl<'window> NativeView<'window> {
                     incoming.timing = ReplacementFade::new(Timing::Progress);
                 }
             }
+        }
+        if now_playing_replacement && !whole_foreground {
             incoming.fields =
                 std::mem::replace(&mut self.fields, SelectiveForeground::new(presentation));
             incoming.fields.request(presentation, now, animated);
             incoming.fields.reflow();
             incoming.fields.reveal_prepared(presentation, now);
         }
-        if animated && !selective && matches!(presentation, Presentation::NowPlaying(_)) {
+        if animated
+            && !whole_foreground
+            && !now_playing_replacement
+            && matches!(presentation, Presentation::NowPlaying(_))
+        {
             incoming.fields.reveal_all(now);
         }
         incoming.latest = presentation.clone();
         if animated {
-            incoming.lyrics = inherited;
+            if !whole_foreground {
+                incoming.lyrics = self.lyrics.inherit_composition(self.last_frame, now);
+            }
             let previous = std::mem::replace(
                 &mut self.graphics,
                 Graphics::Single(Box::new(incoming.prepared.clone())),
@@ -340,6 +405,7 @@ impl<'window> NativeView<'window> {
                 started: now,
                 full_field: matches!(presentation, Presentation::FullField(_)),
                 same_art,
+                whole_foreground,
             });
             incoming.text_opacity = 0.0;
         }
@@ -459,6 +525,7 @@ impl<'window> NativeView<'window> {
         let mut scene = Scene::default();
         let mut weight = 1.0;
         let mut opacity = 1.0;
+        let mut whole_foreground = false;
         if let Some(reveal) = &mut self.reveal {
             weight = phase(now, reveal.started, PHASE) as f32;
             if !reveal.same_art {
@@ -468,6 +535,11 @@ impl<'window> NativeView<'window> {
                     1.0 - weight,
                     now,
                 );
+                if reveal.whole_foreground {
+                    for graphic in &mut scene.graphics {
+                        graphic.clear_artwork();
+                    }
+                }
             }
             opacity = if reveal.full_field {
                 phase(now, reveal.started + PHASE, PHASE) as f32
@@ -477,6 +549,7 @@ impl<'window> NativeView<'window> {
             if reveal.same_art {
                 weight = 1.0;
             }
+            whole_foreground = reveal.whole_foreground;
             if now.saturating_sub(reveal.started)
                 >= if reveal.full_field { PHASE * 2 } else { PHASE }
             {
@@ -489,8 +562,13 @@ impl<'window> NativeView<'window> {
             weight,
             now,
         );
+        let artwork_reveal_weight = if whole_foreground { weight } else { 1.0 };
         if let Some(departure) = &self.departure {
             opacity = departure.opacity * (1.0 - phase(now, departure.started, PHASE) as f32);
+            whole_foreground = departure.whole_foreground;
+            if whole_foreground && artwork_reveal_weight > 0.0 {
+                scene.fade_artwork((opacity / artwork_reveal_weight).min(1.0));
+            }
         }
         self.text_opacity = opacity;
         let mut presentation = self.latest.clone();
@@ -521,7 +599,7 @@ impl<'window> NativeView<'window> {
                 palette: self.palette(now),
                 now,
                 animated,
-                opacity,
+                opacity: if whole_foreground { 1.0 } else { opacity },
                 status: if matches!(presentation, Presentation::NowPlaying(_)) {
                     status(&self.latest)
                 } else {
@@ -569,6 +647,11 @@ impl<'window> NativeView<'window> {
             }
             Presentation::FullField(_) => {
                 self.identity_visibility = IdentityRowVisibility::Visible;
+            }
+        }
+        if whole_foreground && opacity < 1.0 {
+            for sprite in &mut scene.sprites {
+                sprite.geometry.color.alpha *= opacity;
             }
         }
         if let Some(text) = &self.prepared.diagnostics {

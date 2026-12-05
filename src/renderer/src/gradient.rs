@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use crate::{PresentationPalette, Rgb, Viewport};
+use crate::{NowPlayingOrientation, PresentationPalette, Rgb, Viewport};
 
 const GRADIENT_ANGLE_DEGREES: f64 = 112.0;
 const ARTWORK_HOLD: f64 = 0.21;
@@ -75,11 +75,8 @@ impl NowPlayingGradientLookup {
     pub const QUANTIZATION_ONE: i32 = BLUE_NOISE_AREA as i32;
 
     pub fn new(palette: PresentationPalette, viewport: Viewport) -> Self {
-        let geometry = GradientGeometry::new(viewport);
-        let last = geometry.origin
-            + i64::from(viewport.width_px - 1) * geometry.step_x
-            + i64::from(viewport.height_px - 1) * geometry.step_y;
-        assert!(geometry.origin >= 0 && last <= i64::from(u32::MAX));
+        let [origin, step_x, step_y] =
+            Self::position_steps(viewport, NowPlayingOrientation::ArtworkLeft);
         let mut colors: Vec<_> = GradientColors::new(palette)
             .quantized_lut()
             .into_iter()
@@ -95,9 +92,24 @@ impl NowPlayingGradientLookup {
         colors.resize((Self::WIDTH * Self::HEIGHT) as usize, [0; 4]);
         Self {
             colors,
-            origin: geometry.origin as u32,
-            step_x: geometry.step_x as u32,
-            step_y: geometry.step_y as u32,
+            origin,
+            step_x,
+            step_y,
+        }
+    }
+
+    pub fn position_steps(viewport: Viewport, orientation: NowPlayingOrientation) -> [u32; 3] {
+        let GradientGeometry {
+            origin,
+            step_x,
+            step_y,
+        } = GradientGeometry::new(viewport);
+        let right = origin + i64::from(viewport.width_px - 1) * step_x;
+        let last = right + i64::from(viewport.height_px - 1) * step_y;
+        assert!(origin >= 0 && last <= i64::from(u32::MAX));
+        match orientation {
+            NowPlayingOrientation::ArtworkLeft => [origin as u32, step_x as u32, step_y as u32],
+            NowPlayingOrientation::ArtworkRight => [right as u32, (-step_x) as u32, step_y as u32],
         }
     }
 

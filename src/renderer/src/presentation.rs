@@ -76,6 +76,7 @@ pub enum PresentationStatusEmphasis {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NowPlayingPresentation {
+    pub orientation: NowPlayingOrientation,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -92,6 +93,13 @@ pub struct NowPlayingPresentation {
     pub lyrics: Option<Box<LyricPresentation>>,
     /// A timeline is available even when playback is outside its composition interval.
     pub lyrics_known: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NowPlayingOrientation {
+    #[default]
+    ArtworkLeft,
+    ArtworkRight,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,6 +277,11 @@ pub struct PresentationState {
     snapshot: PresentationSnapshot,
     timing: TimingContinuity,
     now_playing_generation: u64,
+    orientation: NowPlayingOrientation,
+    target_orientation: NowPlayingOrientation,
+    orientation_dwell: Duration,
+    now_playing_anchored_at: Option<Duration>,
+    displayed_now_playing: Option<DisplayedNowPlaying>,
     oled_protection: OledProtectionConfiguration,
     pixel_shift_anchored_at: Duration,
     inactivity_condition: Option<InactivityCondition>,
@@ -310,6 +323,19 @@ struct KnownNowPlaying {
     title: Option<String>,
     artist: Option<String>,
     album: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct DisplayedNowPlaying {
+    zone_id: Option<String>,
+    track: Option<KnownNowPlaying>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NowPlayingContinuity {
+    Continues,
+    Replacement,
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -361,7 +387,7 @@ impl TimingContinuity {
         next: &PresentationSnapshot,
         anchored_at: PresentationTime,
         behavior: PresentationBehavior,
-    ) -> Result<bool, PresentationError> {
+    ) -> Result<NowPlayingContinuity, PresentationError> {
         let next_authoritative_position =
             authoritative_position_anchor(next, anchored_at, behavior)?;
         let zone_continues = previous.availability == Availability::Available
@@ -369,12 +395,12 @@ impl TimingContinuity {
             && previous.tracked_zone.as_ref().map(|zone| zone.id.as_str())
                 == next.tracked_zone.as_ref().map(|zone| zone.id.as_str());
         let next_known = next.now_playing.as_ref().map(KnownNowPlaying::from);
-        let now_playing_continues = zone_continues
-            && self.known_now_playing.as_ref().is_some_and(|known| {
-                next_known
-                    .as_ref()
-                    .is_some_and(|next| known.is_compatible_with(next))
-            });
+        let track_compatibility = self
+            .known_now_playing
+            .as_ref()
+            .zip(next_known.as_ref())
+            .map(|(known, next)| known.is_compatible_with(next));
+        let now_playing_continues = zone_continues && track_compatibility == Some(true);
         let now_playing_changed = zone_continues
             && next_known.is_some()
             && (self.awaiting_first_track
@@ -460,7 +486,13 @@ impl TimingContinuity {
                 .map(|known| known.enriched_with(next)),
             (_, next) => next,
         };
-        Ok(now_playing_continues)
+        Ok(if now_playing_continues {
+            NowPlayingContinuity::Continues
+        } else if !zone_continues || track_compatibility == Some(false) {
+            NowPlayingContinuity::Replacement
+        } else {
+            NowPlayingContinuity::Unknown
+        })
     }
 
     fn resolved_at(
@@ -577,6 +609,11 @@ impl PresentationState {
             snapshot: disconnected_snapshot(0),
             timing: TimingContinuity::discarded(),
             now_playing_generation: 0,
+            orientation: NowPlayingOrientation::default(),
+            target_orientation: NowPlayingOrientation::default(),
+            orientation_dwell: Duration::ZERO,
+            now_playing_anchored_at: None,
+            displayed_now_playing: None,
             oled_protection,
             pixel_shift_anchored_at: anchored_at,
             inactivity_condition: Some(InactivityCondition::Unavailable(
@@ -624,6 +661,11 @@ impl PresentationState {
             snapshot,
             timing,
             now_playing_generation: 0,
+            orientation: NowPlayingOrientation::default(),
+            target_orientation: NowPlayingOrientation::default(),
+            orientation_dwell: Duration::ZERO,
+            now_playing_anchored_at: None,
+            displayed_now_playing: None,
             oled_protection,
             pixel_shift_anchored_at: anchored_at.monotonic,
             inactivity_condition,
@@ -662,12 +704,12 @@ impl PresentationState {
                 self.behavior,
             ) && replaces_provisional_dimension(&self.snapshot, &snapshot)
                 && same_composition_except_timing(&self.snapshot, &snapshot);
-        presentation_from_snapshot(&snapshot)?;
+        let next_presentation = presentation_from_snapshot(&snapshot)?;
         let next_inactivity_condition = inactivity_condition(&snapshot);
-        let now_playing_continues =
+        let continuity =
             self.timing
                 .update(&self.snapshot, &snapshot, anchored_at, self.behavior)?;
-        if !now_playing_continues {
+        if continuity != NowPlayingContinuity::Continues {
             self.now_playing_generation += 1;
         }
         if self.inactivity_condition != next_inactivity_condition
@@ -677,9 +719,50 @@ impl PresentationState {
             self.inactivity_anchored_at = anchored_at.monotonic;
         }
         self.snapshot = snapshot;
+        if matches!(next_presentation, Presentation::NowPlaying(_)) {
+            let next_zone_id = self
+                .snapshot
+                .tracked_zone
+                .as_ref()
+                .map(|zone| zone.id.as_str());
+            let next_track = self
+                .snapshot
+                .now_playing
+                .as_ref()
+                .map(KnownNowPlaying::from);
+            let continues_displayed =
+                self.displayed_now_playing
+                    .as_ref()
+                    .is_some_and(|displayed| {
+                        displayed.zone_id.as_deref() == next_zone_id
+                            && displayed
+                                .track
+                                .as_ref()
+                                .zip(next_track.as_ref())
+                                .is_some_and(|(prev, next)| prev.is_compatible_with(next))
+                    });
+            let replaces_displayed = match &self.displayed_now_playing {
+                None => true,
+                Some(_) if continues_displayed => false,
+                Some(displayed) => {
+                    displayed.zone_id.as_deref() != next_zone_id
+                        || displayed
+                            .track
+                            .as_ref()
+                            .zip(next_track.as_ref())
+                            .is_some_and(|(prev, next)| !prev.is_compatible_with(next))
+                        || continuity == NowPlayingContinuity::Replacement
+                }
+            };
+            if replaces_displayed {
+                self.choose_orientation(anchored_at.monotonic);
+            } else {
+                self.target_orientation = self.orientation;
+            }
+        }
         let next_presentation = self.presentation_at(anchored_at.monotonic)?;
         Ok(
-            if !now_playing_continues
+            if continuity != NowPlayingContinuity::Continues
                 && matches!(previous_presentation, Presentation::NowPlaying(_))
                 && matches!(next_presentation, Presentation::NowPlaying(_))
             {
@@ -710,12 +793,88 @@ impl PresentationState {
         update
     }
 
+    fn choose_orientation(&mut self, now: Duration) {
+        let elapsed = self
+            .now_playing_anchored_at
+            .map_or(Duration::ZERO, |start| now.saturating_sub(start));
+        let dwell = self.orientation_dwell.saturating_add(elapsed);
+        self.target_orientation = if self.behavior == PresentationBehavior::Dynamic
+            && self
+                .oled_protection
+                .layout_flip_dwell()
+                .is_some_and(|threshold| dwell >= threshold)
+        {
+            match self.orientation {
+                NowPlayingOrientation::ArtworkLeft => NowPlayingOrientation::ArtworkRight,
+                NowPlayingOrientation::ArtworkRight => NowPlayingOrientation::ArtworkLeft,
+            }
+        } else {
+            self.orientation
+        };
+    }
+
+    /// Account for the resolved presentation when it becomes visible.
+    pub fn observe_displayed(&mut self, presentation: &Presentation, now: Duration) {
+        if self.behavior == PresentationBehavior::StaticFixture {
+            return;
+        }
+        match presentation {
+            Presentation::NowPlaying(value) if value.orientation != self.orientation => {
+                self.orientation = value.orientation;
+                self.orientation_dwell = Duration::ZERO;
+                self.now_playing_anchored_at = Some(now);
+                self.record_displayed_now_playing();
+            }
+            Presentation::NowPlaying(_) => {
+                self.now_playing_anchored_at.get_or_insert(now);
+                self.record_displayed_now_playing();
+            }
+            Presentation::FullField(_) => {
+                self.displayed_now_playing = None;
+                if let Some(start) = self.now_playing_anchored_at.take() {
+                    self.orientation_dwell = self
+                        .orientation_dwell
+                        .saturating_add(now.saturating_sub(start));
+                }
+            }
+        }
+    }
+
+    fn record_displayed_now_playing(&mut self) {
+        let zone_id = self
+            .snapshot
+            .tracked_zone
+            .as_ref()
+            .map(|zone| zone.id.clone());
+        let track = self
+            .snapshot
+            .now_playing
+            .as_ref()
+            .map(KnownNowPlaying::from);
+        self.displayed_now_playing = Some(match self.displayed_now_playing.take() {
+            Some(previous) if previous.zone_id == zone_id => {
+                let track = match (previous.track, track) {
+                    (Some(prev), Some(next)) if prev.is_compatible_with(&next) => {
+                        Some(prev.enriched_with(next))
+                    }
+                    (_, next) => next,
+                };
+                DisplayedNowPlaying { zone_id, track }
+            }
+            _ => DisplayedNowPlaying { zone_id, track },
+        });
+    }
+
     pub fn presentation_at(&self, now: Duration) -> Result<Presentation, PresentationError> {
-        presentation_from_snapshot_with_timing(
+        let mut presentation = presentation_from_snapshot_with_timing(
             &self.snapshot,
             self.timing.resolved_at(&self.snapshot, now, self.behavior),
             self.timing.grace.is_active_at(now),
-        )
+        )?;
+        if let Presentation::NowPlaying(value) = &mut presentation {
+            value.orientation = self.target_orientation;
+        }
+        Ok(presentation)
     }
 
     pub fn revision(&self) -> u64 {
@@ -1061,6 +1220,7 @@ fn presentation_from_snapshot_with_timing(
             .and_then(|lyrics| lyric_presentation(lyrics, position_seconds))
     });
     let now_playing = NowPlayingPresentation {
+        orientation: NowPlayingOrientation::default(),
         title: usable_metadata_line(
             now_playing.and_then(|now_playing| now_playing.title.as_deref()),
         ),

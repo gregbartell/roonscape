@@ -555,6 +555,7 @@ impl Runtime<'_> {
             && let (Presentation::NowPlaying(value), Presentation::NowPlaying(old)) =
                 (&mut presentation, &self.rendered)
         {
+            value.orientation = old.orientation;
             value.title.clone_from(&old.title);
             value.artist.clone_from(&old.artist);
             value.album.clone_from(&old.album);
@@ -571,6 +572,7 @@ impl Runtime<'_> {
         )
         .presentation;
         if reveal_ready && let Some(prepared) = self.ready.take() {
+            self.state.observe_displayed(&resolved, now);
             self.installed_key = self.key.clone();
             self.installed_token = self.token;
             self.installed_artwork = prepared.artwork.as_ref().map(|texture| texture.identity());

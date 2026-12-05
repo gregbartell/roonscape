@@ -1,4 +1,4 @@
-use crate::presentation::NowPlayingPresentation;
+use crate::presentation::{NowPlayingOrientation, NowPlayingPresentation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Viewport {
@@ -520,6 +520,7 @@ pub struct NowPlayingInformationLayout {
 pub struct NowPlayingLayout {
     pub outer_gutter_px: u32,
     pub column_gap_px: u32,
+    pub artwork_left_viewport_x_px: u32,
     pub artwork_column_width_px: u32,
     pub artwork_field_width_px: u32,
     pub artwork_field_height_px: u32,
@@ -580,8 +581,6 @@ impl NowPlayingLayout {
         layout.artwork_column_width_px = artwork_size_px;
         layout.artwork_field_width_px = artwork_size_px;
         layout.artwork_field_height_px = artwork_size_px;
-        layout.information.left_viewport_x_px =
-            layout.outer_gutter_px + artwork_size_px + layout.column_gap_px;
         layout.information.utility_width_px = interpolate_px(
             layout.information.utility_width_px,
             lyric_utility_width_px,
@@ -592,6 +591,21 @@ impl NowPlayingLayout {
             lyric_utility_width_px,
             progress,
         );
+        match presentation.orientation {
+            NowPlayingOrientation::ArtworkLeft => {
+                layout.information.left_viewport_x_px =
+                    layout.outer_gutter_px + artwork_size_px + layout.column_gap_px;
+            }
+            NowPlayingOrientation::ArtworkRight => {
+                let artwork_left = viewport.width_px - layout.outer_gutter_px - artwork_size_px;
+                let utility_width = artwork_left - layout.column_gap_px - layout.outer_gutter_px;
+                layout.artwork_left_viewport_x_px = artwork_left;
+                layout.information.left_viewport_x_px = layout.outer_gutter_px;
+                layout.information.utility_width_px = utility_width;
+                layout.information.musical_metadata_width_px =
+                    musical_metadata_width_px(viewport, utility_width);
+            }
+        }
         layout.refresh_identity_row();
         layout.metadata_roles = metadata_roles(presentation);
         layout.footer_content = if presentation.progress.is_some() {
@@ -627,11 +641,7 @@ impl NowPlayingLayout {
         let information = NowPlayingInformationLayout {
             left_viewport_x_px: outer_gutter_px + artwork_column_width_px + column_gap_px,
             utility_width_px,
-            musical_metadata_width_px: utility_width_px.min(rounded_fraction(
-                viewport.height_px,
-                72,
-                100,
-            )),
+            musical_metadata_width_px: musical_metadata_width_px(viewport, utility_width_px),
         };
         let artwork_shadow_offset_px = scaled(viewport.height_px, 0.0028, 2, 7);
         let artwork_shadow_blur_px = scaled(viewport.height_px, 0.013, 10, 31);
@@ -717,6 +727,7 @@ impl NowPlayingLayout {
         let mut layout = Self {
             outer_gutter_px,
             column_gap_px,
+            artwork_left_viewport_x_px: outer_gutter_px,
             artwork_column_width_px,
             artwork_field_width_px: artwork_field_size_px,
             artwork_field_height_px: artwork_field_size_px,
@@ -816,6 +827,10 @@ impl NowPlayingLayout {
 
 fn interpolate_px(from: u32, to: u32, progress: f64) -> u32 {
     (f64::from(from) + (f64::from(to) - f64::from(from)) * progress).round() as u32
+}
+
+fn musical_metadata_width_px(viewport: Viewport, utility_width_px: u32) -> u32 {
+    utility_width_px.min(rounded_fraction(viewport.height_px, 72, 100))
 }
 
 fn metadata_roles(presentation: &NowPlayingPresentation) -> Vec<NowPlayingRole> {

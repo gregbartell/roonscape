@@ -8,13 +8,14 @@ part of the supported presentation range.
 
 ## Composition and hierarchy
 
-The artwork field occupies the larger left side of the Now Playing
-presentation. It has enough surrounding space for the artwork to read as an
-album sleeve and for its shadow to remain inside the display. The narrower
-right side is one information rail with three stable vertical regions: compact
-Presentation Status, a vertically centered Title/Artist/Album group, and a
-unified footer containing progress or indeterminate activity followed by the
-Output and Zone identity row.
+Now Playing starts in `ArtworkLeft` orientation, with artwork on the left and
+the information rail on the right. In `ArtworkRight`, the information rail
+starts at the left outer gutter and the artwork square ends at the right outer
+gutter. Both orientations use the same column gap and give the artwork and its
+shadow room to read as an album sleeve. The information rail has three stable
+vertical regions with compact Presentation Status, a vertically centered
+Title/Artist/Album group, and a unified footer containing progress or
+indeterminate activity followed by the Output and Zone identity row.
 
 The imaginary square artwork field is the lesser of 84% of viewport height and
 56% of viewport width, then is centered vertically. The continuous width cap
@@ -28,6 +29,8 @@ group is capped to a width of approximately 72% of viewport height. That
 musical measure remains on the strict rail, while Presentation Status,
 progress or activity, timing, and identities retain the complete utility
 width.
+Text stays left-aligned in `ArtworkRight`, including the capped musical
+metadata measure and the timing row.
 
 Presentation Status begins at a fixed responsive inset below the imaginary
 square artwork field's top edge. The footer sits low in the rail but is
@@ -97,6 +100,12 @@ of viewport height and 42% of viewport width. Presentation Status and the
 unified footer retain their vertical anchors and travel with the information rail. A compact Title/Artist
 masthead replaces the ordinary Title/Artist/Album group; Album is omitted in
 this composition.
+
+The Synchronized Lyric Composition follows the active Now Playing orientation.
+In `ArtworkRight`, the artwork's right edge and the rail's left edge stay
+anchored to their outer gutters as the artwork square interpolates between
+ordinary and compact sizes. The Lyric Reel uses the wider information rail,
+and the compact Title and Artist retain the 72% viewport-height measure cap.
 
 The active Cue is the room-scale focal point on the information rail. Its first
 line lands at the fixed viewport-specific Primary Position, independently of
@@ -222,8 +231,10 @@ usable artwork, a restrained square field preserves the composition without
 inventing an icon or label.
 
 One solid accent print plate sits behind the visible decorated artwork
-rectangle at a deliberately misregistered responsive down-and-right offset. At
-3840×2160 the offset is approximately 24 px right and 16 px down. Supplied
+rectangle at a deliberately misregistered responsive down-and-right offset in
+both orientations. The outer gutters leave room for the plate and shadow
+throughout the foreground pixel-shift envelope. At 3840×2160 the offset is
+approximately 24 px right and 16 px down. Supplied
 non-square artwork receives a matching non-square plate centered on the same
 visible bounds before the offset is applied; the imaginary square reservation
 and every information-rail anchor remain unchanged. Missing or unusable artwork
@@ -275,8 +286,10 @@ retune it.
 
 The artwork-derived gradient uses stable geometry across revisions: the
 artwork field holds through approximately the first fifth, transitions near
-the middle, and reaches the metadata field at the far edge on an angle near
-112 degrees. A luminance ceiling compresses only light results that would
+the middle, and reaches the metadata field at the far edge. The 112-degree
+gradient in `ArtworkLeft` mirrors horizontally to 68 degrees in
+`ArtworkRight`, keeping each field color behind its own content. A luminance
+ceiling compresses only light results that would
 otherwise approach a room-filling near-white field. The calibrated reduction
 is approximately 8–12% at the bright end and preserves the artwork's hue and
 chroma; it does not neutralize dark or teal-heavy palettes.
@@ -417,6 +430,17 @@ current offset and cadence. The artwork, border, shadow, print plate, and all
 foreground sprites move together within the layout's existing clearance.
 The gradient or solid background stays fixed and fills the entire viewport.
 
+The Renderer accumulates monotonic display time on the current Now Playing
+orientation, including Paused and Starting with content. Full-field
+Presentations pause the dwell clock, including when unavailable artwork
+leaves too little content for Now Playing. Once that time reaches
+`oledProtection.layoutFlipDwellSeconds` (900 seconds by default), the next
+Now Playing Transition swaps the orientation and resets the dwell. Compatible
+same-track updates, artwork refreshes, seeks, and Lyric Composition Transitions
+leave the orientation in place. A `null` dwell disables the swap. Full-field
+Presentations retain their centered layout, and Static Fixture Mode defaults
+to `ArtworkLeft`.
+
 The Now Playing identity row holds at full opacity for 10 seconds, then fades
 to zero over one second. The hold starts when Now Playing first appears after
 Renderer startup, when it returns after Disconnected, Output unavailable, or
@@ -458,7 +482,14 @@ animated transitions while keeping timing, progress, and pixel-shift live.
 ### Now Playing Transitions and content updates
 
 A Now Playing Transition enters Now Playing from a Full-field Presentation or
-replaces a track. Between Now Playing presentations, compare the displayed Title,
+replaces a track. An orientation flip fades the entire outgoing foreground
+over 225 ms, including the artwork, print plate, unchanged metadata,
+Presentation Status, progress rail, and any visible identity row. The layout
+switches while the foreground is invisible. The incoming foreground and its
+mirrored gradient reveal together over 225 ms. Reduced animation applies the
+incoming orientation immediately.
+
+For transitions that keep the orientation, compare the displayed Title,
 Artist, Album, Presentation Status, Output, and Zone independently against actual
 incoming values. Retain unchanged text, identity labels, and separators through
 the transition. The identity row shares its own visibility across tracks.
