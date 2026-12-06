@@ -8,5 +8,5 @@ runs:
       shell: bash
       run: |
         mapfile -t packages < <(node -p 'require("./scripts/development-host-packages.json").ubuntu.join("\n")')
-        sudo apt-get update
-        sudo apt-get install --yes "${packages[@]}"
+        sudo DEBIAN_FRONTEND=noninteractive apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes "${packages[@]}"
