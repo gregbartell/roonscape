@@ -279,12 +279,6 @@ remain recognizably connected to the artwork. Neutral and nearly neutral
 artwork keeps restrained fields, text, and accents without inventing hues or
 turning weak casts into vivid colors.
 
-For the same artwork, background colors, geometry, and intensity remain
-identical in the ordinary Now Playing Screen and the Lyrics Layout.
-The background must support both the artwork and readable lyrics from the
-outset; entering or leaving the Lyrics Layout does not
-retune it.
-
 The artwork-derived gradient uses stable geometry across revisions: the
 artwork field holds through approximately the first fifth, transitions near
 the middle, and reaches the metadata field at the far edge. The 112-degree
@@ -333,6 +327,51 @@ color and must respect the foreground hierarchy. The fixed no-art palette
 supplies the same roles when artwork is unavailable. Strong color emphasis
 serves the active cue, print plate, active Status Indicator, determinate
 progress fill, and indeterminate activity according to their roles.
+
+### Pigment Currents background
+
+Pigment Currents extends the artwork's atmosphere with six soft color pools
+circulating on two overlapping elliptical currents. One sweeps from behind
+the ordinary artwork reservation toward the far edge, and the other spans
+the stage. The Renderer derives the pools from meaningful color pockets in
+the same artwork sample used for the presentation palette. Regions smaller
+than about 1.5% of the cover do not seed pools. Each pool blends its home color
+with color sampled by a probe that wanders within its home region whenever the
+region has room for the probe filter, or holds its home color for very narrow
+regions. When the cover yields too few pockets, palette field colors supplement
+them, preserving the restrained hues of neutral or single-tone artwork.
+
+The pools stretch along their direction of travel and fold into the
+three-stop gradient through a gentle flow warp. Overlapping pools add a
+subtle glow. The gradient anchors lightness in OKLab, preserving light and
+dark palette polarity and the dark field required by
+`oledProtection.darkPaletteOnly`.
+The background calms chroma and lightness variation from the compact artwork's
+edge across the gap and behind the full Lyric Reel width, including active
+and supporting Cues. The ordinary artwork reservation anchors circulation,
+and the same rail calming applies in both layouts. Entering or leaving Lyrics
+Layout leaves the background's geometry, colors, and motion continuous.
+
+Each lap takes approximately 40 to 60 seconds. The artwork sample determines
+the pools' lanes, periods, and starting phases. A single monotonic animation
+clock supplies the phase for all visible backgrounds. Seeks, track changes,
+compatible updates, Lyrics Layout transitions, and Layout Flips preserve that
+clock. Consecutive tracks with identical artwork continue the same currents
+without a jump or restart.
+
+| Condition | Background |
+| --- | --- |
+| Playing or Starting on a Now Playing Screen with usable artwork (animation enabled) | Pigment Currents advances at the display-paced cadence. |
+| Paused on a Now Playing Screen with usable artwork (animation enabled) | The currents decelerate and the overlap glow settles over about two seconds. The Renderer holds the resting frame and stops requesting continuous background frames. Playback resumes from that phase. |
+| Platform reduced animation or Static Fixture Mode | The Now Playing Screen uses the static three-stop gradient. |
+| Now Playing Screen without usable artwork | The static three-stop gradient uses the fixed navy, coral, and cream palette. |
+| Status Screen | A static solid background fills the screen. |
+
+Once Paused settles, the Renderer sleeps between other scheduled work such as
+inactivity dimming and foreground pixel shift. Inactivity dimming applies
+uniformly to the resting background. See the
+[shader decision](../adr/0006-render-pigment-currents-in-the-fragment-shader.md)
+for the rendering and scheduling tradeoff.
 
 ## Status Indicator
 
@@ -404,10 +443,11 @@ characters.
 
 ## Motion and inactivity
 
-Motion is restrained to information that changes over time or protects the
-display. Determinate progress advances in place while Playing and remains
-frozen between timing updates while Paused. Status and timing updates retain unchanged text and its
-position in the current composition. Replacement text in the same space fades
+Motion supports changing information, OLED Protection, and the artwork's
+atmosphere through Pigment Currents. Determinate progress advances in place
+while Playing and remains frozen between timing updates while Paused. Status
+and timing updates retain unchanged text and its position in the current
+composition. Replacement text in the same space fades
 out completely before its replacement fades in; determinate timing appears
 immediately when available, then numeric progress advances in place.
 A transition to a Status Screen retires outgoing text,
@@ -437,7 +477,8 @@ in Roon Availability. A clock jump takes effect on the next frame.
 
 The artwork, border, shadow, print plate, and all
 foreground sprites move together within the layout's existing clearance.
-The gradient or solid background stays fixed and fills the entire viewport.
+The background stays anchored to the viewport and fills it throughout each
+foreground pixel shift.
 
 The Renderer accumulates monotonic display time on the current Layout Flip
 side, including Paused and Starting with content. Status Screens
@@ -498,8 +539,8 @@ every N refreshes, choosing the smallest integer N that keeps the cadence at or
 below 60 fps: 120 Hz gives 60 fps, 144 Hz gives 48 fps, and 75 Hz gives 37.5 fps.
 Preserve fractional refresh rates and stable spacing through timing-estimate
 jitter. This applies to composition and content transitions, Lyric Reel motion,
-foreground pixel-shift glides, determinate progress while Playing, Starting,
-and the activity waveform.
+Pigment Currents, foreground pixel-shift glides, determinate progress while
+Playing, Starting, and the activity waveform.
 Numeric time labels change only when their displayed values change. Inactivity
 dimming is discrete. Static Fixture Mode shows settled transitions, fixed
 progress, full opacity, and zero foreground offset. Reduced animation disables
@@ -511,8 +552,10 @@ A Now Playing Transition enters the Now Playing Screen from a Status Screen or
 replaces a track. A Layout Flip fades the entire outgoing foreground
 over 225 ms, including the artwork, print plate, unchanged metadata,
 Status Indicator, progress rail, and any visible identity row. The layout
-switches while the foreground is invisible. The incoming foreground and its
-mirrored gradient reveal together over 225 ms. Reduced animation applies the
+switches while the foreground is invisible. The incoming foreground reveals
+over 225 ms as the outgoing and incoming backgrounds blend. `ArtworkRight`
+mirrors the currents, gradient axis, and rail calming horizontally, keeping
+each behind its corresponding content. Reduced animation applies the
 incoming Layout Flip immediately.
 
 For transitions that keep the same Layout Flip side, compare the displayed Title,
@@ -521,8 +564,10 @@ incoming values. Retain unchanged text, identity labels, and separators through
 the transition. The identity row shares its own visibility across tracks.
 Missing incoming values clear the corresponding outgoing content.
 Fade only changed text out over 225 ms, replace it while invisible, and reveal
-it over 225 ms together with changed artwork and its background. Fields changing
-together share these phases. Identical artwork remains continuously visible.
+it over 225 ms together with changed artwork and its background. The outgoing
+and incoming backgrounds blend over that reveal using the same animation clock.
+Fields changing together share these phases. Identical artwork remains
+continuously visible.
 Incoming timing and lyric motion remain live throughout the reveal. When the
 Layout Flip side and lyric timeline stay the same, the Lyric Reel stays fully
 visible through departure and reveal. If a compatible track's timeline is
@@ -583,7 +628,7 @@ revealing the latest destination's text, rather than completing an obsolete
 presentation.
 
 Compatible updates to the current track change only the affected content.
-Crossfade artwork and its background palette together over 225 ms while text
+Crossfade artwork and its background together over 225 ms while text
 remains visible. Apply the same independent field comparison, invisible
 replacement, and smooth repositioning to partial metadata and identity updates.
 Unchanged Status Indicator, timing, and lyrics remain visible and live.
