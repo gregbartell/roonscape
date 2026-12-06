@@ -1,12 +1,25 @@
 name: Set up native test environment
 description: Install the shared native dependencies required by repository checks
 
+outputs:
+  fingerprint:
+    description: Hash of the runner image and installed native packages
+    value: ${{ steps.install.outputs.fingerprint }}
+
 runs:
   using: composite
   steps:
     - name: Install native test dependencies
+      id: install
       shell: bash
       run: |
         mapfile -t packages < <(node -p 'require("./scripts/development-host-packages.json").ubuntu.join("\n")')
         sudo DEBIAN_FRONTEND=noninteractive apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes "${packages[@]}"
+        fingerprint=$(
+          {
+            printf 'image=%s:%s\narch=%s\n' "${ImageOS:-}" "${ImageVersion:-}" "$(uname -m)"
+            dpkg-query -W -f='${Package}:${Architecture}=${Version}\n' | LC_ALL=C sort
+          } | sha256sum | awk '{print $1}'
+        )
+        echo "fingerprint=${fingerprint}" >> "$GITHUB_OUTPUT"

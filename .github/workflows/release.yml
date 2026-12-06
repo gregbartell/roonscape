@@ -41,25 +41,43 @@ jobs:
             fi
           fi
       - name: Set up native test environment
+        id: native
         uses: ./.github/actions/setup-native-test-environment
       - name: Select pinned package and Rust toolchains
         run: |
           npm install --global "$(node -p 'require("./package.json").packageManager')"
           rust_pin=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           rustup toolchain install "$rust_pin" --profile minimal --component rustfmt --component clippy
-      - name: Cache Cargo dependencies and build outputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/
-          key: cargo-release-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-downloads-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-            cargo-release-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
-            cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+            cargo-downloads-${{ runner.os }}-
+      - name: Cache Release Cargo build outputs
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/
+          key: cargo-release-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+            cargo-release-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-
+            cargo-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore Release Cargo build outputs
+        if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/
+          key: cargo-release-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+            cargo-release-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-
+            cargo-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Prepare worktree
         run: npm run dev:prepare
       - name: Run checks and design tests
