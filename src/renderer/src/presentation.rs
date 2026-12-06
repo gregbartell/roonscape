@@ -9,8 +9,8 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::configuration::OledProtectionConfiguration;
 use crate::contract::{
-    NowPlaying, Playback, PlaybackSnapshot, RoonAvailability, SynchronizedLyrics, TimingPosition,
-    TrackedOutput, TrackedZone,
+    LyricCue, NowPlaying, Playback, PlaybackSnapshot, RoonAvailability, SynchronizedLyrics,
+    TimingPosition, TrackedOutput, TrackedZone,
 };
 
 const PIXEL_SHIFT_HORIZONTAL_BOUND: i32 = 18;
@@ -21,6 +21,7 @@ const TIMING_CONVERGENCE_RATE: f64 = 0.75;
 const LYRIC_ENTRY_LEAD_SECONDS: f64 = 3.0;
 const LYRIC_FINAL_HOLD_SECONDS: f64 = 3.0;
 const LYRIC_SHORT_OPENING_SECONDS: f64 = 8.0;
+const MIN_INTERIOR_BLANK_CUE_SECONDS: f64 = 2.0;
 
 fn pixel_shift_offset(tick: u128) -> LayoutOffset {
     let tick = (tick % 120) as i32;
@@ -1591,11 +1592,42 @@ fn presentation_progress(position_seconds: f64, duration_seconds: f64) -> Presen
     }
 }
 
+fn is_blank_cue(cue: &LyricCue) -> bool {
+    cue.text.trim().is_empty()
+}
+
 fn first_nonblank_cue_index(lyrics: &SynchronizedLyrics) -> Option<usize> {
-    lyrics
-        .cues
-        .iter()
-        .position(|cue| !cue.text.trim().is_empty())
+    lyrics.cues.iter().position(|cue| !is_blank_cue(cue))
+}
+
+fn display_lyric_cues(lyrics: &SynchronizedLyrics) -> Vec<&LyricCue> {
+    let mut display = Vec::with_capacity(lyrics.cues.len());
+    let mut index = 0;
+    let mut seen_nonblank = false;
+    while index < lyrics.cues.len() {
+        if !is_blank_cue(&lyrics.cues[index]) {
+            display.push(&lyrics.cues[index]);
+            seen_nonblank = true;
+            index += 1;
+            continue;
+        }
+        let run_end = lyrics.cues[index..]
+            .iter()
+            .position(|cue| !is_blank_cue(cue))
+            .map_or(lyrics.cues.len(), |offset| index + offset);
+        let keep_run = match lyrics.cues.get(run_end) {
+            Some(next_nonblank) if seen_nonblank => {
+                next_nonblank.at_seconds - lyrics.cues[index].at_seconds
+                    >= MIN_INTERIOR_BLANK_CUE_SECONDS
+            }
+            _ => true,
+        };
+        if keep_run {
+            display.extend(&lyrics.cues[index..run_end]);
+        }
+        index = run_end;
+    }
+    display
 }
 
 fn lyric_information(
@@ -1627,9 +1659,10 @@ fn lyric_presentation(
     lyrics: &SynchronizedLyrics,
     position_seconds: f64,
 ) -> Option<LyricPresentation> {
-    let first_index = first_nonblank_cue_index(lyrics)?;
-    let first = &lyrics.cues[first_index];
-    let last = lyrics.cues.last()?;
+    let cues = display_lyric_cues(lyrics);
+    let first_index = cues.iter().position(|cue| !is_blank_cue(cue))?;
+    let first = cues[first_index];
+    let last = cues.last()?;
     if position_seconds + LYRIC_ENTRY_LEAD_SECONDS < first.at_seconds
         || position_seconds > last.at_seconds + LYRIC_FINAL_HOLD_SECONDS
     {
@@ -1639,9 +1672,7 @@ fn lyric_presentation(
     let current_index = if preparing {
         first_index
     } else {
-        lyrics
-            .cues
-            .iter()
+        cues.iter()
             .rposition(|cue| cue.at_seconds <= position_seconds)?
     };
     let target_index = if preparing {
@@ -1649,18 +1680,14 @@ fn lyric_presentation(
     } else {
         current_index + 1
     };
-    let handoff = lyrics.cues.get(target_index).and_then(|target| {
+    let handoff = cues.get(target_index).and_then(|target| {
         // Preserve the existing visual pace: the former 620/440 ms motions
         // reached their visible endpoints at 78% of their nominal durations.
-        let lead = if target.text.trim().is_empty() {
-            0.3432
-        } else {
-            0.4836
-        };
+        let lead = if is_blank_cue(target) { 0.3432 } else { 0.4836 };
         let start = (target.at_seconds - lead).max(if preparing {
             0.0
         } else {
-            lyrics.cues[current_index].at_seconds
+            cues[current_index].at_seconds
         });
         (position_seconds > start && position_seconds < target.at_seconds).then(|| LyricHandoff {
             target_index,
@@ -1669,18 +1696,18 @@ fn lyric_presentation(
         })
     });
     Some(LyricPresentation {
-        timeline_signature: lyric_timeline_signature(lyrics),
-        timeline: lyrics.cues.iter().map(|cue| cue.text.clone()).collect(),
+        timeline_signature: lyric_timeline_signature(&cues),
+        timeline: cues.iter().map(|cue| cue.text.clone()).collect(),
         current_index,
         preparing,
         handoff,
     })
 }
 
-fn lyric_timeline_signature(lyrics: &SynchronizedLyrics) -> u64 {
+fn lyric_timeline_signature(cues: &[&LyricCue]) -> u64 {
     let mut hasher = DefaultHasher::new();
-    lyrics.cues.len().hash(&mut hasher);
-    for cue in &lyrics.cues {
+    cues.len().hash(&mut hasher);
+    for cue in cues {
         cue.at_seconds.to_bits().hash(&mut hasher);
         cue.text.hash(&mut hasher);
     }

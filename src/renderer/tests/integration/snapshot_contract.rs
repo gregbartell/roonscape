@@ -469,6 +469,36 @@ fn rejects_invalid_timing_and_stopped_snapshots_with_stale_now_playing() {
 }
 
 #[test]
+fn accepts_up_to_1024_lyric_cues_and_rejects_1025() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(&support::fixture("lyrics-one-line.json")).expect("fixture is JSON");
+    let with_cues = |count: usize, text: &str| {
+        let mut candidate = fixture.clone();
+        candidate["lyrics"]["cues"] = serde_json::json!(
+            (0..count)
+                .map(|index| serde_json::json!({
+                    "atSeconds": index,
+                    "text": if index % 2 == 0 { text } else { "" }
+                }))
+                .collect::<Vec<_>>()
+        );
+        candidate
+    };
+
+    let parsed_alternating = parse_snapshot(&with_cues(320, "Line").to_string())
+        .expect("timelines with more than 256 cues should be accepted");
+    assert_eq!(parsed_alternating.timed_lyrics().unwrap().cues.len(), 320);
+
+    let parsed_limit =
+        parse_snapshot(&with_cues(1_024, "a").to_string()).expect("1,024 cues should be accepted");
+    assert_eq!(parsed_limit.timed_lyrics().unwrap().cues.len(), 1_024);
+
+    let error = parse_snapshot(&with_cues(1_025, "a").to_string())
+        .expect_err("1,025 cues should exceed the schema limit");
+    assert!(error.to_string().contains("violates the schema"));
+}
+
+#[test]
 fn rejects_unordered_duplicate_or_excessive_lyric_text() {
     let fixture: serde_json::Value =
         serde_json::from_str(&support::fixture("lyrics-one-line.json")).expect("fixture is JSON");

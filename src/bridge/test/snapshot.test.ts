@@ -113,11 +113,22 @@ test("rejects synchronized lyric timelines beyond defensive bounds", async () =>
     artwork: null,
   } as const;
 
+  const atCueLimit = await validateSnapshot({
+    ...base,
+    lyrics: {
+      cues: Array.from({ length: 1_024 }, (_, index) => ({
+        atSeconds: index,
+        text: index % 2 === 0 ? "cue" : "",
+      })),
+    },
+  });
+  assert.equal(timedLyrics(atCueLimit.lyrics)?.cues.length, 1_024);
+
   await assert.rejects(
     validateSnapshot({
       ...base,
       lyrics: {
-        cues: Array.from({ length: MAX_LYRIC_CUES + 1 }, (_, index) => ({
+        cues: Array.from({ length: 1_025 }, (_, index) => ({
           atSeconds: index,
           text: "cue",
         })),

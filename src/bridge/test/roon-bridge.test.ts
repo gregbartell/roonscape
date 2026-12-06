@@ -35,6 +35,7 @@ import {
   validateSnapshot,
 } from "../src/snapshot.js";
 import { parseSynchronizedLyrics } from "../src/synchronized-lyrics.js";
+import { alternatingBlankLrc } from "./support.js";
 
 interface RoonBoundary {
   authorizationStore: AuthorizationStore;
@@ -1988,6 +1989,47 @@ test("publishes an accepted lyric timeline independently of timing completeness"
       { atSeconds: 4, text: "Second" },
     ],
   });
+});
+
+test("publishes a lyric timeline with more than 256 cues including alternating blanks", () => {
+  let emitLyrics:
+    Parameters<LyricFeedConnectionFactory>[0]["onEvent"] | undefined;
+  const boundary = createRoonBoundary(
+    "output-speaker-system",
+    unusedArtworkFiles(),
+    () => new Date("2026-08-15T19:20:00Z"),
+    (options) => {
+      options.onConnected();
+      emitLyrics = options.onEvent;
+      return { reportViewed: () => undefined, stop: () => undefined };
+    },
+  );
+  boundary.extensionOptions().core_paired(boundary.core());
+  const zone: RoonZone = {
+    ...artworkZone("track-long-lrc", "Long Lyric Track"),
+    now_playing: {
+      seek_position: 1,
+      length: 360,
+      three_line: { line1: "Long Lyric Track", line2: "Artist" },
+    },
+  };
+  boundary.emitZones("Subscribed", { zones: [zone] });
+
+  emitLyrics?.(
+    {
+      zone_id: "zone-living-room",
+      key: "long-lrc-key",
+      lrc: alternatingBlankLrc(160),
+    },
+    trackedNowPlaying(zone)?.nowPlayingIdentity,
+  );
+
+  const lyrics = timedLyrics(boundary.currentSnapshot().lyrics);
+  assert.ok(lyrics);
+  assert.equal(lyrics.cues.length, 320);
+  assert.equal(lyrics.cues[0]?.text, "Line 0");
+  assert.equal(lyrics.cues[1]?.text, "");
+  assert.deepEqual(boundary.publicationDiagnostics, []);
 });
 
 test("drops an unpublishable lyric timeline without blocking ordinary snapshots", () => {

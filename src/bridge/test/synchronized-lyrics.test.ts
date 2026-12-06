@@ -7,6 +7,7 @@ import {
   MAX_LYRIC_TOTAL_CODE_POINTS,
   parseSynchronizedLyrics,
 } from "../src/synchronized-lyrics.js";
+import { alternatingBlankLrc, formatLrcTimestamp } from "./support.js";
 
 test("parses, orders, and deduplicates synchronized LRC cues", () => {
   assert.deepEqual(
@@ -40,6 +41,31 @@ test("treats null, malformed, invalid Unicode, and cue-free input as unavailable
 test("treats an all-blank LRC timeline as unavailable", () => {
   assert.equal(parseSynchronizedLyrics("[00:01.00]\n[00:02.00]   \n"), null);
   assert.equal(parseSynchronizedLyrics("[00:00.50]\t\n[00:03.25]   "), null);
+});
+
+test("accepts long alternating-blank timelines up to 1,024 cues and rejects 1,025", () => {
+  const alternating = parseSynchronizedLyrics(alternatingBlankLrc(160));
+  assert.ok(alternating);
+  assert.equal(alternating.cues.length, 320);
+  assert.equal(alternating.cues[0]?.text, "Line 0");
+  assert.equal(alternating.cues[1]?.text, "");
+
+  const atLimit = parseSynchronizedLyrics(
+    Array.from(
+      { length: 1_024 },
+      (_, index) => `${formatLrcTimestamp(index)}c`,
+    ).join("\n"),
+  );
+  assert.ok(atLimit);
+  assert.equal(atLimit.cues.length, 1_024);
+
+  const overLimit = parseSynchronizedLyrics(
+    Array.from(
+      { length: 1_025 },
+      (_, index) => `${formatLrcTimestamp(index)}c`,
+    ).join("\n"),
+  );
+  assert.equal(overLimit, null);
 });
 
 test("rejects a timeline beyond any defensive bound", () => {

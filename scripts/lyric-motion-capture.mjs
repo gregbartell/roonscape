@@ -1125,7 +1125,7 @@ const examples = {
     ],
   },
   "short-blanks": {
-    durationSeconds: 22,
+    durationSeconds: 23,
     initialFixture: "src/shared/fixtures/playing.json",
     publications: [
       {
@@ -1142,51 +1142,51 @@ const examples = {
       ),
       reviewFrame(
         6.05,
-        "100ms-blank-entry",
-        "The short Blank Cue starts at its own timestamp.",
+        "100ms-blank-omitted",
+        "The 100 ms interior blank is omitted; direct Reel Lift runs into the next cue.",
       ),
       reviewFrame(
         6.35,
-        "100ms-blank",
-        "Lyrics return during the unfinished 100 ms blank departure.",
+        "100ms-blank-settled",
+        "The next cue settles with no empty row after the omitted 100 ms blank.",
       ),
       reviewFrame(
         8.15,
-        "300ms-blank-entry",
-        "The current cue departs before the next cue activates.",
+        "300ms-blank-omitted",
+        "The 300 ms interior blank is omitted; direct Reel Lift runs into the next cue.",
       ),
       reviewFrame(
         8.55,
-        "300ms-blank",
-        "Lyrics return during the unfinished 300 ms blank departure.",
+        "300ms-blank-settled",
+        "The next cue settles with no empty row after the omitted 300 ms blank.",
       ),
       reviewFrame(
-        10.45,
-        "500ms-blank-settled",
-        "The longer departure settles before lyrics return.",
+        10.25,
+        "500ms-blank-omitted",
+        "The 500 ms interior blank is omitted; the preceding cue stays emphasized into direct Reel Lift.",
       ),
       reviewFrame(
         10.75,
-        "500ms-blank",
-        "Lyrics return after the 500 ms blank settles.",
+        "500ms-blank-settled",
+        "The next cue settles with no empty row after the omitted 500 ms blank.",
       ),
       reviewFrame(
-        15.05,
+        14.65,
         "tall-to-short-300ms-blank",
-        "A tall cue departs across a short blank without a forced dwell.",
+        "A tall cue lifts directly into the next cue across an omitted 300 ms blank.",
       ),
       reviewFrame(
-        17,
+        17.5,
         "longer-blank-context",
-        "A longer blank settles with context and an empty Primary Position.",
+        "A qualifying blank of at least two seconds settles with context and an empty Primary Position.",
       ),
       reviewFrame(
-        18.15,
+        18.75,
         "longer-blank-promotion",
-        "The returning cue lifts out of the longer blank at its timestamp.",
+        "The returning cue lifts out of the qualifying Blank Cue into its timestamp.",
       ),
       reviewFrame(
-        21.5,
+        22.5,
         "single-final-exit",
         "Ordinary Now Playing returns after the final hold.",
       ),
@@ -1443,7 +1443,7 @@ const examples = {
     ],
   },
   "timeline-edge-cases": {
-    durationSeconds: 13,
+    durationSeconds: 14,
     initialFixture: "src/shared/fixtures/playing.json",
     publications: [
       {
@@ -1484,17 +1484,17 @@ const examples = {
         "A middle Blank Cue retains context around an empty Primary Position.",
       ),
       reviewFrame(
-        7.75,
+        8.25,
         "blank-cue-exit-midpoint",
         "A nonblank cue returns from the Blank Cue interval.",
       ),
       reviewFrame(
-        9.8,
+        10.8,
         "long-gap-retains-cue",
         "An unmarked timestamp gap retains the selected cue.",
       ),
       reviewFrame(
-        12.25,
+        13.25,
         "trailing-blank-cue-settled",
         "A trailing Blank Cue remains inside the Lyrics Layout.",
       ),

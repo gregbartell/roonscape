@@ -552,8 +552,27 @@ fn early_first_cues_use_only_the_available_preparation_time() {
     }
 }
 
+fn now_playing_at(
+    snapshot: &mut roonscape_renderer::PlaybackSnapshot,
+    seconds: f64,
+) -> roonscape_renderer::NowPlayingPresentation {
+    snapshot
+        .timing
+        .as_mut()
+        .unwrap()
+        .position
+        .as_mut()
+        .unwrap()
+        .seconds = seconds;
+    let Presentation::NowPlaying(presentation) = presentation_from_snapshot(snapshot).unwrap()
+    else {
+        panic!("Now Playing");
+    };
+    presentation
+}
+
 #[test]
-fn short_blanks_and_returning_lyrics_activate_at_their_timestamps() {
+fn omits_short_interior_blanks_and_keeps_qualifying_blanks() {
     let mut snapshot = snapshot_with_lyrics(
         "paused.json",
         &[
@@ -567,31 +586,164 @@ fn short_blanks_and_returning_lyrics_activate_at_their_timestamps() {
     for (seconds, expected) in [
         (9.4, "Before"),
         (9.999, "Before"),
-        (10.0, ""),
-        (10.299, ""),
+        (10.0, "Before"),
+        (10.299, "Before"),
         (10.3, "After"),
         (14.8, "After"),
         (15.0, ""),
         (19.999, ""),
         (20.0, "Final"),
     ] {
-        snapshot
-            .timing
-            .as_mut()
-            .unwrap()
-            .position
-            .as_mut()
-            .unwrap()
-            .seconds = seconds;
-        let Presentation::NowPlaying(presentation) = presentation_from_snapshot(&snapshot).unwrap()
-        else {
-            panic!("Now Playing");
-        };
+        let lyrics = now_playing_at(&mut snapshot, seconds).lyrics.unwrap();
+        assert_eq!(lyrics.timeline, vec!["Before", "After", "", "Final"]);
+        assert_eq!(lyrics.current(), expected, "at {seconds}");
+    }
+}
+
+#[test]
+fn omits_alternating_short_interior_blanks_with_direct_nonblank_handoff() {
+    let mut snapshot = snapshot_with_lyrics(
+        "paused.json",
+        &[
+            (10.0, "First"),
+            (12.85, ""),
+            (13.0, "Second"),
+            (15.95, ""),
+            (16.0, "Third"),
+            (18.75, " "),
+            (19.0, "Fourth"),
+        ],
+    );
+    for (seconds, expected_current, expected_index, expected_target) in [
+        (12.0, "First", 0, None),
+        (12.75, "First", 0, Some(1)),
+        (12.85, "First", 0, Some(1)),
+        (12.95, "First", 0, Some(1)),
+        (13.0, "Second", 1, None),
+        (15.95, "Second", 1, Some(2)),
+        (16.0, "Third", 2, None),
+        (18.75, "Third", 2, Some(3)),
+        (19.0, "Fourth", 3, None),
+    ] {
+        let lyrics = now_playing_at(&mut snapshot, seconds).lyrics.unwrap();
+        assert_eq!(lyrics.timeline, vec!["First", "Second", "Third", "Fourth"]);
+        assert_eq!(lyrics.current(), expected_current, "at {seconds}");
+        assert_eq!(lyrics.current_index, expected_index, "at {seconds}");
         assert_eq!(
-            presentation.lyrics.unwrap().current(),
-            expected,
+            lyrics.handoff.as_ref().map(|handoff| handoff.target_index),
+            expected_target,
             "at {seconds}"
         );
+        if let Some(handoff) = &lyrics.handoff {
+            assert!(
+                (handoff.duration.as_secs_f64() - 0.4836).abs() < 0.0001,
+                "at {seconds}: {:?}",
+                handoff.duration
+            );
+        }
+    }
+}
+
+#[test]
+fn applies_two_second_threshold_across_single_and_consecutive_interior_blank_runs() {
+    let cases = [
+        (
+            "single 1.99s blank omitted",
+            vec![(5.0, "Before"), (10.0, ""), (11.99, "Next")],
+            vec!["Before", "Next"],
+            10.5,
+            "Before",
+        ),
+        (
+            "single 2.0s blank kept",
+            vec![(5.0, "Before"), (10.0, ""), (12.0, "Next")],
+            vec!["Before", "", "Next"],
+            10.5,
+            "",
+        ),
+        (
+            "consecutive blanks totaling 1.99s omitted",
+            vec![(5.0, "Before"), (10.0, ""), (10.5, " "), (11.99, "Next")],
+            vec!["Before", "Next"],
+            10.5,
+            "Before",
+        ),
+        (
+            "consecutive blanks totaling 2.0s kept",
+            vec![(5.0, "Before"), (10.0, ""), (10.5, " "), (12.0, "Next")],
+            vec!["Before", "", " ", "Next"],
+            10.5,
+            " ",
+        ),
+    ];
+
+    for (label, cues, expected_timeline, sample_seconds, expected_current) in cases {
+        let mut snapshot = snapshot_with_lyrics("paused.json", &cues);
+        let lyrics = now_playing_at(&mut snapshot, sample_seconds)
+            .lyrics
+            .unwrap();
+        assert_eq!(lyrics.timeline, expected_timeline, "{label}");
+        assert_eq!(lyrics.current(), expected_current, "{label}");
+    }
+}
+
+#[test]
+fn preserves_short_trailing_blank_runs_and_final_hold() {
+    let cases = [
+        (
+            "single 0.5s trailing blank",
+            vec![(10.0, "First"), (12.0, "Final"), (12.5, "")],
+            vec!["First", "Final", ""],
+            vec![
+                (12.0, Some("Final")),
+                (12.49, Some("Final")),
+                (12.5, Some("")),
+                (15.5, Some("")),
+                (15.51, None),
+            ],
+        ),
+        (
+            "single 1.35s trailing blank",
+            vec![(10.0, "First"), (12.0, "Final"), (13.35, " ")],
+            vec!["First", "Final", " "],
+            vec![
+                (12.0, Some("Final")),
+                (13.34, Some("Final")),
+                (13.35, Some(" ")),
+                (16.35, Some(" ")),
+                (16.36, None),
+            ],
+        ),
+        (
+            "consecutive short trailing blanks",
+            vec![(10.0, "First"), (12.0, "Final"), (12.5, ""), (13.0, " ")],
+            vec!["First", "Final", "", " "],
+            vec![
+                (12.0, Some("Final")),
+                (12.5, Some("")),
+                (13.0, Some(" ")),
+                (16.0, Some(" ")),
+                (16.01, None),
+            ],
+        ),
+    ];
+
+    for (label, cues, expected_timeline, samples) in cases {
+        let mut snapshot = snapshot_with_lyrics("paused.json", &cues);
+        for (seconds, expected) in samples {
+            let presentation = now_playing_at(&mut snapshot, seconds);
+            assert_eq!(
+                presentation
+                    .lyrics
+                    .as_deref()
+                    .map(|lyrics| lyrics.current()),
+                expected,
+                "{label}, position {seconds}"
+            );
+            if let Some(lyrics) = &presentation.lyrics {
+                assert_eq!(lyrics.timeline, expected_timeline, "{label}");
+            }
+        }
     }
 }
 

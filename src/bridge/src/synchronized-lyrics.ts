@@ -1,6 +1,6 @@
 import { hasUnpairedSurrogate } from "./unicode.js";
 
-export const MAX_LYRIC_CUES = 256;
+export const MAX_LYRIC_CUES = 1_024;
 export const MAX_LYRIC_CUE_CODE_POINTS = 512;
 export const MAX_LYRIC_TOTAL_CODE_POINTS = 16_384;
 const MAX_LRC_BYTES = 64 * 1024;

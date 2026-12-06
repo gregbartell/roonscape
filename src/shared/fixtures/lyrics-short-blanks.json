@@ -70,7 +70,7 @@
         "text": ""
       },
       {
-        "atSeconds": 17.4,
+        "atSeconds": 18.5,
         "text": "The signal returns"
       }
     ]
@@ -80,6 +80,6 @@
       "seconds": 0,
       "sampledAt": "2026-08-15T19:20:00Z"
     },
-    "durationSeconds": 23
+    "durationSeconds": 24
   }
 }

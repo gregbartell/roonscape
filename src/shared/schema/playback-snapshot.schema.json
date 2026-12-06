@@ -150,7 +150,7 @@
             "cues": {
               "type": "array",
               "minItems": 1,
-              "maxItems": 256,
+              "maxItems": 1024,
               "contains": {
                 "type": "object",
                 "properties": {

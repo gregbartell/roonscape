@@ -139,9 +139,15 @@ nonblank Lyric Reel. Blank Cues retain an empty row as earlier and
 upcoming context, including throughout handoffs. Consecutive blanks share one
 row and retain that arrangement without
 repeated lifts or additional empty rows, including on direct seeks. Leading blanks
-are ignored and all-blank timelines retain the ordinary Now Playing Screen. Every Cue,
-including a Blank Cue, activates at its source timestamp. Handoffs into and out of blanks finish at their source timestamps. Short
-intervals shorten the handoff so each cue reaches its settled endpoint on time.
+are ignored and all-blank timelines retain the ordinary Now Playing Screen.
+Interior Blank Cue runs shorter than two seconds (measured from the first blank
+in a consecutive run to the following nonblank Cue) are omitted as
+non-structural brief pauses, so the preceding nonblank Cue remains emphasized
+until the direct handoff into the next nonblank Cue. Interior Blank Cue runs of
+two seconds or longer and trailing Blank Cues remain full Blank Cues. Every
+retained Cue, including a Blank Cue, activates at its source timestamp. Handoffs
+into and out of blanks finish at their source timestamps. Short intervals
+shorten the handoff so each cue reaches its settled endpoint on time.
 
 Cues retain their complete text in every role, with no excerpts, rendered-line
 cap, or lyric ellipsis. When a complete cue would exceed the area below the

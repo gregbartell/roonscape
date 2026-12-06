@@ -684,11 +684,12 @@ mod tests {
         let cues = [
             (170.0, "First"),
             (180.0, "Second"),
-            (180.1, ""),
-            (180.2, "Third"),
+            (180.1, "Third"),
+            (180.2, ""),
+            (182.2, "Fourth"),
         ];
         let mut motion = LyricMotion::new(1, None);
-        for (position, anchor) in [(180.0, 1), (180.1, 2), (180.2, 3)] {
+        for (position, anchor) in [(180.0, 1), (180.1, 2), (180.2, 3), (182.2, 4)] {
             let value = timed_lyrics(position, &cues);
             motion.update(1, Some(&value), Duration::ZERO, true);
             let frame = motion.frame_at(Duration::ZERO);
@@ -715,6 +716,96 @@ mod tests {
                 .emphasis;
             assert!((emphasis - 0.5).abs() < 0.001, "at {position}: {emphasis}");
         }
+        let exiting_blank = timed_lyrics(181.9582, &cues);
+        motion.update(1, Some(&exiting_blank), Duration::ZERO, true);
+        let frame = motion.frame_at(Duration::ZERO);
+        assert_eq!(frame.cause, LyricMotionCause::BlankCueExit);
+        let fourth = frame.cues.iter().find(|cue| cue.index == 4).unwrap();
+        assert!((fourth.emphasis - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn alternating_short_interior_blanks_lift_directly_between_nonblank_cues() {
+        let cues = [
+            (170.0, "First"),
+            (172.85, ""),
+            (173.0, "Second"),
+            (175.95, ""),
+            (176.0, "Third"),
+        ];
+        let initial = timed_lyrics(170.0, &cues);
+        let mut motion = LyricMotion::new(1, Some(&initial));
+        for position in [172.75, 172.85, 172.95] {
+            let value = timed_lyrics(position, &cues);
+            motion.update(1, Some(&value), Duration::ZERO, true);
+            let frame = motion.frame_at(Duration::ZERO);
+            assert_eq!(
+                frame.cause,
+                LyricMotionCause::NaturalCueHandoff,
+                "at {position}"
+            );
+            assert!(
+                frame.cues.iter().all(|cue| !cue.text.trim().is_empty()),
+                "omitted short blank must not create an empty row at {position}"
+            );
+            assert_eq!(frame.cues.len(), 3);
+            assert!(frame.cues[1].emphasis > 0.0 && frame.cues[1].emphasis < 1.0);
+        }
+
+        let sought_value = timed_lyrics(172.85, &cues);
+        let mut sought = LyricMotion::new(1, Some(&initial));
+        sought.observe_playback(1, Some(170.0), true, Duration::ZERO);
+        sought.observe_playback(2, Some(172.85), true, Duration::from_secs(1));
+        sought.update(2, Some(&sought_value), Duration::from_secs(1), true);
+        let sought_frame = sought.frame_at(Duration::from_secs(1));
+        assert_eq!(sought_frame.cause, LyricMotionCause::ExternalSeek);
+        assert!(
+            sought_frame
+                .cues
+                .iter()
+                .all(|cue| !cue.text.trim().is_empty())
+        );
+        assert!(sought_frame.cue_motion_active);
+        assert_eq!(sought_frame.cues[0].text, "First");
+        assert_eq!(sought_frame.cues[1].text, "Second");
+        assert!(sought_frame.cues[1].emphasis > 0.0 && sought_frame.cues[1].emphasis < 1.0);
+    }
+
+    #[test]
+    fn consecutive_short_interior_blanks_follow_the_combined_two_second_threshold() {
+        let omitted_cues = [
+            (170.0, "First"),
+            (180.0, ""),
+            (180.5, " "),
+            (181.99, "Second"),
+        ];
+        let omitted = timed_lyrics(180.5, &omitted_cues);
+        let omitted_frame = LyricMotion::new(1, Some(&omitted)).frame_at(Duration::ZERO);
+        assert!(
+            omitted_frame
+                .cues
+                .iter()
+                .all(|cue| !cue.text.trim().is_empty())
+        );
+        assert_eq!(omitted_frame.anchors, vec![(0, 1.0)]);
+
+        let kept_cues = [
+            (170.0, "First"),
+            (180.0, ""),
+            (180.5, " "),
+            (182.0, "Second"),
+        ];
+        let kept = timed_lyrics(180.5, &kept_cues);
+        let kept_frame = LyricMotion::new(1, Some(&kept)).frame_at(Duration::ZERO);
+        assert_eq!(
+            kept_frame
+                .cues
+                .iter()
+                .filter(|cue| cue.text.trim().is_empty())
+                .count(),
+            1
+        );
+        assert_eq!(kept_frame.anchors, vec![(1, 1.0)]);
     }
 
     #[test]
