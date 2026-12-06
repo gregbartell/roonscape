@@ -10,7 +10,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use roonscape_renderer::{LayoutOffset, Rgb, Viewport};
+use roonscape_renderer::{
+    LayoutFlip, LayoutOffset, NowPlayingLayout, PalettePreference, PigmentCurrents,
+    PresentationPalette, Rgb, Viewport,
+};
 
 #[repr(C)]
 struct NativeWindow {
@@ -169,6 +172,90 @@ pub(crate) struct Graphic<'window> {
     pub gradient: Option<Texture<'window>>,
     pub noise: Option<Texture<'window>>,
     pub geometry: GraphicGeometry,
+    pub pigment_currents: Option<PigmentCurrentsFrame>,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub(crate) struct PigmentCurrentsFrame {
+    pool_motion: [[f32; 4]; 6],
+    pool_color_radius: [[f32; 4]; 6],
+    palette: [[f32; 3]; 3],
+    flow_seed: [f32; 4],
+    rail_bounds: [f32; 2],
+    rail_luminance: f32,
+    seconds: f32,
+    live: f32,
+    mirrored: bool,
+    light_palette: bool,
+    dark_palette_only: bool,
+}
+
+impl PigmentCurrentsFrame {
+    #[allow(dead_code, reason = "Live frame submission is wired in #127")]
+    pub(crate) fn new(
+        currents: &PigmentCurrents,
+        palette: PresentationPalette,
+        preference: PalettePreference,
+        viewport: Viewport,
+        flip: LayoutFlip,
+        time: Duration,
+        live: f32,
+    ) -> Self {
+        let pools = currents.evaluate(
+            time,
+            viewport,
+            NowPlayingLayout::ordinary_artwork_reservation_px(viewport),
+        );
+        let rail = NowPlayingLayout::lyrics_rail_transition_px(viewport);
+        let width = viewport.width_px as f32;
+        let stops = [
+            palette.artwork_field,
+            palette.background,
+            palette.metadata_field,
+        ];
+        let [artwork_luminance, background_luminance, metadata_luminance] =
+            stops.map(Rgb::relative_luminance);
+        let light_palette = palette.primary_text.relative_luminance() < background_luminance;
+        let rail_luminance = if light_palette {
+            artwork_luminance
+                .min(background_luminance)
+                .min(metadata_luminance)
+        } else {
+            artwork_luminance
+                .max(background_luminance)
+                .max(metadata_luminance)
+        };
+        let seed = currents.seed().to_le_bytes();
+        Self {
+            pool_motion: pools.map(|pool| {
+                let [x, y] = pool.position;
+                let [dx, dy] = pool.tangent;
+                [x, y, dx, dy]
+            }),
+            pool_color_radius: pools.map(|pool| {
+                let lab = pool.color;
+                [
+                    lab.lightness as f32,
+                    lab.a as f32,
+                    lab.b as f32,
+                    pool.radius,
+                ]
+            }),
+            palette: stops.map(|stop| stop.linear_rgb().map(|channel| channel as f32)),
+            flow_seed: std::array::from_fn(|i| {
+                let bytes = [seed[2 * i], seed[2 * i + 1]];
+                f32::from(u16::from_le_bytes(bytes)) * (128.0 / 65536.0)
+            }),
+            rail_bounds: [rail.start as f32 / width, rail.end as f32 / width],
+            rail_luminance: rail_luminance as f32,
+            seconds: time.as_secs_f32(),
+            live: live.clamp(0.0, 1.0),
+            mirrored: flip == LayoutFlip::ArtworkRight,
+            light_palette,
+            dark_palette_only: matches!(preference, PalettePreference::DarkOnly),
+        }
+    }
 }
 
 impl Graphic<'_> {
@@ -323,6 +410,8 @@ struct RawGraphic {
     gradient: *const NativeTexture,
     noise: *const NativeTexture,
     geometry: GraphicGeometry,
+    pigment_currents: PigmentCurrentsFrame,
+    has_pigment_currents: bool,
 }
 #[repr(C)]
 struct RawSprite {
@@ -689,6 +778,8 @@ fn submit_scene(native: NonNull<NativeWindow>, scene: &Scene<'_>, direct: bool) 
             gradient: pointer(&g.gradient),
             noise: pointer(&g.noise),
             geometry: g.geometry,
+            pigment_currents: g.pigment_currents.unwrap_or_default(),
+            has_pigment_currents: g.pigment_currents.is_some(),
         })
         .collect();
     let mut sprites = Vec::with_capacity(scene.sprites.len());

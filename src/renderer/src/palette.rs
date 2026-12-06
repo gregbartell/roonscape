@@ -40,7 +40,7 @@ impl Rgb {
         (lighter + 0.05) / (darker + 0.05)
     }
 
-    fn relative_luminance(self) -> f64 {
+    pub fn relative_luminance(self) -> f64 {
         let channel = |value: u8| {
             let value = f64::from(value) / 255.0;
             if value <= 0.04045 {
@@ -93,7 +93,7 @@ impl Rgb {
         }
     }
 
-    pub fn oklab(self) -> Oklab {
+    pub fn linear_rgb(self) -> [f64; 3] {
         let channel = |value: u8| {
             let encoded = f64::from(value) / 255.0;
             if encoded <= 0.04045 {
@@ -102,9 +102,11 @@ impl Rgb {
                 ((encoded + 0.055) / 1.055).powf(2.4)
             }
         };
-        let red = channel(self.red);
-        let green = channel(self.green);
-        let blue = channel(self.blue);
+        [channel(self.red), channel(self.green), channel(self.blue)]
+    }
+
+    pub fn oklab(self) -> Oklab {
+        let [red, green, blue] = self.linear_rgb();
         let l = (0.412_221_470_8 * red + 0.536_332_536_3 * green + 0.051_445_992_9 * blue).cbrt();
         let m = (0.211_903_498_2 * red + 0.680_699_545_1 * green + 0.107_396_956_6 * blue).cbrt();
         let s = (0.088_302_461_9 * red + 0.281_718_837_6 * green + 0.629_978_700_5 * blue).cbrt();

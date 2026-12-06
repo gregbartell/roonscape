@@ -11,12 +11,18 @@ mod qt_window;
 #[path = "../src/text_preparation.rs"]
 mod text_preparation;
 
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
+use std::time::Duration;
+
 use qt_window::{
-    Color, Graphic, GraphicGeometry, Rect, Scene, Sprite, SpriteGeometry, SpriteKind, Window,
-    WindowEvents,
+    Color, Graphic, GraphicGeometry, PigmentCurrentsFrame, Rect, Scene, Sprite, SpriteGeometry,
+    SpriteKind, Texture, Uploader, Window, WindowEvents,
 };
 use roonscape_renderer::{
-    LayoutOffset, NowPlayingGradient, NowPlayingGradientLookup, PresentationPalette, Viewport,
+    LayoutFlip, LayoutOffset, NowPlayingGradient, NowPlayingGradientLookup, NowPlayingLayout,
+    PalettePreference, PigmentCurrents, Presentation, PresentationPalette, Rgb, Viewport,
+    parse_snapshot, presentation_from_snapshot,
 };
 
 enum ExpectedPixels {
@@ -24,6 +30,7 @@ enum ExpectedPixels {
     SaveReference,
     SavedReference,
     SavedReferenceWithin(u8),
+    Capture(&'static str),
 }
 
 impl From<Vec<u8>> for ExpectedPixels {
@@ -39,10 +46,11 @@ struct GradientCase<'a> {
 }
 
 struct GradientCheck<'a> {
-    cases: std::collections::VecDeque<GradientCase<'a>>,
+    cases: VecDeque<GradientCase<'a>>,
     submitted: bool,
     passed: usize,
     reference: Option<Vec<u8>>,
+    captures: Captures,
 }
 
 impl WindowEvents for GradientCheck<'_> {
@@ -86,7 +94,7 @@ impl WindowEvents for GradientCheck<'_> {
             ExpectedPixels::SavedReference | ExpectedPixels::SavedReferenceWithin(_) => {
                 Some(self.reference.as_ref().expect("missing reference frame"))
             }
-            ExpectedPixels::SaveReference => None,
+            ExpectedPixels::SaveReference | ExpectedPixels::Capture(_) => None,
         };
         if let Some(expected) = expected {
             assert_eq!(actual.len(), expected.len());
@@ -112,6 +120,9 @@ impl WindowEvents for GradientCheck<'_> {
                 "native graphics match reference pixels at {}×{}",
                 case.viewport.width_px, case.viewport.height_px
             );
+        } else if let ExpectedPixels::Capture(name) = case.expected {
+            assert!(self.captures.insert(name, actual).is_none());
+            println!("native graphics captured {name}");
         } else {
             self.reference = Some(actual);
             println!(
@@ -128,6 +139,387 @@ impl WindowEvents for GradientCheck<'_> {
             window.wake();
         }
     }
+}
+
+const CURRENTS_VIEWPORT: Viewport = Viewport::new(641, 367);
+const PIGMENT_TEST_ARTWORK_PIXEL: [u8; 4] = [184, 160, 179, 255];
+const BLENDS: [(&str, [f32; 3]); 4] = [
+    ("reveal early", [0.83, 0.17, 0.0]),
+    ("reveal later", [0.31, 0.69, 0.0]),
+    ("interrupted reveal", [0.13, 0.29, 0.58]),
+    ("reveal settled", [0.0, 0.0, 1.0]),
+];
+const MIXED_BLEND: (&str, [f32; 3]) = ("mixed static and animated", [0.37, 0.63, 0.0]);
+type Captures = HashMap<&'static str, Vec<u8>>;
+
+fn quadrant_cover(colors: [[u8; 3]; 4]) -> gdk_pixbuf::Pixbuf {
+    let pixels: Vec<_> = (0..64 * 64)
+        .flat_map(|index| colors[(index / 64 / 32) * 2 + (index % 64 / 32)])
+        .collect();
+    gdk_pixbuf::Pixbuf::from_mut_slice(pixels, gdk_pixbuf::Colorspace::Rgb, false, 8, 64, 64, 192)
+}
+
+fn currents_graphic<'a>(
+    currents: &PigmentCurrents,
+    palette: PresentationPalette,
+    preference: PalettePreference,
+    flip: LayoutFlip,
+    millis: u64,
+    live: f32,
+) -> Graphic<'a> {
+    Graphic {
+        pigment_currents: Some(PigmentCurrentsFrame::new(
+            currents,
+            palette,
+            preference,
+            CURRENTS_VIEWPORT,
+            flip,
+            Duration::from_millis(millis),
+            live,
+        )),
+        geometry: GraphicGeometry {
+            background: Color::new(palette.background, 1.0),
+            weight: 1.0,
+            ..GraphicGeometry::default()
+        },
+        ..Graphic::default()
+    }
+}
+
+fn currents_layouts() -> (NowPlayingLayout, NowPlayingLayout) {
+    let snapshot = parse_snapshot(include_str!("../../shared/fixtures/playing.json")).unwrap();
+    let Presentation::NowPlaying(presentation) = presentation_from_snapshot(&snapshot).unwrap()
+    else {
+        panic!("Playing Fixture Scenario needs a Now Playing Screen");
+    };
+    (
+        NowPlayingLayout::for_composition_progress(&presentation, CURRENTS_VIEWPORT, 0.0),
+        NowPlayingLayout::for_composition_progress(&presentation, CURRENTS_VIEWPORT, 1.0),
+    )
+}
+
+fn add_pigment_currents_cases<'a>(
+    cases: &mut VecDeque<GradientCase<'a>>,
+    uploader: Uploader<'a>,
+    noise: &Texture<'a>,
+) -> [PresentationPalette; 2] {
+    let mut capture = |name, graphics, sprites| {
+        cases.push_back(GradientCase {
+            scene: Scene { graphics, sprites },
+            expected: ExpectedPixels::Capture(name),
+            viewport: CURRENTS_VIEWPORT,
+        });
+    };
+    let bright_cover = quadrant_cover([
+        [254, 223, 162],
+        [253, 196, 183],
+        [192, 231, 250],
+        [211, 244, 213],
+    ]);
+    let vivid_cover = quadrant_cover([[12, 128, 132], [224, 49, 92], [21, 50, 186], [207, 113, 7]]);
+    let balanced = PalettePreference::Balanced;
+    let dark_only = PalettePreference::DarkOnly;
+    let left = LayoutFlip::ArtworkLeft;
+    let right = LayoutFlip::ArtworkRight;
+    let (bright_palette, bright) = PigmentCurrents::prepare(&bright_cover, balanced).unwrap();
+    let (dark_palette, dark) = PigmentCurrents::prepare(&bright_cover, dark_only).unwrap();
+    let (vivid_palette, vivid) = PigmentCurrents::prepare(&vivid_cover, balanced).unwrap();
+    let dark_frame = currents_graphic(&dark, dark_palette, dark_only, left, 0, 1.0);
+    let vivid_at =
+        |flip, time, live| currents_graphic(&vivid, vivid_palette, balanced, flip, time, live);
+    let vivid_frame = vivid_at(left, 0, 1.0);
+
+    let lookup = NowPlayingGradientLookup::new(bright_palette, CURRENTS_VIEWPORT);
+    let gradient = uploader.lookup(&lookup.colors).unwrap();
+    let bright_at = |time| {
+        let mut frame = currents_graphic(&bright, bright_palette, balanced, left, time, 1.0);
+        frame.gradient = Some(gradient.clone());
+        frame.noise = Some(noise.clone());
+        frame.geometry.origin = lookup.origin;
+        frame.geometry.step_x = lookup.step_x;
+        frame.geometry.step_y = lookup.step_y;
+        frame
+    };
+    let bright_frame = bright_at(0);
+    let mut static_frame = bright_frame.clone();
+    static_frame.pigment_currents = None;
+
+    for (name, frame) in [
+        ("start", bright_frame.clone()),
+        ("next", bright_at(16)),
+        ("later", bright_at(5000)),
+        ("repeat", bright_frame.clone()),
+        ("static", static_frame.clone()),
+        ("OLED dark", dark_frame.clone()),
+        ("vivid start", vivid_frame.clone()),
+        ("vivid later", vivid_at(left, 5000, 1.0)),
+        ("vivid mirrored", vivid_at(right, 0, 1.0)),
+        ("vivid settled", vivid_at(left, 0, 0.0)),
+    ] {
+        capture(name, vec![frame], vec![]);
+    }
+
+    let artwork = uploader.rgba(1, 1, &PIGMENT_TEST_ARTWORK_PIXEL).unwrap();
+    let (ordinary, lyrics) = currents_layouts();
+    for (name, layout) in [("ordinary layout", ordinary), ("lyrics layout", lyrics)] {
+        let mut frame = vivid_frame.clone();
+        let width = layout.artwork_field_width_px as f32;
+        let x = layout.artwork_left_viewport_x_px as f32;
+        let y = ((CURRENTS_VIEWPORT.height_px as f32 - width * 0.4) / 2.0).round();
+        let height = (width * 0.4).round();
+        frame.artwork = Some(artwork.clone());
+        let ink = Color::new(vivid_palette.primary_text, 1.0);
+        frame.geometry.artwork_bounds = Rect::new(x, y, width, height);
+        frame.geometry.border = ink;
+        frame.geometry.border_width = 2.0;
+        frame.geometry.plate_bounds = Rect::new(x + 12.0, y + 8.0, width, height);
+        frame.geometry.plate = Color::new(vivid_palette.accent, 1.0);
+        frame.geometry.shadow_radius = 6.0;
+        frame.geometry.shadow_y = 2.0;
+        frame.geometry.shadow_alpha = 0.5;
+        let foreground = Sprite {
+            geometry: SpriteGeometry {
+                bounds: Rect::new(
+                    layout.information.left_viewport_x_px as f32,
+                    70.0,
+                    40.0,
+                    20.0,
+                ),
+                clip: Rect::viewport(CURRENTS_VIEWPORT),
+                color: ink,
+                ..SpriteGeometry::default()
+            },
+            ..Sprite::default()
+        };
+        capture(name, vec![frame], vec![foreground]);
+    }
+
+    for (name, weights) in BLENDS {
+        let graphics = weights
+            .into_iter()
+            .zip([&bright_frame, &vivid_frame, &dark_frame])
+            .map(|(weight, frame)| {
+                let mut frame = frame.clone();
+                frame.geometry.weight = weight;
+                frame
+            })
+            .collect();
+        capture(name, graphics, vec![]);
+    }
+    let (name, [static_weight, vivid_weight, _]) = MIXED_BLEND;
+    static_frame.geometry.weight = static_weight;
+    let mut vivid_frame = vivid_frame;
+    vivid_frame.geometry.weight = vivid_weight;
+    capture(name, vec![static_frame, vivid_frame], vec![]);
+    [bright_palette, vivid_palette]
+}
+
+fn captured_pixels<'a>(captures: &'a Captures, name: &str) -> &'a [[u8; 4]] {
+    captures[name].as_chunks::<4>().0
+}
+
+fn check_currents_motion_and_polarity(captures: &Captures) {
+    let pixels = |name| captured_pixels(captures, name);
+    let (start, next, later) = (pixels("start"), pixels("next"), pixels("later"));
+    assert_eq!(captures["start"], captures["repeat"]);
+    let channel_step =
+        |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    let changed = start
+        .iter()
+        .zip(later)
+        .filter(|(a, b)| channel_step(a, b) >= 5)
+        .count();
+    assert!(
+        changed > start.len() / 10,
+        "Only {changed} pixels visibly moved"
+    );
+    assert!(
+        start.iter().zip(next).all(|(a, b)| channel_step(a, b) <= 3),
+        "Background changed abruptly within one frame"
+    );
+
+    let viewport = CURRENTS_VIEWPORT;
+    let width = viewport.width_px as usize;
+    let height = viewport.height_px as usize;
+    let vivid = pixels("vivid start");
+    let mirrored = pixels("vivid mirrored");
+    for (left, right) in vivid.chunks_exact(width).zip(mirrored.chunks_exact(width)) {
+        assert!(
+            left.iter().eq(right.iter().rev()),
+            "ArtworkRight must mirror all background pixels"
+        );
+    }
+
+    for frame in [start, later, vivid, pixels("OLED dark")] {
+        for y in 0..height - 1 {
+            for x in 0..width - 1 {
+                let i = y * width + x;
+                for neighbor in [&frame[i + 1], &frame[i + width]] {
+                    assert!(
+                        channel_step(&frame[i], neighbor) <= 5,
+                        "Harsh background step at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    let luminance = |p| pixel_rgb(p).relative_luminance();
+    assert!(
+        start.iter().all(|&p| luminance(p) > 0.30),
+        "Bright cover should stay light in Balanced mode"
+    );
+    let oled = pixels("OLED dark");
+    assert!(
+        oled.iter().all(|&p| luminance(p) < 0.042),
+        "OLED Protection must cap relative luminance"
+    );
+    assert!(
+        oled.iter().any(|&p| luminance(p) > 0.015),
+        "OLED-dark currents should remain visible"
+    );
+    let mut longest_dark_run = 0usize;
+    for row in oled.chunks_exact(width).skip(height / 4).take(height / 2) {
+        let mut run = 1usize;
+        for pair in row.windows(2) {
+            if pair[0] == pair[1] {
+                run += 1;
+                longest_dark_run = longest_dark_run.max(run);
+            } else {
+                run = 1;
+            }
+        }
+    }
+    assert!(
+        longest_dark_run <= 24,
+        "Dithering must break up coherent quantization bands on dark fields; longest identical run was {longest_dark_run}px"
+    );
+
+    let settled = pixels("vivid settled");
+    let lit_pixels = vivid
+        .iter()
+        .zip(settled)
+        .filter(|(live, rest)| luminance(**live) > luminance(**rest) + 0.004)
+        .count();
+    assert!(
+        lit_pixels > width * height / 10,
+        "Settling should ease the overlap glow"
+    );
+}
+
+fn check_lyric_rail_and_foreground(captures: &Captures, palette: PresentationPalette) {
+    let pixels = |name| captured_pixels(captures, name);
+    let vivid = pixels("vivid start");
+    let width = CURRENTS_VIEWPORT.width_px as usize;
+    let height = CURRENTS_VIEWPORT.height_px as usize;
+    let (ordinary, lyrics) = currents_layouts();
+    let rail_start = lyrics.information.left_viewport_x_px as usize;
+    let rail_end = rail_start + lyrics.lyric_width_px as usize;
+    let later_vivid = pixels("vivid later");
+    let change = |range: Range<usize>| {
+        let mut lightness = 0.0;
+        let mut chroma = 0.0;
+        for y in 0..height {
+            for x in range.clone() {
+                let i = y * width + x;
+                let a = pixel_rgb(vivid[i]).oklab();
+                let b = pixel_rgb(later_vivid[i]).oklab();
+                lightness += (a.lightness - b.lightness).abs();
+                chroma += (a.a - b.a).hypot(a.b - b.b);
+            }
+        }
+        let count = (range.len() * height) as f64;
+        (lightness / count, chroma / count)
+    };
+    let art_start = lyrics.artwork_left_viewport_x_px as usize;
+    let (art_lightness, art_chroma) =
+        change(art_start..art_start + lyrics.artwork_field_width_px as usize);
+    let third = (rail_end - rail_start) / 3;
+    for range in [
+        rail_start..rail_start + third,
+        rail_start + third..rail_end - third,
+        rail_end - third..rail_end,
+    ] {
+        let (rail_lightness, rail_chroma) = change(range.clone());
+        assert!(
+            rail_lightness < art_lightness * 0.85 && rail_chroma < art_chroma * 0.85,
+            "Expected calmer rail at {range:?}: lightness {rail_lightness:.3} vs {art_lightness:.3}, chroma {rail_chroma:.3} vs {art_chroma:.3}"
+        );
+    }
+    for frame in [vivid, later_vivid] {
+        for row in frame.chunks_exact(width) {
+            assert!(
+                row[rail_start..rail_end].iter().all(|p| {
+                    let background = pixel_rgb(*p);
+                    background.contrast_ratio(palette.primary_text) >= 7.0
+                        && background.contrast_ratio(palette.secondary_text) >= 3.5
+                }),
+                "The full Lyric Reel rail must preserve cue contrast"
+            );
+        }
+    }
+
+    for (name, layout) in [("ordinary layout", ordinary), ("lyrics layout", lyrics)] {
+        let frame = pixels(name);
+        for y in 0..48 {
+            let rail = y * width + rail_start..y * width + rail_end;
+            assert_eq!(
+                frame[rail.clone()],
+                vivid[rail],
+                "Lyrics Layout changed the background"
+            );
+        }
+        let at = |x, y| frame[y * width + x];
+        let artwork_x = layout.artwork_left_viewport_x_px as usize;
+        let artwork_width = layout.artwork_field_width_px as usize;
+        let y = height / 2;
+        assert_eq!(at(artwork_x + 10, y), PIGMENT_TEST_ARTWORK_PIXEL);
+        assert_eq!(pixel_rgb(at(artwork_x, y)), palette.primary_text);
+        assert_eq!(
+            pixel_rgb(at(layout.information.left_viewport_x_px as usize + 10, 80)),
+            palette.primary_text
+        );
+        assert_eq!(
+            pixel_rgb(at(artwork_x + artwork_width + 6, y)),
+            palette.accent
+        );
+        assert_ne!(at(artwork_x - 4, y), vivid[y * width + artwork_x - 4]);
+    }
+}
+
+fn check_currents_blends(captures: &Captures, bright_palette: PresentationPalette) {
+    let pixels = |name| captured_pixels(captures, name);
+    let start = pixels("start");
+    let vivid = pixels("vivid start");
+    let oled = pixels("OLED dark");
+    assert_eq!(
+        captures["static"],
+        NowPlayingGradient::new(bright_palette, CURRENTS_VIEWPORT).rgba8()
+    );
+    for (name, weights) in BLENDS.into_iter().chain([MIXED_BLEND]) {
+        let first = if name == MIXED_BLEND.0 {
+            pixels("static")
+        } else {
+            start
+        };
+        for (i, actual) in pixels(name).iter().enumerate() {
+            for (channel, &value) in actual[..3].iter().enumerate() {
+                let expected: f32 = [first[i], vivid[i], oled[i]]
+                    .iter()
+                    .zip(weights)
+                    .map(|(p, w)| f32::from(p[channel]) * w)
+                    .sum();
+                assert!(
+                    value.abs_diff(expected.round() as u8) <= 1,
+                    "Incorrect blend in {name} at pixel {i}, channel {channel}"
+                );
+            }
+        }
+    }
+}
+
+fn pixel_rgb([red, green, blue, _]: [u8; 4]) -> Rgb {
+    Rgb { red, green, blue }
 }
 
 fn main() {
@@ -181,6 +573,7 @@ fn main() {
                     gradient: Some(gradient),
                     noise: Some(noise.clone()),
                     artwork: None,
+                    pigment_currents: None,
                     geometry: GraphicGeometry {
                         background: Color::new(palette.background, 1.0),
                         origin: lookup.origin,
@@ -739,17 +1132,22 @@ fn main() {
             viewport,
         });
     }
+    let [bright_palette, vivid_palette] = add_pigment_currents_cases(&mut cases, uploader, &noise);
     let case_count = cases.len();
     let mut check = GradientCheck {
         cases,
         submitted: false,
         passed: 0,
         reference: None,
+        captures: HashMap::new(),
     };
-    window.timer(15000, 99);
+    window.timer(30000, 99);
     window.run(&mut check).unwrap();
     assert_eq!(
         check.passed, case_count,
         "The native window did not display every test scene"
     );
+    check_currents_motion_and_polarity(&check.captures);
+    check_lyric_rail_and_foreground(&check.captures, vivid_palette);
+    check_currents_blends(&check.captures, bright_palette);
 }

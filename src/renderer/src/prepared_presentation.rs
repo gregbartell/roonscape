@@ -349,6 +349,7 @@ impl<'window> PreparedPresentation<'window> {
             gradient: self.gradient.clone(),
             noise: Some(self.noise.clone()),
             geometry,
+            pigment_currents: None,
         }
     }
 }
