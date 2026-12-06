@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -58,6 +58,8 @@ function nowPlayingFrames(events) {
         {
           time: event.frameTimeMicros,
           artWidth: event.values.graphics.at(-1)?.geometry.artwork_bounds.width,
+          background: event.values.graphics.at(-1)?.pigmentCurrents,
+          backgroundWeight: event.values.graphics.at(-1)?.geometry.weight,
           progressY: progress.bounds.y,
           lyricBottom: cue ? cue.clip.y + cue.clip.height : undefined,
           lyricAlpha: Math.max(
@@ -98,12 +100,20 @@ function assertQuietPaints(events, from, until, phase) {
   assert.ok(paints.length <= 3, `Unexpected ${paints.length} paints ${phase}`);
 }
 
-async function withRenderer(initial, reduced, check) {
+async function withRenderer(initial, reduced, check, inactivityGrace) {
   const session = await createNativeSession({ width: 1280, height: 720 });
   const evidencePath = path.join(session.runtimeDirectory, "animation.jsonl");
   const socketPath = path.join(session.runtimeDirectory, "snapshot.sock");
   let publisher;
   try {
+    if (inactivityGrace !== undefined) {
+      const configuration = JSON.parse(
+        await readFile(session.configurationPath, "utf8"),
+      );
+      configuration.oledProtection.inactivityGracePeriodSeconds =
+        inactivityGrace;
+      await writeFile(session.configurationPath, JSON.stringify(configuration));
+    }
     publisher = await startSnapshotPublisher(initial, socketPath);
     const renderer = session.startProcess(
       rendererPath,
@@ -163,6 +173,7 @@ async function checkIdentityRow(reduced) {
           (frame) => frame.fullIdentity && !frame.animating,
         );
         assert.ok(settled);
+        if (reduced) assert.equal(settled.background, undefined);
         const end = frames.find(
           (frame) =>
             frame.time > settled.time &&
@@ -334,6 +345,77 @@ test("settled Paused wakes for the footer motion and a live Tracked Zone name ch
 
 test("reduced animation snaps the footer and raises it on entry from Idle", async () => {
   await checkIdentityRow(true);
+});
+
+test("Pigment Currents animate at the end of a track and sleep through inactivity dimming", async () => {
+  const playing = await fixture("playing", 1);
+  playing.timing.position.seconds = playing.timing.durationSeconds;
+  await withRenderer(playing, false, check, 4);
+
+  async function check({ publisher, observe, evidencePath }) {
+    const running = await observe(
+      "Pigment Currents advancing during Playing",
+      (events) => {
+        const frames = nowPlayingFrames(events);
+        const first = frames.find((frame) => frame.background);
+        assert.ok(first);
+        const later = frames.find(
+          (frame) =>
+            frame.background?.live > 0.99 &&
+            frame.background.seconds > first.background.seconds + 1,
+        );
+        assert.ok(later?.animating);
+        return later;
+      },
+    );
+
+    publisher.publish({ ...playing, revision: 2, playback: "paused" });
+    const { received, settled, dimmed } = await observe(
+      "Pigment Currents to settle before the Renderer dims",
+      (events) => {
+        const received = receivedMicrosFor(events, 2);
+        const paused = nowPlayingFrames(events).filter(
+          (frame) => frame.time >= received,
+        );
+        assert.ok(
+          paused.some(
+            (frame) =>
+              frame.animating &&
+              frame.background?.live > 0.01 &&
+              frame.background.live < 0.9,
+          ),
+        );
+        const settled = paused.find(
+          (frame) => frame.background?.live === 0 && !frame.animating,
+        );
+        const dimmed = paused.find((frame) => frame.backgroundWeight < 1);
+        assert.ok(settled && dimmed);
+        return { received, settled, dimmed };
+      },
+      10_000,
+    );
+    assert.ok(
+      settled.time - received >= 1_800_000 &&
+        settled.time - received < 3_300_000,
+    );
+    assert.ok(settled.background.seconds > running.background.seconds);
+    assert.deepEqual(dimmed.background, settled.background);
+    assert.equal(dimmed.animating, false);
+    await delay(500);
+    const events = await readEvidence(evidencePath);
+    assertQuietPaints(
+      events,
+      settled.time + 100_000,
+      dimmed.time,
+      "after Pigment Currents settle",
+    );
+    assertQuietPaints(
+      events,
+      dimmed.time,
+      dimmed.time + 450_000,
+      "during inactivity dimming",
+    );
+  }
 });
 
 for (const reduced of [false, true]) {

@@ -13,7 +13,10 @@ use roonscape_renderer::{
     resolve_presentation_with_palette,
 };
 
-use crate::qt_window::{Color, Graphic, GraphicGeometry, Rect, Texture, Uploader};
+use crate::native_view::pigment_currents_motion::PigmentCurrentsSample;
+use crate::qt_window::{
+    Color, Graphic, GraphicGeometry, PigmentCurrentsFrame, Rect, Texture, Uploader,
+};
 use crate::text_preparation::{Face, PreparedText, PreparedWord, TextPreparation};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,6 +288,7 @@ pub(crate) enum PreparedContent<'window> {
 pub(crate) struct PreparedPresentation<'window> {
     pub presentation: Presentation,
     pub palette: PresentationPalette,
+    palette_preference: PalettePreference,
     pub pigment_currents: Option<Arc<PigmentCurrents>>,
     pub artwork: Option<Texture<'window>>,
     pub artwork_dimensions: Option<ArtworkDimensions>,
@@ -297,8 +301,14 @@ pub(crate) struct PreparedPresentation<'window> {
 }
 
 impl<'window> PreparedPresentation<'window> {
-    pub fn graphic(&self, layout: Option<&NowPlayingLayout>, weight: f32) -> Graphic<'window> {
+    pub fn graphic(
+        &self,
+        layout: Option<&NowPlayingLayout>,
+        weight: f32,
+        pigment_sample: Option<PigmentCurrentsSample>,
+    ) -> Graphic<'window> {
         let palette = self.palette;
+        let mut pigment_currents = None;
         let mut geometry = GraphicGeometry {
             background: Color::new(palette.background, 1.0),
             quiet: Color::new(palette.artwork_field, 1.0),
@@ -312,6 +322,17 @@ impl<'window> PreparedPresentation<'window> {
         };
         if let (Some(layout), Presentation::NowPlaying(presentation)) = (layout, &self.presentation)
         {
+            if let (Some(currents), Some(sample)) = (&self.pigment_currents, pigment_sample) {
+                pigment_currents = Some(PigmentCurrentsFrame::new(
+                    currents,
+                    palette,
+                    self.palette_preference,
+                    self.viewport,
+                    presentation.layout_flip,
+                    sample.animated_time,
+                    sample.live,
+                ));
+            }
             let artwork = ArtworkLayout::for_presentation(presentation, self.artwork_dimensions);
             let reservation = ArtworkDimensions::new(
                 layout.artwork_field_width_px,
@@ -349,7 +370,7 @@ impl<'window> PreparedPresentation<'window> {
             gradient: self.gradient.clone(),
             noise: Some(self.noise.clone()),
             geometry,
-            pigment_currents: None,
+            pigment_currents,
         }
     }
 }
@@ -542,6 +563,7 @@ impl<'window> PresentationPreparation<'window> {
         let prepared = PreparedPresentation {
             presentation: resolved.presentation,
             palette: resolved.palette,
+            palette_preference: self.palette_preference,
             pigment_currents,
             artwork,
             artwork_dimensions: dimensions,

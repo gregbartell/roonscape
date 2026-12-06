@@ -30,7 +30,7 @@ mod text_preparation;
 use gtk::prelude::*;
 use native_view::NativeView;
 use prepared_presentation::{PreparedContent, PreparedPresentation, PresentationPreparation};
-use qt_window::{Rect, Scene, SpriteKind, Window};
+use qt_window::{PigmentCurrentsFrame, Rect, Scene, SpriteKind, Window};
 use roonscape_renderer::{
     LayoutFlip, LayoutOffset, NowPlayingTitleFace, Presentation, PresentationBehavior,
     PresentationPalette, Rgb, StatusIndicatorSymbol, TypographySelection, Viewport,
@@ -39,6 +39,7 @@ use roonscape_renderer::{
 };
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 const BLACK: Rgb = Rgb {
@@ -83,6 +84,219 @@ fn progress_alpha(scene: &Scene<'_>) -> f32 {
 }
 fn graphics_complete(scene: &Scene<'_>) {
     close(scene.graphics.iter().map(|g| g.geometry.weight).sum(), 1.0);
+}
+
+fn pigment_frame(scene: &Scene<'_>) -> PigmentCurrentsFrame {
+    assert_eq!(scene.graphics.len(), 1);
+    scene.graphics[0].pigment_currents.unwrap()
+}
+
+fn pigment_currents_settle_on_pause(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let playing = fixture("playing");
+    let mut paused = playing.clone();
+    if let Presentation::NowPlaying(value) = &mut paused {
+        let Presentation::NowPlaying(fixture) = fixture("paused") else {
+            unreachable!();
+        };
+        value.status = fixture.status;
+    }
+    let prepared = preparation
+        .prepare(&playing, Viewport::new(1280, 720), repository, true)
+        .unwrap();
+    let mut view = dynamic_view(prepared, 1);
+    let initial = pigment_frame(&view.render(ms(0), true));
+    let running = pigment_frame(&view.render(ms(2_000), true));
+    assert!(running.seconds > initial.seconds + 1.0);
+    assert!(running.live > 0.99);
+    assert!(view.active(ms(2_000)));
+
+    view.update(&paused, 2);
+    let pause = pigment_frame(&view.render(ms(2_000), true));
+    let slowing = pigment_frame(&view.render(ms(2_400), true));
+    let nearly_stopped = pigment_frame(&view.render(ms(3_800), true));
+    assert_eq!(pause, running);
+    assert!(slowing.seconds > pause.seconds && slowing.seconds < pause.seconds + 0.4);
+    assert!(slowing.live > 0.0 && slowing.live < pause.live);
+    assert!(nearly_stopped.live > 0.0 && nearly_stopped.live < slowing.live);
+    assert!(view.active(ms(3_800)));
+
+    let stopped = pigment_frame(&view.render(ms(4_200), true));
+    assert!(stopped.seconds > nearly_stopped.seconds);
+    assert_eq!(stopped.live, 0.0);
+    assert!(!view.active(ms(4_200)));
+    let mut later = view.render(ms(8_000), true);
+    later.apply_oled_protection(LayoutOffset::default(), 1.0, 0.35);
+    assert_eq!(later.graphics[0].pigment_currents, Some(stopped));
+    close(later.graphics[0].geometry.weight, 0.35);
+    assert!(!view.active(ms(8_000)));
+
+    view.update(&playing, 3);
+    let resumed = pigment_frame(&view.render(ms(12_000), true));
+    assert_eq!(resumed, stopped);
+    assert!(view.active(ms(12_000)));
+    let moving = pigment_frame(&view.render(ms(12_400), true));
+    assert!(moving.seconds > stopped.seconds && moving.live > 0.0);
+}
+
+fn pigment_currents_keep_phase_during_content_changes(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let playing = fixture("playing");
+    let viewport = Viewport::new(1280, 720);
+    let prepared = preparation
+        .prepare(&playing, viewport, repository, true)
+        .unwrap();
+    let mut uninterrupted = dynamic_view(prepared.clone(), 1);
+    let mut view = dynamic_view(prepared.clone(), 1);
+    uninterrupted.render(ms(0), true);
+    view.render(ms(0), true);
+    uninterrupted.render(ms(1_000), true);
+    view.render(ms(1_000), true);
+
+    let mut next_track = playing.clone();
+    let Presentation::NowPlaying(next) = &mut next_track else {
+        unreachable!()
+    };
+    next.title = Some("Next track, same artwork".into());
+    let next = preparation
+        .prepare(&next_track, viewport, repository, true)
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        prepared.pigment_currents.as_ref().unwrap(),
+        next.pigment_currents.as_ref().unwrap()
+    ));
+    view.replace(next, &next_track, 2, ms(1_100), true);
+    for time in [1_100, 1_220, 1_325] {
+        assert_eq!(
+            pigment_frame(&view.render(ms(time), true)),
+            pigment_frame(&uninterrupted.render(ms(time), true))
+        );
+    }
+
+    let mut with_lyrics = next_track.clone();
+    let Presentation::NowPlaying(next) = &mut with_lyrics else {
+        unreachable!()
+    };
+    let Presentation::NowPlaying(lyrics_fixture) = fixture("lyrics-reel-capacity") else {
+        unreachable!()
+    };
+    next.lyrics = lyrics_fixture.lyrics;
+    next.lyrics_known = true;
+    next.playback_position_seconds = lyrics_fixture.playback_position_seconds;
+    next.progress = lyrics_fixture.progress;
+    next.album = None;
+    for (presentation, start, composed) in
+        [(&with_lyrics, 1_400, true), (&next_track, 2_000, false)]
+    {
+        let updated = preparation
+            .prepare(presentation, viewport, repository, true)
+            .unwrap();
+        view.install(updated, ms(start), true);
+        view.update(presentation, start);
+        for time in [start, start + 110, start + 500] {
+            let actual = view.render(ms(time), true);
+            let reference = uninterrupted.render(ms(time), true);
+            assert_eq!(pigment_frame(&actual), pigment_frame(&reference));
+            if time == start + 500 {
+                let actual_width = actual.graphics[0].geometry.artwork_bounds.width;
+                let ordinary_width = reference.graphics[0].geometry.artwork_bounds.width;
+                if composed {
+                    assert!(actual_width < ordinary_width);
+                } else {
+                    close(actual_width, ordinary_width);
+                }
+            }
+        }
+    }
+
+    // Even when Live Mode stages identical artwork under a new revision,
+    // deterministic descriptors and the shared clock keep every graphic slot
+    // phase-continuous with zero visual jump across departure and reveal.
+    let mut restaged_track = next_track.clone();
+    let Presentation::NowPlaying(restaged) = &mut restaged_track else {
+        unreachable!()
+    };
+    restaged.title = Some("Third track, restaged identical artwork".into());
+    restaged.artwork_revision = Some(restaged.artwork_revision.unwrap_or(0) + 1);
+    let restaged_prepared = preparation
+        .prepare(&restaged_track, viewport, repository, true)
+        .unwrap();
+    assert_eq!(
+        prepared.pigment_currents.as_deref(),
+        restaged_prepared.pigment_currents.as_deref()
+    );
+    view.replace(restaged_prepared, &restaged_track, 3, ms(2_600), true);
+    for time in [2_600, 2_710, 2_825, 2_940] {
+        let actual = view.render(ms(time), true);
+        let reference = uninterrupted.render(ms(time), true);
+        let expected = pigment_frame(&reference);
+        if time == 2_710 {
+            assert_eq!(actual.graphics.len(), 2);
+            let weights: Vec<f32> = actual.graphics.iter().map(|g| g.geometry.weight).collect();
+            assert!(weights.iter().all(|&weight| weight > 0.0));
+            close(weights.into_iter().sum(), 1.0);
+        }
+        assert!(
+            actual
+                .graphics
+                .iter()
+                .all(|graphic| graphic.pigment_currents.as_ref() == Some(&expected)),
+            "Every active graphics slot must keep identical Pigment Currents across restaged identical artwork"
+        );
+    }
+}
+
+fn pigment_currents_fallbacks(preparation: &mut PresentationPreparation<'_>, repository: &Path) {
+    let viewport = Viewport::new(1280, 720);
+    let mut prepare = |name| {
+        preparation
+            .prepare(&fixture(name), viewport, repository, true)
+            .unwrap()
+    };
+    let playing = prepare("playing");
+    let mut static_fixture =
+        NativeView::new(playing.clone(), 1, PresentationBehavior::StaticFixture);
+    let mut reduced = dynamic_view(playing, 1);
+    assert!(
+        reduced.render(ms(0), true).graphics[0]
+            .pigment_currents
+            .is_some()
+    );
+    for scene in [
+        static_fixture.render(ms(0), true),
+        reduced.render(ms(225), false),
+    ] {
+        assert!(scene.graphics[0].pigment_currents.is_none());
+        assert!(scene.graphics[0].gradient.is_some());
+    }
+
+    for name in [
+        "missing-artwork",
+        "stopped",
+        "disconnected",
+        "authorization-required",
+        "output-unavailable",
+        "playing-empty",
+        "paused-empty",
+        "loading-empty",
+    ] {
+        let mut view = dynamic_view(prepare(name), 1);
+        assert!(
+            view.render(ms(0), true).graphics[0]
+                .pigment_currents
+                .is_none(),
+            "{name}"
+        );
+    }
+
+    let mut starting = dynamic_view(prepare("loading"), 1);
+    let first = pigment_frame(&starting.render(ms(0), true));
+    let later = pigment_frame(&starting.render(ms(1_000), true));
+    assert!(later.seconds > first.seconds && later.live > 0.9);
 }
 
 fn layout_flip_fades_the_whole_foreground(
@@ -152,7 +366,24 @@ fn layout_flip_fades_the_whole_foreground(
             .all(|sprite| sprite.geometry.color.alpha == 0.0)
     );
     let revealing = view.render(ms(347), true);
+    let old = pigment_frame(&boundary);
+    assert!(!old.mirrored);
+    assert_eq!(old, pigment_frame(&invisible));
+    let mut mirrored_weight = 0.0;
+    for graphic in &revealing.graphics {
+        let pigment = graphic.pigment_currents.unwrap();
+        assert!(pigment.seconds > old.seconds);
+        close(
+            pigment.seconds,
+            revealing.graphics[0].pigment_currents.unwrap().seconds,
+        );
+        if pigment.mirrored {
+            mirrored_weight += graphic.geometry.weight;
+        }
+    }
+    assert!((0.49..0.51).contains(&mirrored_weight));
     let settled = view.render(ms(460), true);
+    assert!(pigment_frame(&settled).mirrored);
     assert_whole_fade(&revealing, &settled);
     let art = settled.graphics[0].geometry;
     assert!(art.artwork_bounds.x > before.graphics[0].geometry.artwork_bounds.x);
@@ -444,6 +675,11 @@ fn transitions(preparation: &mut PresentationPreparation<'_>, repository: &Path)
     let mut replacement = playing.clone();
     if let Presentation::NowPlaying(value) = &mut replacement {
         value.title = Some("A new song".into());
+        let Presentation::NowPlaying(incoming) = fixture("light-artwork") else {
+            unreachable!();
+        };
+        value.artwork_path = incoming.artwork_path;
+        value.artwork_revision = incoming.artwork_revision;
     }
     let prepared = preparation
         .prepare(&replacement, viewport, repository, true)
@@ -455,11 +691,19 @@ fn transitions(preparation: &mut PresentationPreparation<'_>, repository: &Path)
     let middle = view.render(ms(347), true);
     close(progress_alpha(&middle), 1.0);
     graphics_complete(&middle);
-    close(progress_alpha(&view.render(ms(460), true)), 1.0);
+    assert_eq!(middle.graphics.len(), 2);
+    let outgoing = middle.graphics[0].pigment_currents.unwrap();
+    let incoming = middle.graphics[1].pigment_currents.unwrap();
+    assert_ne!(outgoing, incoming);
+    close(outgoing.seconds, incoming.seconds);
+    assert!((0.49..0.51).contains(&middle.graphics[1].geometry.weight));
+    assert_eq!(view.render(ms(459), true).graphics.len(), 2);
+    let completed = view.render(ms(460), true);
+    close(progress_alpha(&completed), 1.0);
+    assert!(pigment_frame(&completed).seconds > incoming.seconds);
 
-    let incoming = fixture("light-artwork");
     let prepared = preparation
-        .prepare(&incoming, viewport, repository, true)
+        .prepare(&playing, viewport, repository, true)
         .unwrap();
     view.install(prepared, ms(500), true);
     let middle = view.render(ms(612), true);
@@ -474,7 +718,7 @@ fn transitions(preparation: &mut PresentationPreparation<'_>, repository: &Path)
     );
     // Starting another artwork fade retains the current weighted appearance.
     let prepared = preparation
-        .prepare(&playing, viewport, repository, true)
+        .prepare(&replacement, viewport, repository, true)
         .unwrap();
     view.install(prepared, ms(612), true);
     let interrupted = view.render(ms(612), true);
@@ -492,6 +736,10 @@ fn transitions(preparation: &mut PresentationPreparation<'_>, repository: &Path)
         2,
         "unrevealed textures do not occupy the displayed scene"
     );
+    for (before, after) in middle.graphics.iter().zip(&interrupted.graphics) {
+        assert!(before.pigment_currents.is_some());
+        assert_eq!(after.pigment_currents, before.pigment_currents);
+    }
     let settled = view.render(ms(837), true);
     assert_eq!(settled.graphics.len(), 1);
     close(progress_alpha(&settled), 1.0);
@@ -3603,6 +3851,9 @@ fn main() {
     gradient_reuse_survives_content_changes(&mut preparation, repository);
     metadata_wrapping(&mut preparation, repository);
     transitions(&mut preparation, repository);
+    pigment_currents_settle_on_pause(&mut preparation, repository);
+    pigment_currents_keep_phase_during_content_changes(&mut preparation, repository);
+    pigment_currents_fallbacks(&mut preparation, repository);
     layout_flip_fades_the_whole_foreground(&mut preparation, repository);
     remaining_time_aligns_with_progress_rail_end(&mut preparation, repository);
     continuous_progress(&mut preparation, repository);

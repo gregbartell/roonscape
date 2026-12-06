@@ -175,7 +175,7 @@ pub(crate) struct Graphic<'window> {
     pub pigment_currents: Option<PigmentCurrentsFrame>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub(crate) struct PigmentCurrentsFrame {
     pool_motion: [[f32; 4]; 6],
@@ -184,15 +184,14 @@ pub(crate) struct PigmentCurrentsFrame {
     flow_seed: [f32; 4],
     rail_bounds: [f32; 2],
     rail_luminance: f32,
-    seconds: f32,
-    live: f32,
-    mirrored: bool,
+    pub seconds: f32,
+    pub live: f32,
+    pub mirrored: bool,
     light_palette: bool,
     dark_palette_only: bool,
 }
 
 impl PigmentCurrentsFrame {
-    #[allow(dead_code, reason = "Live frame submission is wired in #127")]
     pub(crate) fn new(
         currents: &PigmentCurrents,
         palette: PresentationPalette,

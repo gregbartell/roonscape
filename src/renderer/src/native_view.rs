@@ -15,6 +15,10 @@ use crate::scene::{self, Foreground};
 mod selective_foreground;
 use selective_foreground::SelectiveForeground;
 
+#[path = "pigment_currents_motion.rs"]
+pub(crate) mod pigment_currents_motion;
+use pigment_currents_motion::{PigmentCurrentsMotion, PigmentCurrentsSample};
+
 #[path = "progress_motion.rs"]
 mod progress_motion;
 use progress_motion::ProgressMotion;
@@ -102,6 +106,7 @@ impl<'window> Graphics<'window> {
         progress: f64,
         weight: f32,
         now: Duration,
+        pigment_sample: Option<PigmentCurrentsSample>,
     ) {
         if let Self::Blend {
             incoming,
@@ -128,7 +133,7 @@ impl<'window> Graphics<'window> {
                     }
                     Presentation::StatusScreen(_) => None,
                 };
-                output.push(prepared.graphic(layout.as_ref(), weight));
+                output.push(prepared.graphic(layout.as_ref(), weight, pigment_sample));
             }
             Self::Blend {
                 previous,
@@ -143,8 +148,9 @@ impl<'window> Graphics<'window> {
                     previous_composition.unwrap_or(progress),
                     weight * (1.0 - amount),
                     now,
+                    pigment_sample,
                 );
-                incoming.append(output, progress, weight * amount, now);
+                incoming.append(output, progress, weight * amount, now, pigment_sample);
             }
         }
     }
@@ -208,6 +214,7 @@ pub(crate) struct NativeView<'window> {
         )>,
     >,
     graphics: Graphics<'window>,
+    pigment_motion: PigmentCurrentsMotion,
     status: ReplacementFade<StatusIndicator>,
     timing: ReplacementFade<Timing>,
     last_progress: Option<roonscape_renderer::PresentationProgress>,
@@ -260,6 +267,7 @@ impl<'window> NativeView<'window> {
             identity_visibility: IdentityRowVisibility::Visible,
             pending_activity: None,
             graphics: Graphics::Single(Box::new(prepared.clone())),
+            pigment_motion: PigmentCurrentsMotion::default(),
             status: ReplacementFade::new(status(&prepared.presentation)),
             timing: ReplacementFade::new(timing(&prepared.presentation)),
             last_progress: None,
@@ -450,6 +458,8 @@ impl<'window> NativeView<'window> {
             );
         let mut incoming =
             Self::with_identity_row(prepared, revision, self.behavior, self.identity_row.clone());
+        incoming.pigment_motion = self.pigment_motion;
+        incoming.last_frame = self.last_frame;
         if !now_playing_replacement {
             incoming.observe_status_screen();
         }
@@ -597,6 +607,7 @@ impl<'window> NativeView<'window> {
     }
 
     pub fn render(&mut self, now: Duration, animated: bool) -> Scene<'window> {
+        let animated = self.behavior.animations_enabled(animated);
         if !animated {
             if matches!(self.graphics, Graphics::Blend { .. }) {
                 self.graphics = Graphics::Single(Box::new(self.graphics.current().clone()));
@@ -655,6 +666,16 @@ impl<'window> NativeView<'window> {
             );
         }
         let lyric_frame = self.lyrics.frame_at(now);
+        let pigment_playing = self.has_pigment_currents()
+            && matches!(
+                status(&self.latest).symbol,
+                StatusIndicatorSymbol::Playing | StatusIndicatorSymbol::Starting
+            );
+        let pigment_sample = self.pigment_motion.sample(
+            now.saturating_sub(self.last_frame),
+            pigment_playing,
+            animated,
+        );
         let mut scene = Scene::default();
         let mut weight = 1.0;
         let mut opacity = 1.0;
@@ -668,6 +689,7 @@ impl<'window> NativeView<'window> {
                     reveal.previous_composition,
                     1.0 - weight,
                     now,
+                    pigment_sample,
                 );
                 if reveal.whole_foreground {
                     for graphic in &mut scene.graphics {
@@ -700,6 +722,7 @@ impl<'window> NativeView<'window> {
             lyric_frame.composition_progress,
             weight,
             now,
+            pigment_sample,
         );
         let artwork_reveal_weight = if whole_foreground { weight } else { 1.0 };
         let mut identity_opacity = if identity_enters { 1.0 } else { opacity };
@@ -832,7 +855,8 @@ impl<'window> NativeView<'window> {
     }
 
     pub fn active(&self, now: Duration) -> bool {
-        self.identity_visibility.is_animating()
+        (self.has_pigment_currents() && self.pigment_motion.active())
+            || self.identity_visibility.is_animating()
             || self.departure.is_some()
             || self.reveal.is_some()
             || self
@@ -844,6 +868,11 @@ impl<'window> NativeView<'window> {
             || self.timing.is_active()
             || self.progress.active(now)
             || self.lyrics.is_active_at(now)
+    }
+
+    fn has_pigment_currents(&self) -> bool {
+        self.prepared.pigment_currents.is_some()
+            && matches!(self.latest, Presentation::NowPlaying(_))
     }
 
     pub fn wakeup(&self) -> Option<Duration> {
