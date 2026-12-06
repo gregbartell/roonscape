@@ -16,6 +16,8 @@ use crate::contract::{
 const PIXEL_SHIFT_HORIZONTAL_BOUND: i32 = 18;
 const PIXEL_SHIFT_VERTICAL_BOUND: i32 = 12;
 const ESTIMATED_TIMING_GRACE: Duration = Duration::from_secs(5);
+const SEEK_DISCONTINUITY_SECONDS: f64 = 0.5;
+const TIMING_CONVERGENCE_RATE: f64 = 0.75;
 const LYRIC_ENTRY_LEAD_SECONDS: f64 = 3.0;
 const LYRIC_FINAL_HOLD_SECONDS: f64 = 3.0;
 const LYRIC_SHORT_OPENING_SECONDS: f64 = 8.0;
@@ -325,6 +327,7 @@ pub struct PresentationState {
 struct TimingContinuity {
     retained_position: Option<PositionAnchor>,
     retained_duration_seconds: Option<f64>,
+    last_raw_reported_seconds: Option<f64>,
     grace: TimingGrace,
     known_now_playing: Option<KnownNowPlaying>,
     awaiting_first_track: bool,
@@ -335,6 +338,68 @@ struct PositionAnchor {
     seconds: f64,
     anchored_at: Duration,
     basis: PositionBasis,
+    converge_from_seconds: Option<f64>,
+}
+
+impl PositionAnchor {
+    fn clamped(mut self, duration_seconds: Option<f64>) -> Self {
+        if let Some(duration_seconds) = duration_seconds {
+            self.seconds = self.seconds.min(duration_seconds);
+            if let Some(start) = &mut self.converge_from_seconds {
+                *start = start.min(duration_seconds);
+            }
+        }
+        self
+    }
+
+    fn project_at(
+        self,
+        playback: Option<Playback>,
+        duration_seconds: Option<f64>,
+        now: Duration,
+        behavior: PresentationBehavior,
+    ) -> (f64, bool) {
+        let (raw, converging) =
+            if behavior == PresentationBehavior::Dynamic && playback == Some(Playback::Playing) {
+                let elapsed = now.saturating_sub(self.anchored_at).as_secs_f64();
+                let target = self.seconds + elapsed;
+                match self.converge_from_seconds {
+                    Some(start) => {
+                        let converging_position = start + elapsed * TIMING_CONVERGENCE_RATE;
+                        (
+                            target.max(converging_position),
+                            converging_position > target,
+                        )
+                    }
+                    None => (target, false),
+                }
+            } else {
+                (self.converge_from_seconds.unwrap_or(self.seconds), false)
+            };
+        (
+            raw.min(duration_seconds.unwrap_or(f64::INFINITY)),
+            converging,
+        )
+    }
+
+    fn reanchored_at(
+        self,
+        playback: Option<Playback>,
+        duration_seconds: Option<f64>,
+        now: Duration,
+        behavior: PresentationBehavior,
+    ) -> (Self, bool) {
+        let (seconds, converging) = self.project_at(playback, duration_seconds, now, behavior);
+        (
+            Self {
+                seconds,
+                anchored_at: now,
+                basis: self.basis,
+                converge_from_seconds: None,
+            },
+            converging,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -396,6 +461,7 @@ impl TimingContinuity {
         Ok(Self {
             retained_position,
             retained_duration_seconds,
+            last_raw_reported_seconds: reported_position(snapshot).map(|position| position.seconds),
             grace,
             known_now_playing: snapshot.now_playing.as_ref().map(KnownNowPlaying::from),
             awaiting_first_track: snapshot.availability == RoonAvailability::Available
@@ -407,6 +473,7 @@ impl TimingContinuity {
         Self {
             retained_position: None,
             retained_duration_seconds: None,
+            last_raw_reported_seconds: None,
             grace: TimingGrace::Expired,
             known_now_playing: None,
             awaiting_first_track: false,
@@ -420,6 +487,8 @@ impl TimingContinuity {
         anchored_at: PresentationTime,
         behavior: PresentationBehavior,
     ) -> Result<NowPlayingContinuity, PresentationError> {
+        let next_raw_reported = reported_position(next).map(|position| position.seconds);
+        let prev_raw_reported = self.last_raw_reported_seconds;
         let next_reported_position = reported_position_anchor(next, anchored_at, behavior)?;
         let zone_continues = previous.availability == RoonAvailability::Available
             && next.availability == RoonAvailability::Available
@@ -448,21 +517,23 @@ impl TimingContinuity {
             self.grace = TimingGrace::Expired;
         }
 
-        let retained_position_now = self.retained_position.map(|position| PositionAnchor {
-            seconds: projected_position(
-                position,
-                previous.playback,
-                self.retained_duration_seconds,
-                anchored_at.monotonic,
-                behavior,
-            ),
-            anchored_at: anchored_at.monotonic,
-            basis: position.basis,
-        });
+        let (retained_position_now, previous_was_converging) = match self.retained_position {
+            Some(position) => {
+                let (reanchored, converging) = position.reanchored_at(
+                    previous.playback,
+                    self.retained_duration_seconds,
+                    anchored_at.monotonic,
+                    behavior,
+                );
+                (Some(reanchored), converging)
+            }
+            None => (None, false),
+        };
 
         if !keeps_timing {
             self.retained_position = next_reported_position;
             self.retained_duration_seconds = reported_duration(next);
+            self.last_raw_reported_seconds = next_raw_reported;
             self.grace = if has_complete_reported_timing(next) {
                 TimingGrace::Ready
             } else if can_observe_timing(next) && behavior == PresentationBehavior::Dynamic {
@@ -476,27 +547,49 @@ impl TimingContinuity {
             if now_playing_changed {
                 self.retained_position = None;
                 self.retained_duration_seconds = None;
-            } else {
-                self.retained_position = retained_position_now;
+                self.last_raw_reported_seconds = None;
             }
-
             if let Some(duration_seconds) = reported_duration(next) {
                 self.retained_duration_seconds = Some(duration_seconds);
             }
             if let Some(position) = next_reported_position {
-                self.retained_position = Some(position);
+                let reported = position.clamped(self.retained_duration_seconds);
+                let raw_non_decreasing = prev_raw_reported
+                    .zip(next_raw_reported)
+                    .is_some_and(|(prev, next)| next >= prev);
+                let resolved = if now_playing_continues
+                    && behavior == PresentationBehavior::Dynamic
+                    && previous.playback == Some(Playback::Playing)
+                    && raw_non_decreasing
+                    && let Some(current) = retained_position_now
+                {
+                    let projected_now = current.clamped(self.retained_duration_seconds).seconds;
+                    resolve_continuing_position(
+                        reported,
+                        projected_now,
+                        next.playback,
+                        previous_was_converging,
+                    )
+                } else {
+                    reported
+                };
+                self.retained_position = Some(resolved);
+                self.last_raw_reported_seconds = next_raw_reported;
             } else if now_playing_changed {
                 self.retained_position = Some(PositionAnchor {
                     seconds: 0.0,
                     anchored_at: anchored_at.monotonic,
                     basis: PositionBasis::Zero,
+                    converge_from_seconds: None,
                 });
+            } else if previous.playback != Some(Playback::Playing)
+                || next.playback != Some(Playback::Playing)
+            {
+                self.retained_position = retained_position_now;
             }
 
-            if let (Some(position), Some(duration_seconds)) =
-                (&mut self.retained_position, self.retained_duration_seconds)
-            {
-                position.seconds = position.seconds.min(duration_seconds);
+            if let Some(position) = &mut self.retained_position {
+                *position = position.clamped(self.retained_duration_seconds);
             }
 
             if has_complete_reported_timing(next) {
@@ -526,6 +619,19 @@ impl TimingContinuity {
         })
     }
 
+    fn reanchor_at(
+        &mut self,
+        playback: Option<Playback>,
+        now: Duration,
+        behavior: PresentationBehavior,
+    ) {
+        self.retained_position = self.retained_position.map(|position| {
+            position
+                .reanchored_at(playback, self.retained_duration_seconds, now, behavior)
+                .0
+        });
+    }
+
     fn resolved_at(
         &self,
         snapshot: &PlaybackSnapshot,
@@ -543,13 +649,14 @@ impl TimingContinuity {
         let position_seconds = (position_is_reported || estimated_position_allowed)
             .then(|| {
                 self.retained_position.map(|position| {
-                    projected_position(
-                        position,
-                        snapshot.playback,
-                        self.retained_duration_seconds,
-                        now,
-                        behavior,
-                    )
+                    position
+                        .project_at(
+                            snapshot.playback,
+                            self.retained_duration_seconds,
+                            now,
+                            behavior,
+                        )
+                        .0
                 })
             })
             .flatten();
@@ -919,20 +1026,8 @@ impl PresentationState {
         {
             return;
         }
-        self.timing.retained_position =
-            self.timing
-                .retained_position
-                .map(|position| PositionAnchor {
-                    seconds: projected_position(
-                        position,
-                        self.snapshot.playback,
-                        self.timing.retained_duration_seconds,
-                        now,
-                        self.behavior,
-                    ),
-                    anchored_at: now,
-                    ..position
-                });
+        self.timing
+            .reanchor_at(self.snapshot.playback, now, self.behavior);
         self.snapshot.playback = incoming.snapshot.playback;
     }
 
@@ -1162,6 +1257,7 @@ fn reported_position_anchor(
         seconds,
         anchored_at: received_at.monotonic,
         basis: PositionBasis::Reported,
+        converge_from_seconds: None,
     }))
 }
 
@@ -1204,20 +1300,27 @@ fn replaces_estimated_dimension(previous: &PlaybackSnapshot, next: &PlaybackSnap
         || (reported_duration(previous).is_none() && reported_duration(next).is_some())
 }
 
-fn projected_position(
-    position: PositionAnchor,
-    playback: Option<Playback>,
-    duration_seconds: Option<f64>,
-    now: Duration,
-    behavior: PresentationBehavior,
-) -> f64 {
-    let advancement =
-        if behavior == PresentationBehavior::Dynamic && playback == Some(Playback::Playing) {
-            now.saturating_sub(position.anchored_at).as_secs_f64()
-        } else {
-            0.0
-        };
-    (position.seconds + advancement).min(duration_seconds.unwrap_or(f64::INFINITY))
+fn resolve_continuing_position(
+    reported: PositionAnchor,
+    projected_now: f64,
+    next_playback: Option<Playback>,
+    previous_was_converging: bool,
+) -> PositionAnchor {
+    let lag = projected_now - reported.seconds;
+    match next_playback {
+        Some(Playback::Playing) if lag > 0.0 && lag <= SEEK_DISCONTINUITY_SECONDS => {
+            PositionAnchor {
+                converge_from_seconds: Some(projected_now),
+                ..reported
+            }
+        }
+        Some(Playback::Paused) if previous_was_converging && lag > 0.0 => PositionAnchor {
+            seconds: projected_now,
+            converge_from_seconds: None,
+            ..reported
+        },
+        _ => reported,
+    }
 }
 
 pub fn presentation_from_snapshot(

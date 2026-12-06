@@ -406,7 +406,12 @@ characters.
 
 Motion is restrained to information that changes over time or protects the
 display. Determinate progress advances in place while Playing and remains
-frozen between timing updates while Paused. Status and timing updates retain unchanged text and its
+frozen between timing updates while Paused. During continuous same-track Playing
+playback, when a non-decreasing reported position arrives behind local
+projection within the 0.5-second seek tolerance, resolved playback position
+converges smoothly forward onto the reported anchor rather than snapping
+backward; genuine seeks and decreasing reported positions apply immediately.
+Status and timing updates retain unchanged text and its
 position in the current composition. Replacement text in the same space fades
 out completely before its replacement fades in; determinate timing appears
 immediately when available, then numeric progress advances in place.

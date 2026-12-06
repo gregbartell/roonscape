@@ -2532,3 +2532,503 @@ fn classifies_short_and_long_instrumental_openings_at_the_eight_second_cutoff() 
         }
     );
 }
+
+fn presentation_time_ms(monotonic_ms: u64, utc_offset_ms: u64) -> PresentationTime {
+    PresentationTime::new(
+        Duration::from_millis(monotonic_ms),
+        UNIX_EPOCH + Duration::from_secs(PLAYING_SAMPLED_AT) + Duration::from_millis(utc_offset_ms),
+    )
+}
+
+fn sampled_at_offset_ms(offset_ms: u64) -> String {
+    assert!(
+        offset_ms < 60_000,
+        "helper supports offsets under one minute"
+    );
+    let seconds = offset_ms / 1_000;
+    let millis = offset_ms % 1_000;
+    format!("2026-08-15T19:20:{seconds:02}.{millis:03}Z")
+}
+
+fn snapshot_with_position_at(
+    fixture_name: &str,
+    revision: u64,
+    position_seconds: Option<f64>,
+    sampled_at_ms: u64,
+    duration_seconds: Option<f64>,
+) -> roonscape_renderer::PlaybackSnapshot {
+    let mut snapshot =
+        snapshot_with_timing(fixture_name, revision, position_seconds, duration_seconds);
+    if let Some(position) = snapshot
+        .timing
+        .as_mut()
+        .and_then(|timing| timing.position.as_mut())
+    {
+        position.sampled_at = sampled_at_offset_ms(sampled_at_ms);
+    }
+    snapshot
+}
+
+fn position_at_ms(state: &PresentationState, monotonic_ms: u64) -> f64 {
+    let Presentation::NowPlaying(presentation) = state
+        .presentation_at(Duration::from_millis(monotonic_ms))
+        .expect("state should remain presentable")
+    else {
+        panic!("expected Now Playing");
+    };
+    presentation
+        .playback_position_seconds
+        .expect("expected resolved playback position")
+}
+
+fn assert_close(actual: f64, expected: f64, label: &str) {
+    assert!(
+        (actual - expected).abs() < 1e-6,
+        "{label}: expected {expected}, got {actual}"
+    );
+}
+
+#[test]
+fn late_roon_ticks_converge_monotonically_without_drift() {
+    let initial = snapshot_with_position_at("playing.json", 1, Some(10.0), 0, Some(100.0));
+    let mut state = PresentationState::new(initial, presentation_time_ms(0, 0))
+        .expect("initial Playing snapshot should anchor timing");
+
+    assert_close(position_at_ms(&state, 1_000), 11.0, "projected at 1.000s");
+    let before_tick = position_at_ms(&state, 1_120);
+    assert_close(before_tick, 11.12, "projected just before late tick");
+
+    let late_tick = snapshot_with_position_at("playing.json", 2, Some(11.0), 1_120, Some(100.0));
+    state
+        .update(late_tick, presentation_time_ms(1_120, 1_120))
+        .expect("late tick should be accepted");
+
+    let mut previous = before_tick;
+    for (ms, expected) in [
+        (1_120, 11.12),
+        (1_220, 11.195),
+        (1_320, 11.27),
+        (1_520, 11.42),
+        (1_600, 11.48),
+        (1_800, 11.68),
+        (2_000, 11.88),
+    ] {
+        let actual = position_at_ms(&state, ms);
+        assert!(
+            actual >= previous,
+            "position must not decrease at {ms}ms: {actual} < {previous}"
+        );
+        assert_close(actual, expected, &format!("at {ms}ms"));
+        previous = actual;
+    }
+
+    for (revision, (tick_ms, reported_seconds)) in (3..).zip([
+        (2_200, 12.0),
+        (3_100, 13.0),
+        (4_350, 14.0),
+        (5_200, 15.0),
+        (6_180, 16.0),
+        (7_000, 17.0),
+    ]) {
+        let before = position_at_ms(&state, tick_ms);
+        assert!(
+            before >= previous,
+            "position regressed before tick {revision} at {tick_ms}ms"
+        );
+        let tick = snapshot_with_position_at(
+            "playing.json",
+            revision,
+            Some(reported_seconds),
+            tick_ms,
+            Some(100.0),
+        );
+        state
+            .update(tick, presentation_time_ms(tick_ms, tick_ms))
+            .expect("subsequent tick should be accepted");
+        let at_tick = position_at_ms(&state, tick_ms);
+        assert!(
+            at_tick >= before,
+            "position jumped backwards on tick {revision} at {tick_ms}ms: {at_tick} < {before}"
+        );
+        previous = at_tick;
+    }
+
+    assert_close(position_at_ms(&state, 7_000), 17.0, "rejoined 1.0x at 7.0s");
+    assert_close(
+        position_at_ms(&state, 7_500),
+        17.5,
+        "no accumulated drift at 7.5s",
+    );
+
+    let mut mid_convergence = PresentationState::new(
+        snapshot_with_position_at("playing.json", 1, Some(10.0), 0, Some(100.0)),
+        presentation_time_ms(0, 0),
+    )
+    .unwrap();
+    mid_convergence
+        .update(
+            snapshot_with_position_at("playing.json", 2, Some(11.0), 1_300, Some(100.0)),
+            presentation_time_ms(1_300, 1_300),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&mid_convergence, 2_400),
+        12.125,
+        "projected mid-convergence before second late tick",
+    );
+    mid_convergence
+        .update(
+            snapshot_with_position_at("playing.json", 3, Some(12.0), 2_400, Some(100.0)),
+            presentation_time_ms(2_400, 2_400),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&mid_convergence, 2_400),
+        12.125,
+        "second late tick mid-convergence stays monotonic",
+    );
+    assert_close(
+        position_at_ms(&mid_convergence, 2_600),
+        12.275,
+        "second late tick converges at 0.75x",
+    );
+    assert_close(
+        position_at_ms(&mid_convergence, 2_900),
+        12.5,
+        "second late tick joins 12.0 1.0x line",
+    );
+    assert_close(
+        position_at_ms(&mid_convergence, 3_400),
+        13.0,
+        "no drift after consecutive mid-convergence late ticks",
+    );
+
+    let near_end = snapshot_with_position_at("playing.json", 1, Some(99.0), 0, Some(100.0));
+    let mut clamped = PresentationState::new(near_end, presentation_time_ms(0, 0)).unwrap();
+    let late_near_end =
+        snapshot_with_position_at("playing.json", 2, Some(99.8), 1_100, Some(100.0));
+    clamped
+        .update(late_near_end, presentation_time_ms(1_100, 1_100))
+        .unwrap();
+    assert_close(
+        position_at_ms(&clamped, 1_100),
+        100.0,
+        "clamped at duration",
+    );
+    assert_close(
+        position_at_ms(&clamped, 1_500),
+        100.0,
+        "stays clamped at duration",
+    );
+
+    let static_initial = snapshot_with_position_at("playing.json", 1, Some(10.0), 0, Some(100.0));
+    let mut static_state = PresentationState::new_with_behavior(
+        static_initial,
+        presentation_time_ms(0, 0),
+        oled_protection(),
+        roonscape_renderer::PresentationBehavior::StaticFixture,
+    )
+    .unwrap();
+    let static_next = snapshot_with_position_at("playing.json", 2, Some(11.0), 1_120, Some(100.0));
+    static_state
+        .update(static_next, presentation_time_ms(1_120, 1_120))
+        .unwrap();
+    assert_close(
+        position_at_ms(&static_state, 1_120),
+        11.0,
+        "static fixture exact",
+    );
+    assert_close(
+        position_at_ms(&static_state, 2_500),
+        11.0,
+        "static fixture frozen",
+    );
+}
+
+#[test]
+fn genuine_backward_and_forward_seeks_snap_immediately() {
+    let mut state = PresentationState::new(
+        snapshot_with_position_at("playing.json", 1, Some(11.0), 0, Some(100.0)),
+        presentation_time_ms(0, 0),
+    )
+    .unwrap();
+    assert_close(position_at_ms(&state, 100), 11.1, "projected before seek");
+    state
+        .update(
+            snapshot_with_position_at("playing.json", 2, Some(10.0), 100, Some(100.0)),
+            presentation_time_ms(100, 100),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&state, 100),
+        10.0,
+        "11 -> 10 backward seek snaps immediately",
+    );
+
+    let mut aged_seek = PresentationState::new(
+        snapshot_with_position_at("playing.json", 1, Some(11.0), 1_000, Some(100.0)),
+        presentation_time_ms(1_000, 1_000),
+    )
+    .unwrap();
+    assert_close(
+        position_at_ms(&aged_seek, 1_100),
+        11.1,
+        "projected before aged backward seek",
+    );
+    aged_seek
+        .update(
+            snapshot_with_position_at("playing.json", 2, Some(10.0), 200, Some(100.0)),
+            presentation_time_ms(1_100, 1_100),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&aged_seek, 1_100),
+        10.9,
+        "decreasing raw position snaps immediately even when sample age makes lag <= 0.5s",
+    );
+
+    let mut large_back = PresentationState::new(
+        snapshot_with_position_at("playing.json", 1, Some(20.0), 0, Some(100.0)),
+        presentation_time_ms(0, 0),
+    )
+    .unwrap();
+    large_back
+        .update(
+            snapshot_with_position_at("playing.json", 2, Some(15.0), 200, Some(100.0)),
+            presentation_time_ms(200, 200),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&large_back, 200),
+        15.0,
+        "20 -> 15 backward seek snaps immediately",
+    );
+
+    let mut same_second_back = PresentationState::new(
+        snapshot_with_position_at("playing.json", 1, Some(10.0), 0, Some(100.0)),
+        presentation_time_ms(0, 0),
+    )
+    .unwrap();
+    assert_close(
+        position_at_ms(&same_second_back, 800),
+        10.8,
+        "projected to 10.8s",
+    );
+    same_second_back
+        .update(
+            snapshot_with_position_at("playing.json", 2, Some(10.0), 800, Some(100.0)),
+            presentation_time_ms(800, 800),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&same_second_back, 800),
+        10.0,
+        "10.8 -> 10.0 backward seek > 0.5s snaps immediately",
+    );
+
+    let mut forward = PresentationState::new(
+        snapshot_with_position_at("playing.json", 1, Some(10.0), 0, Some(100.0)),
+        presentation_time_ms(0, 0),
+    )
+    .unwrap();
+    forward
+        .update(
+            snapshot_with_position_at("playing.json", 2, Some(15.0), 200, Some(100.0)),
+            presentation_time_ms(200, 200),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&forward, 200),
+        15.0,
+        "forward seek snaps immediately",
+    );
+}
+
+#[test]
+fn pause_during_active_convergence_freezes_at_monotonic_position() {
+    let converging_state = || {
+        let initial = snapshot_with_position_at("playing.json", 1, Some(10.0), 0, Some(100.0));
+        let mut state = PresentationState::new(initial, presentation_time_ms(0, 0)).unwrap();
+        let late = snapshot_with_position_at("playing.json", 2, Some(11.0), 1_120, Some(100.0));
+        state
+            .update(late, presentation_time_ms(1_120, 1_120))
+            .unwrap();
+        assert_close(position_at_ms(&state, 1_320), 11.27, "mid-convergence");
+        state
+    };
+
+    let mut paused_same_second = converging_state();
+    let paused_snapshot =
+        snapshot_with_position_at("paused.json", 3, Some(11.0), 1_320, Some(100.0));
+    paused_same_second
+        .update(paused_snapshot, presentation_time_ms(1_320, 1_320))
+        .unwrap();
+    assert_close(
+        position_at_ms(&paused_same_second, 1_320),
+        11.27,
+        "paused same-second keeps monotonic position",
+    );
+    assert_close(
+        position_at_ms(&paused_same_second, 5_000),
+        11.27,
+        "paused same-second stays frozen",
+    );
+
+    let mut paused_after_larger_lag = PresentationState::new(
+        snapshot_with_position_at("playing.json", 1, Some(10.0), 0, Some(100.0)),
+        presentation_time_ms(0, 0),
+    )
+    .unwrap();
+    paused_after_larger_lag
+        .update(
+            snapshot_with_position_at("playing.json", 2, Some(11.0), 1_200, Some(100.0)),
+            presentation_time_ms(1_200, 1_200),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&paused_after_larger_lag, 1_700),
+        11.575,
+        "still converging at 1.7s",
+    );
+    paused_after_larger_lag
+        .update(
+            snapshot_with_position_at("paused.json", 3, Some(11.0), 1_700, Some(100.0)),
+            presentation_time_ms(1_700, 1_700),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&paused_after_larger_lag, 1_700),
+        11.575,
+        "pausing mid-convergence with integer-floor lag > 0.5s freezes without backward snap",
+    );
+    assert_close(
+        position_at_ms(&paused_after_larger_lag, 5_000),
+        11.575,
+        "pausing mid-convergence stays frozen after larger lag",
+    );
+
+    let mut paused_missing_position = converging_state();
+    let paused_without_pos = snapshot_with_position_at("paused.json", 3, None, 1_320, Some(100.0));
+    paused_missing_position
+        .update(paused_without_pos, presentation_time_ms(1_320, 1_320))
+        .unwrap();
+    assert_close(
+        position_at_ms(&paused_missing_position, 1_320),
+        11.27,
+        "paused without position keeps monotonic position",
+    );
+    assert_close(
+        position_at_ms(&paused_missing_position, 3_000),
+        11.27,
+        "paused without position stays frozen during grace",
+    );
+
+    let mut paused_with_seek = converging_state();
+    let paused_back = snapshot_with_position_at("paused.json", 3, Some(10.0), 1_320, Some(100.0));
+    paused_with_seek
+        .update(paused_back, presentation_time_ms(1_320, 1_320))
+        .unwrap();
+    assert_close(
+        position_at_ms(&paused_with_seek, 1_320),
+        10.0,
+        "paused backward seek snaps immediately",
+    );
+
+    let mut track_changed = converging_state();
+    let mut next_track =
+        snapshot_with_position_at("playing.json", 3, Some(0.0), 1_320, Some(100.0));
+    next_track.now_playing.as_mut().unwrap().title = Some("Replacement track".to_owned());
+    track_changed
+        .update(next_track, presentation_time_ms(1_320, 1_320))
+        .unwrap();
+    assert_close(
+        position_at_ms(&track_changed, 1_320),
+        0.0,
+        "track change discards prior convergence",
+    );
+    assert_close(
+        position_at_ms(&track_changed, 1_520),
+        0.2,
+        "new track advances at 1.0x",
+    );
+
+    let mut stopped = converging_state();
+    stopped
+        .update(
+            snapshot_with_position_at("stopped.json", 3, None, 1_320, None),
+            presentation_time_ms(1_320, 1_320),
+        )
+        .unwrap();
+    stopped
+        .update(
+            snapshot_with_position_at("playing.json", 4, Some(11.0), 1_500, Some(100.0)),
+            presentation_time_ms(1_500, 1_500),
+        )
+        .unwrap();
+    assert_close(
+        position_at_ms(&stopped, 1_500),
+        11.0,
+        "restart after stop discards prior convergence",
+    );
+
+    let mut disconnected = converging_state();
+    disconnected.disconnect(Duration::from_millis(1_320));
+    let reconnected = snapshot_with_position_at("playing.json", 3, Some(11.0), 1_500, Some(100.0));
+    disconnected
+        .update(reconnected, presentation_time_ms(1_500, 1_500))
+        .unwrap();
+    assert_close(
+        position_at_ms(&disconnected, 1_500),
+        11.0,
+        "reconnection starts clean without prior convergence",
+    );
+}
+
+#[test]
+fn synchronize_playback_preserves_monotonic_position_when_pausing_mid_convergence() {
+    let initial = snapshot_with_position_at("playing.json", 1, Some(10.0), 0, Some(100.0));
+    let mut displayed = PresentationState::new(initial, presentation_time_ms(0, 0)).unwrap();
+    let late = snapshot_with_position_at("playing.json", 2, Some(11.0), 1_120, Some(100.0));
+    displayed
+        .update(late, presentation_time_ms(1_120, 1_120))
+        .unwrap();
+    assert_close(
+        position_at_ms(&displayed, 1_320),
+        11.27,
+        "mid-convergence before synchronize_playback",
+    );
+
+    let mut incoming = displayed.clone();
+    let paused = snapshot_with_position_at("paused.json", 3, Some(11.0), 1_320, Some(100.0));
+    incoming
+        .update(paused, presentation_time_ms(1_320, 1_320))
+        .unwrap();
+
+    displayed.synchronize_playback(&incoming, Duration::from_millis(1_320));
+    assert_close(
+        position_at_ms(&displayed, 1_320),
+        11.27,
+        "synchronize_playback freezes at monotonic converging position",
+    );
+    assert_close(
+        position_at_ms(&displayed, 5_000),
+        11.27,
+        "synchronize_playback remains frozen while paused",
+    );
+
+    let resumed = snapshot_with_position_at("playing.json", 4, Some(11.0), 5_000, Some(100.0));
+    incoming
+        .update(resumed, presentation_time_ms(5_000, 5_000))
+        .unwrap();
+    displayed.synchronize_playback(&incoming, Duration::from_millis(5_000));
+    assert_close(
+        position_at_ms(&displayed, 5_000),
+        11.27,
+        "resumed synchronize_playback starts at frozen position",
+    );
+    assert_close(
+        position_at_ms(&displayed, 5_500),
+        11.77,
+        "resumed synchronize_playback advances at 1.0x without stale convergence",
+    );
+}

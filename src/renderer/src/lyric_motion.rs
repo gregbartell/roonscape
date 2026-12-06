@@ -1536,4 +1536,124 @@ mod tests {
                 .composition_motion_active
         );
     }
+
+    #[test]
+    fn late_roon_ticks_keep_lyric_reel_anchor_monotonic_mid_handoff_and_after_cue() {
+        use roonscape_renderer::{
+            LyricCue, LyricState, Presentation, PresentationState, PresentationTime,
+            SynchronizedLyrics, parse_snapshot,
+        };
+        use std::time::UNIX_EPOCH;
+
+        const BASE_UTC: u64 = 1_786_821_600;
+        let time_ms = |ms: u64| {
+            PresentationTime::new(
+                Duration::from_millis(ms),
+                UNIX_EPOCH + Duration::from_secs(BASE_UTC) + Duration::from_millis(ms),
+            )
+        };
+        let snapshot_at = |revision: u64, seconds: f64, sampled_ms: u64, cues: &[(f64, &str)]| {
+            let mut snapshot =
+                parse_snapshot(include_str!("../../shared/fixtures/playing.json")).unwrap();
+            snapshot.revision = revision;
+            let timing = snapshot.timing.as_mut().unwrap();
+            timing.duration_seconds = Some(100.0);
+            let position = timing.position.as_mut().unwrap();
+            position.seconds = seconds;
+            position.sampled_at = format!(
+                "2026-08-15T19:20:{:02}.{:03}Z",
+                sampled_ms / 1_000,
+                sampled_ms % 1_000
+            );
+            snapshot.lyrics = Some(LyricState::Timed(SynchronizedLyrics {
+                cues: cues
+                    .iter()
+                    .map(|(at, text)| LyricCue {
+                        at_seconds: *at,
+                        text: (*text).to_owned(),
+                    })
+                    .collect(),
+            }));
+            snapshot
+        };
+        let weighted_anchor = |frame: &LyricFrame| -> f64 {
+            frame
+                .anchors
+                .iter()
+                .map(|(index, weight)| *index as f64 * *weight)
+                .sum()
+        };
+        let run_with_late_tick = |cues: &[(f64, &str)], end_ms: u64| {
+            let mut state =
+                PresentationState::new(snapshot_at(1, 10.0, 0, cues), time_ms(0)).unwrap();
+            let Presentation::NowPlaying(initial) = state.presentation_at(Duration::ZERO).unwrap()
+            else {
+                panic!("expected Now Playing");
+            };
+            let mut motion = LyricMotion::new(state.revision(), initial.lyrics.as_deref());
+            motion.observe_playback(
+                state.revision(),
+                initial.playback_position_seconds,
+                true,
+                Duration::ZERO,
+            );
+
+            let mut frames = Vec::new();
+            let mut previous_anchor = weighted_anchor(&motion.frame_at(Duration::ZERO));
+            for ms in (20..=end_ms).step_by(20) {
+                if ms == 1_120 {
+                    state
+                        .update(snapshot_at(2, 11.0, 1_120, cues), time_ms(1_120))
+                        .unwrap();
+                }
+                let now = Duration::from_millis(ms);
+                let Presentation::NowPlaying(now_playing) = state.presentation_at(now).unwrap()
+                else {
+                    panic!("expected Now Playing");
+                };
+                motion.observe_playback(
+                    state.revision(),
+                    now_playing.playback_position_seconds,
+                    true,
+                    now,
+                );
+                motion.update(state.revision(), now_playing.lyrics.as_deref(), now, true);
+                let frame = motion.frame_at(now);
+                let anchor = weighted_anchor(&frame);
+                assert!(
+                    anchor + 1e-9 >= previous_anchor,
+                    "anchor moved backwards at {ms}ms: {anchor} < {previous_anchor}"
+                );
+                assert_ne!(frame.cause, LyricMotionCause::ExternalSeek);
+                previous_anchor = anchor;
+                frames.push((ms, anchor, frame));
+            }
+            frames
+        };
+
+        let mid_handoff =
+            run_with_late_tick(&[(10.0, "First"), (11.4, "Second"), (15.0, "Third")], 1_700);
+        let (_, anchor_before_tick, _) = mid_handoff
+            .iter()
+            .find(|(ms, _, _)| *ms == 1_100)
+            .expect("1100ms sample");
+        assert!(*anchor_before_tick > 0.0 && *anchor_before_tick < 1.0);
+        assert!(
+            mid_handoff
+                .iter()
+                .any(|(_, _, frame)| frame.anchors == vec![(1, 1.0)])
+        );
+
+        let post_cue = run_with_late_tick(
+            &[(10.0, "First"), (11.05, "Second"), (15.0, "Third")],
+            1_400,
+        );
+        for (ms, _, frame) in post_cue.iter().filter(|(ms, _, _)| *ms >= 1_060) {
+            assert_eq!(
+                frame.anchors,
+                vec![(1, 1.0)],
+                "cue 1 must stay settled without jumping back at {ms}ms"
+            );
+        }
+    }
 }
