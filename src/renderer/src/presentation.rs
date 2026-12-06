@@ -16,6 +16,9 @@ use crate::contract::{
 const PIXEL_SHIFT_HORIZONTAL_BOUND: i32 = 18;
 const PIXEL_SHIFT_VERTICAL_BOUND: i32 = 12;
 const ESTIMATED_TIMING_GRACE: Duration = Duration::from_secs(5);
+const LYRIC_ENTRY_LEAD_SECONDS: f64 = 3.0;
+const LYRIC_FINAL_HOLD_SECONDS: f64 = 3.0;
+const LYRIC_SHORT_OPENING_SECONDS: f64 = 8.0;
 
 fn pixel_shift_offset(tick: u128) -> LayoutOffset {
     let tick = (tick % 120) as i32;
@@ -90,8 +93,28 @@ pub struct NowPlayingPresentation {
     pub artwork_revision: Option<u64>,
     pub artwork_path: Option<String>,
     pub lyrics: Option<Box<LyricPresentation>>,
-    /// A timeline is available even when playback is outside its composition interval.
-    pub lyrics_known: bool,
+    pub lyric_information: LyricInformation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LyricInformation {
+    Pending,
+    Known { short_opening: bool },
+}
+
+impl LyricInformation {
+    pub fn is_known(self) -> bool {
+        matches!(self, Self::Known { .. })
+    }
+
+    pub fn is_short_opening(self) -> bool {
+        matches!(
+            self,
+            Self::Known {
+                short_opening: true
+            }
+        )
+    }
 }
 
 impl NowPlayingPresentation {
@@ -1074,7 +1097,7 @@ pub fn classify_presentation_update(
             previous.progress.clone_from(&next.progress);
             previous.activity.clone_from(&next.activity);
             previous.lyrics.clone_from(&next.lyrics);
-            previous.lyrics_known = next.lyrics_known;
+            previous.lyric_information = next.lyric_information;
             previous.artwork_path.clone_from(&next.artwork_path);
             previous.artwork_revision = next.artwork_revision;
         }
@@ -1274,10 +1297,7 @@ fn presentation_from_snapshot_with_timing(
             .as_ref()
             .map(|artwork| artwork.path.clone()),
         lyrics: lyric_presentation.map(Box::new),
-        lyrics_known: matches!(
-            snapshot.lyrics,
-            Some(crate::LyricState::Timed(_) | crate::LyricState::Absent)
-        ),
+        lyric_information: lyric_information(snapshot.lyrics.as_ref(), timing.position_seconds),
     };
     if !now_playing.has_usable_metadata() && now_playing.artwork_path.is_none() {
         return Ok(Presentation::StatusScreen(trackless_status_screen(
@@ -1468,21 +1488,47 @@ fn presentation_progress(position_seconds: f64, duration_seconds: f64) -> Presen
     }
 }
 
+fn first_nonblank_cue_index(lyrics: &SynchronizedLyrics) -> Option<usize> {
+    lyrics
+        .cues
+        .iter()
+        .position(|cue| !cue.text.trim().is_empty())
+}
+
+fn lyric_information(
+    lyrics: Option<&crate::LyricState>,
+    position_seconds: Option<f64>,
+) -> LyricInformation {
+    match lyrics {
+        Some(crate::LyricState::Absent) => LyricInformation::Known {
+            short_opening: false,
+        },
+        Some(crate::LyricState::Timed(lyrics)) => LyricInformation::Known {
+            short_opening: position_seconds
+                .is_some_and(|position_seconds| is_short_lyric_opening(lyrics, position_seconds)),
+        },
+        Some(crate::LyricState::Pending) | None => LyricInformation::Pending,
+    }
+}
+
+fn is_short_lyric_opening(lyrics: &SynchronizedLyrics, position_seconds: f64) -> bool {
+    let Some(first_index) = first_nonblank_cue_index(lyrics) else {
+        return false;
+    };
+    let first = &lyrics.cues[first_index];
+    position_seconds + LYRIC_ENTRY_LEAD_SECONDS < first.at_seconds
+        && position_seconds + LYRIC_SHORT_OPENING_SECONDS >= first.at_seconds
+}
+
 fn lyric_presentation(
     lyrics: &SynchronizedLyrics,
     position_seconds: f64,
 ) -> Option<LyricPresentation> {
-    const FINAL_HOLD_SECONDS: f64 = 3.0;
-    const ENTRY_LEAD_SECONDS: f64 = 3.0;
-
-    let first_index = lyrics
-        .cues
-        .iter()
-        .position(|cue| !cue.text.trim().is_empty())?;
+    let first_index = first_nonblank_cue_index(lyrics)?;
     let first = &lyrics.cues[first_index];
     let last = lyrics.cues.last()?;
-    if position_seconds + ENTRY_LEAD_SECONDS < first.at_seconds
-        || position_seconds > last.at_seconds + FINAL_HOLD_SECONDS
+    if position_seconds + LYRIC_ENTRY_LEAD_SECONDS < first.at_seconds
+        || position_seconds > last.at_seconds + LYRIC_FINAL_HOLD_SECONDS
     {
         return None;
     }

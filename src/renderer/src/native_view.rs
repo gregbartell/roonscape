@@ -301,7 +301,9 @@ impl<'window> NativeView<'window> {
         };
         match &incoming.lyrics {
             Some(lyrics) => lyrics.timeline_signature == timeline_signature,
-            None => !incoming.lyrics_known && current.has_compatible_metadata(incoming),
+            None => {
+                !incoming.lyric_information.is_known() && current.has_compatible_metadata(incoming)
+            }
         }
     }
 
@@ -492,7 +494,8 @@ impl<'window> NativeView<'window> {
         if keep_lyrics_visible {
             incoming.lyric_reveal = Some(self.continuing_lyric_reveal(now));
             std::mem::swap(&mut incoming.lyrics, &mut self.lyrics);
-            if matches!(presentation, Presentation::NowPlaying(value) if !value.lyrics_known) {
+            if matches!(presentation, Presentation::NowPlaying(value) if !value.lyric_information.is_known())
+            {
                 incoming.lyrics.start_discovery(now);
             }
         } else if (!whole_foreground || previous_composition > 0.0)
@@ -637,7 +640,10 @@ impl<'window> NativeView<'window> {
             } else if value.timing_grace_active && self.last_progress.is_some() {
                 self.last_progress = Some(unfractioned_progress(value));
             }
-            if !value.lyrics_known && self.departure.is_some() && self.lyric_reveal.is_some() {
+            if !value.lyric_information.is_known()
+                && self.departure.is_some()
+                && self.lyric_reveal.is_some()
+            {
                 self.lyrics.await_discovery(now);
             }
             self.lyrics.observe_playback(
@@ -649,7 +655,7 @@ impl<'window> NativeView<'window> {
             self.lyrics.update_with_information(
                 self.revision,
                 value.lyrics.as_deref(),
-                value.lyrics_known,
+                value.lyric_information,
                 now,
                 animated,
             );
@@ -865,7 +871,7 @@ impl<'window> NativeView<'window> {
         self.lyrics.discovery_expiry_deferred = replacement_pending
             || matches!((&self.latest, destination),
                 (Presentation::NowPlaying(displayed), Presentation::NowPlaying(incoming))
-                    if incoming.lyrics_known && !displayed.lyrics_known);
+                    if incoming.lyric_information.is_known() && !displayed.lyric_information.is_known());
     }
 
     pub fn lyrics_ready(&self, presentation: &Presentation) -> bool {

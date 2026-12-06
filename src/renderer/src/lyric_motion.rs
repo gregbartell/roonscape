@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use roonscape_renderer::LyricPresentation;
+use roonscape_renderer::{LyricInformation, LyricPresentation};
 
 const COMPOSITION_TRANSITION_DURATION: Duration = Duration::from_millis(580);
 const LYRIC_DISCOVERY_GRACE: Duration = Duration::from_secs(3);
@@ -133,6 +133,12 @@ impl CueMotion {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LyricHold {
+    Discovery { started_at: Duration },
+    ShortOpening,
+}
+
 pub(crate) struct LyricMotion {
     revision: u64,
     semantic: Option<LyricPresentation>,
@@ -142,7 +148,7 @@ pub(crate) struct LyricMotion {
     composition: ScalarMotion,
     playback_sample: Option<PlaybackSample>,
     timing_discontinuity: bool,
-    discovery_started_at: Option<Duration>,
+    hold: Option<LyricHold>,
     pub(crate) discovery_expiry_deferred: bool,
 }
 
@@ -167,7 +173,7 @@ impl LyricMotion {
             composition: ScalarMotion::settled(f64::from(lyrics.is_some())),
             playback_sample: None,
             timing_discontinuity: false,
-            discovery_started_at: None,
+            hold: None,
             discovery_expiry_deferred: false,
         }
     }
@@ -191,15 +197,17 @@ impl LyricMotion {
     }
 
     pub(crate) fn start_discovery(&mut self, now: Duration) {
-        self.discovery_started_at = Some(now);
+        self.hold = Some(LyricHold::Discovery { started_at: now });
     }
 
     pub(crate) fn await_discovery(&mut self, now: Duration) {
-        self.discovery_started_at.get_or_insert(now);
+        if !matches!(self.hold, Some(LyricHold::Discovery { .. })) {
+            self.hold = Some(LyricHold::Discovery { started_at: now });
+        }
     }
 
     pub(crate) fn retaining_reel(&self) -> bool {
-        self.discovery_started_at.is_some() && self.semantic.is_some()
+        matches!(self.hold, Some(LyricHold::Discovery { .. })) && self.semantic.is_some()
     }
 
     pub(crate) fn discovery_deadline(&self) -> Option<Duration> {
@@ -208,30 +216,57 @@ impl LyricMotion {
         {
             return None;
         }
-        self.discovery_started_at
-            .map(|started_at| started_at + LYRIC_DISCOVERY_GRACE)
+        match self.hold {
+            Some(LyricHold::Discovery { started_at }) => Some(started_at + LYRIC_DISCOVERY_GRACE),
+            Some(LyricHold::ShortOpening) | None => None,
+        }
+    }
+
+    fn retained_hold(
+        &self,
+        hold: LyricHold,
+        information: LyricInformation,
+        now: Duration,
+    ) -> Option<LyricHold> {
+        match hold {
+            LyricHold::Discovery { started_at } => {
+                if information.is_short_opening()
+                    && self.semantic.is_none()
+                    && self.composition.target > 0.0
+                {
+                    Some(LyricHold::ShortOpening)
+                } else if !information.is_known()
+                    && (self.discovery_expiry_deferred
+                        || now.saturating_sub(started_at) < LYRIC_DISCOVERY_GRACE)
+                {
+                    Some(hold)
+                } else {
+                    None
+                }
+            }
+            LyricHold::ShortOpening => information.is_short_opening().then_some(hold),
+        }
     }
 
     pub(crate) fn update_with_information(
         &mut self,
         revision: u64,
         lyrics: Option<&LyricPresentation>,
-        lyrics_known: bool,
+        information: LyricInformation,
         now: Duration,
         animations_enabled: bool,
     ) {
-        if let Some(started_at) = self.discovery_started_at {
-            if !lyrics_known
-                && lyrics.is_none()
-                && (self.discovery_expiry_deferred
-                    || now.saturating_sub(started_at) < LYRIC_DISCOVERY_GRACE)
+        if let Some(hold) = self.hold {
+            if lyrics.is_none()
+                && let Some(next_hold) = self.retained_hold(hold, information, now)
             {
+                self.hold = Some(next_hold);
                 if !animations_enabled {
                     self.composition = ScalarMotion::settled(self.composition.target);
                 }
                 return;
             }
-            self.discovery_started_at = None;
+            self.hold = None;
             let target = f64::from(lyrics.is_some());
             if self.composition.target != target {
                 self.composition.retarget(target, now, animations_enabled);
@@ -247,7 +282,7 @@ impl LyricMotion {
         advancing: bool,
         now: Duration,
     ) {
-        if self.discovery_started_at.is_some()
+        if matches!(self.hold, Some(LyricHold::Discovery { .. }))
             && advancing
             && let Some(previous) = &self.playback_sample
             && previous.advancing
@@ -308,8 +343,10 @@ impl LyricMotion {
             .is_some_and(|(source, target)| source.timeline_signature != target.timeline_signature);
         let presence_changed = self.semantic.is_some() != next.is_some();
         if presence_changed {
-            self.composition
-                .retarget(f64::from(next.is_some()), now, animations_enabled);
+            let target = f64::from(next.is_some());
+            if !animations_enabled || self.composition.target != target {
+                self.composition.retarget(target, now, animations_enabled);
+            }
             // Continuous exits retain the old reel for its downward travel.
             if next.is_some() || external_seek || !animations_enabled {
                 self.displayed.clone_from(&next);
@@ -854,12 +891,12 @@ mod tests {
         source.update(1, Some(&cue), Duration::ZERO, true);
         let replaced_at = Duration::from_millis(290);
         let mut incoming = source.inherit_composition(replaced_at, replaced_at);
-        incoming.update_with_information(2, None, false, replaced_at, false);
+        incoming.update_with_information(2, None, LyricInformation::Pending, replaced_at, false);
         assert_eq!(incoming.frame_at(replaced_at).composition_progress, 1.0);
         assert!(!incoming.frame_at(replaced_at).composition_motion_active);
         assert!(incoming.frame_at(replaced_at).cues.is_empty());
         let expiry = replaced_at + Duration::from_secs(3);
-        incoming.update_with_information(3, None, false, expiry, false);
+        incoming.update_with_information(3, None, LyricInformation::Pending, expiry, false);
         assert_eq!(incoming.frame_at(expiry).composition_progress, 0.0);
         assert!(!incoming.frame_at(expiry).composition_motion_active);
     }
@@ -870,12 +907,28 @@ mod tests {
         let incoming = lyrics(0, None, "Incoming", None);
         let source = LyricMotion::new(1, Some(&outgoing));
         let mut motion = source.inherit_composition(Duration::ZERO, Duration::ZERO);
-        // A known instrumental opening exits before the grace expires.
+        // A known long instrumental opening exits before the grace expires.
         let discovered_at = Duration::from_secs(2);
-        motion.update_with_information(2, None, true, discovered_at, true);
+        motion.update_with_information(
+            2,
+            None,
+            LyricInformation::Known {
+                short_opening: false,
+            },
+            discovered_at,
+            true,
+        );
         let interrupted_at = discovered_at + Duration::from_millis(290);
         assert_eq!(motion.frame_at(interrupted_at).composition_progress, 0.5);
-        motion.update_with_information(3, Some(&incoming), true, interrupted_at, true);
+        motion.update_with_information(
+            3,
+            Some(&incoming),
+            LyricInformation::Known {
+                short_opening: false,
+            },
+            interrupted_at,
+            true,
+        );
         assert_eq!(motion.frame_at(interrupted_at).composition_progress, 0.5);
         assert!(
             motion
@@ -887,24 +940,24 @@ mod tests {
         let replaced_at = interrupted_at + Duration::from_millis(100);
         let before = motion.frame_at(replaced_at).composition_progress;
         let mut next_song = motion.inherit_composition(replaced_at, replaced_at);
-        next_song.update_with_information(4, None, false, replaced_at, true);
+        next_song.update_with_information(4, None, LyricInformation::Pending, replaced_at, true);
         assert_eq!(next_song.frame_at(replaced_at).composition_progress, before);
         assert!(next_song.frame_at(replaced_at).cues.is_empty());
         // Pauses and reported timing updates cannot end or refresh discovery.
         for millis in [2_500, 4_999, 5_100, 5_389] {
             let now = Duration::from_millis(millis);
             next_song.observe_playback(5, Some(0.0), false, now);
-            next_song.update_with_information(5, None, false, now, true);
+            next_song.update_with_information(5, None, LyricInformation::Pending, now, true);
             if millis > 4_000 {
                 assert_eq!(next_song.frame_at(now).composition_progress, 1.0);
             }
         }
         let expiry = replaced_at + Duration::from_secs(3);
-        next_song.update_with_information(6, None, false, expiry, true);
+        next_song.update_with_information(6, None, LyricInformation::Pending, expiry, true);
         next_song.update_with_information(
             7,
             None,
-            false,
+            LyricInformation::Pending,
             expiry + Duration::from_millis(290),
             true,
         );
@@ -930,17 +983,23 @@ mod tests {
             source.update(1, entering.then_some(&cue), Duration::ZERO, true);
             let replaced_at = Duration::from_millis(290);
             let mut incoming = source.inherit_composition(replaced_at, replaced_at);
-            incoming.update_with_information(2, None, false, replaced_at, true);
+            incoming.update_with_information(2, None, LyricInformation::Pending, replaced_at, true);
             assert_eq!(incoming.frame_at(replaced_at).composition_progress, 0.5);
             assert!(incoming.frame_at(replaced_at).cues.is_empty());
             let completed_at = Duration::from_millis(580);
-            incoming.update_with_information(3, None, false, completed_at, true);
+            incoming.update_with_information(
+                3,
+                None,
+                LyricInformation::Pending,
+                completed_at,
+                true,
+            );
             assert_eq!(
                 incoming.frame_at(completed_at).composition_progress,
                 f64::from(entering)
             );
             let expiry = replaced_at + Duration::from_secs(3);
-            incoming.update_with_information(4, None, false, expiry, true);
+            incoming.update_with_information(4, None, LyricInformation::Pending, expiry, true);
             assert_eq!(
                 incoming.frame_at(expiry).composition_progress,
                 f64::from(entering)
@@ -1179,5 +1238,302 @@ mod tests {
         assert!(!frame.cue_motion_active);
         assert_eq!(frame.cues[1].text, "Second");
         assert_eq!(frame.cues[1].emphasis, 1.0);
+    }
+
+    #[test]
+    fn short_instrumental_opening_holds_inherited_lyrics_layout_without_dipping() {
+        let outgoing = lyrics(0, None, "Outgoing", None);
+        let cues = [(3.92, "Incoming first"), (10.0, "Second")];
+        let preparing = timed_lyrics(0.92, &cues);
+
+        for animated in [true, false] {
+            let source = LyricMotion::new(1, Some(&outgoing));
+            let mut motion = source.inherit_composition(Duration::ZERO, Duration::ZERO);
+            motion.update_with_information(
+                2,
+                None,
+                LyricInformation::Pending,
+                Duration::ZERO,
+                animated,
+            );
+            assert_eq!(motion.discovery_deadline(), Some(Duration::from_secs(3)));
+
+            let arrived_at = Duration::from_millis(154);
+            motion.update_with_information(
+                3,
+                None,
+                LyricInformation::Known {
+                    short_opening: true,
+                },
+                arrived_at,
+                animated,
+            );
+            assert_eq!(motion.discovery_deadline(), None);
+            for millis in [154, 444, 734, 919] {
+                let now = Duration::from_millis(millis);
+                motion.update_with_information(
+                    3,
+                    None,
+                    LyricInformation::Known {
+                        short_opening: true,
+                    },
+                    now,
+                    animated,
+                );
+                let frame = motion.frame_at(now);
+                assert_eq!(frame.composition_progress, 1.0, "at {millis}ms");
+                assert!(!frame.composition_motion_active, "at {millis}ms");
+                assert!(frame.cues.is_empty(), "at {millis}ms");
+            }
+
+            let prep_at = Duration::from_millis(920);
+            motion.update_with_information(
+                3,
+                Some(&preparing),
+                LyricInformation::Known {
+                    short_opening: false,
+                },
+                prep_at,
+                animated,
+            );
+            let frame = motion.frame_at(prep_at);
+            assert_eq!(frame.composition_progress, 1.0);
+            assert!(!frame.composition_motion_active);
+            assert!(frame.cues.iter().any(|cue| cue.text == "Incoming first"));
+        }
+    }
+
+    #[test]
+    fn mid_range_short_opening_holds_past_discovery_grace_and_enters_preparation() {
+        let outgoing = lyrics(0, None, "Outgoing", None);
+        let cues = [(7.5, "Opening"), (15.0, "Second")];
+        let preparing = timed_lyrics(4.5, &cues);
+
+        for animated in [true, false] {
+            let source = LyricMotion::new(1, Some(&outgoing));
+            let mut motion = source.inherit_composition(Duration::ZERO, Duration::ZERO);
+            motion.update_with_information(
+                2,
+                None,
+                LyricInformation::Known {
+                    short_opening: true,
+                },
+                Duration::from_millis(200),
+                animated,
+            );
+            assert_eq!(motion.discovery_deadline(), None);
+            for millis in [3_000, 3_500, 4_400] {
+                let now = Duration::from_millis(millis);
+                motion.observe_playback(2, Some(millis as f64 / 1_000.0), true, now);
+                motion.update_with_information(
+                    2,
+                    None,
+                    LyricInformation::Known {
+                        short_opening: true,
+                    },
+                    now,
+                    animated,
+                );
+                let frame = motion.frame_at(now);
+                assert_eq!(frame.composition_progress, 1.0, "at {millis}ms");
+                assert!(!frame.composition_motion_active, "at {millis}ms");
+                assert!(frame.cues.is_empty(), "at {millis}ms");
+                assert_eq!(motion.discovery_deadline(), None);
+            }
+
+            let prep_at = Duration::from_millis(4_500);
+            motion.observe_playback(2, Some(4.5), true, prep_at);
+            motion.update_with_information(
+                2,
+                Some(&preparing),
+                LyricInformation::Known {
+                    short_opening: false,
+                },
+                prep_at,
+                animated,
+            );
+            let frame = motion.frame_at(prep_at);
+            assert_eq!(frame.composition_progress, 1.0);
+            assert!(!frame.composition_motion_active);
+            assert!(frame.cues.iter().any(|cue| cue.text == "Opening"));
+        }
+    }
+
+    #[test]
+    fn short_opening_never_enters_lyrics_layout_from_ordinary_now_playing_screen() {
+        let cues = [(7.5, "Opening"), (15.0, "Second")];
+        let preparing = timed_lyrics(4.5, &cues);
+
+        for inherited in [false, true] {
+            let mut motion = if inherited {
+                LyricMotion::new(1, None).inherit_composition(Duration::ZERO, Duration::ZERO)
+            } else {
+                LyricMotion::new(1, None)
+            };
+            for millis in [0, 1_000, 3_500, 4_400] {
+                let now = Duration::from_millis(millis);
+                motion.update_with_information(
+                    2,
+                    None,
+                    LyricInformation::Known {
+                        short_opening: true,
+                    },
+                    now,
+                    true,
+                );
+                let frame = motion.frame_at(now);
+                assert_eq!(frame.composition_progress, 0.0, "at {millis}ms");
+                assert!(!frame.composition_motion_active, "at {millis}ms");
+                assert_eq!(motion.discovery_deadline(), None);
+            }
+
+            let prep_at = Duration::from_millis(4_500);
+            motion.update_with_information(
+                2,
+                Some(&preparing),
+                LyricInformation::Known {
+                    short_opening: false,
+                },
+                prep_at,
+                true,
+            );
+            assert_eq!(motion.frame_at(prep_at).composition_progress, 0.0);
+            assert!(motion.frame_at(prep_at).composition_motion_active);
+            assert_eq!(
+                motion
+                    .frame_at(prep_at + Duration::from_millis(290))
+                    .composition_progress,
+                0.5
+            );
+            assert_eq!(
+                motion
+                    .frame_at(prep_at + Duration::from_millis(580))
+                    .composition_progress,
+                1.0
+            );
+        }
+    }
+
+    #[test]
+    fn short_opening_hold_handles_pause_seeks_and_does_not_reverse_a_long_opening_exit() {
+        let outgoing = lyrics(0, None, "Outgoing", None);
+        let source = LyricMotion::new(1, Some(&outgoing));
+
+        let mut paused = source.inherit_composition(Duration::ZERO, Duration::ZERO);
+        paused.observe_playback(2, Some(1.0), false, Duration::from_millis(100));
+        paused.update_with_information(
+            2,
+            None,
+            LyricInformation::Known {
+                short_opening: true,
+            },
+            Duration::from_millis(100),
+            true,
+        );
+        assert_eq!(paused.discovery_deadline(), None);
+        assert!(!paused.is_active_at(Duration::from_secs(10)));
+        assert_eq!(
+            paused
+                .frame_at(Duration::from_secs(10))
+                .composition_progress,
+            1.0
+        );
+
+        let sought_at = Duration::from_secs(10);
+        paused.observe_playback(3, Some(0.0), false, sought_at);
+        paused.update_with_information(
+            3,
+            None,
+            LyricInformation::Known {
+                short_opening: false,
+            },
+            sought_at,
+            true,
+        );
+        assert_eq!(
+            paused
+                .frame_at(sought_at + Duration::from_millis(290))
+                .composition_progress,
+            0.5
+        );
+        assert_eq!(
+            paused
+                .frame_at(sought_at + Duration::from_millis(580))
+                .composition_progress,
+            0.0
+        );
+
+        let mut long_opening = source.inherit_composition(Duration::ZERO, Duration::ZERO);
+        long_opening.update_with_information(
+            2,
+            None,
+            LyricInformation::Known {
+                short_opening: false,
+            },
+            Duration::ZERO,
+            true,
+        );
+        let crossed_at = Duration::from_millis(290);
+        assert_eq!(long_opening.frame_at(crossed_at).composition_progress, 0.5);
+        long_opening.update_with_information(
+            3,
+            None,
+            LyricInformation::Known {
+                short_opening: true,
+            },
+            crossed_at,
+            true,
+        );
+        assert_eq!(
+            long_opening
+                .frame_at(Duration::from_millis(580))
+                .composition_progress,
+            0.0
+        );
+    }
+
+    #[test]
+    fn mid_entry_short_opening_preserves_the_ongoing_entry_clock() {
+        let outgoing = lyrics(0, None, "Outgoing", None);
+        let incoming = lyrics(0, None, "Incoming", None);
+        let mut source = LyricMotion::new(1, None);
+        source.update(1, Some(&outgoing), Duration::ZERO, true);
+
+        let replaced_at = Duration::from_millis(290);
+        let mut motion = source.inherit_composition(replaced_at, replaced_at);
+        motion.update_with_information(
+            2,
+            None,
+            LyricInformation::Known {
+                short_opening: true,
+            },
+            replaced_at,
+            true,
+        );
+        assert_eq!(motion.frame_at(replaced_at).composition_progress, 0.5);
+        assert_eq!(motion.discovery_deadline(), None);
+
+        let arrived_at = Duration::from_millis(435);
+        motion.update_with_information(
+            3,
+            Some(&incoming),
+            LyricInformation::Known {
+                short_opening: false,
+            },
+            arrived_at,
+            true,
+        );
+        assert_eq!(motion.frame_at(arrived_at).composition_progress, 0.75);
+        assert_eq!(
+            motion
+                .frame_at(COMPOSITION_TRANSITION_DURATION)
+                .composition_progress,
+            1.0
+        );
+        assert!(
+            !motion
+                .frame_at(COMPOSITION_TRANSITION_DURATION)
+                .composition_motion_active
+        );
     }
 }

@@ -1203,7 +1203,7 @@ pub(crate) fn content_key(presentation: &Presentation) -> Presentation {
             motion: roonscape_renderer::StatusIndicatorMotion::Static,
             emphasis: roonscape_renderer::StatusIndicatorEmphasis::FullAccent,
         };
-        value.lyrics_known = false;
+        value.lyric_information = roonscape_renderer::LyricInformation::Pending;
         if let Some(lyrics) = &mut value.lyrics {
             lyrics.preparing = false;
             lyrics.handoff = None;

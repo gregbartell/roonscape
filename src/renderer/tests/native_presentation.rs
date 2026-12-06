@@ -2477,13 +2477,13 @@ fn confirmed_absence_exits_from_inherited_artwork_geometry(
             };
             value.title = Some("Incoming track".into());
             value.layout_flip = side;
-            assert!(value.lyrics_known);
+            assert!(value.lyric_information.is_known());
             let confirmed = incoming.clone();
             if confirmation_delay > 0 {
                 let Presentation::NowPlaying(value) = &mut incoming else {
                     unreachable!();
                 };
-                value.lyrics_known = false;
+                value.lyric_information = roonscape_renderer::LyricInformation::Pending;
             }
             let mut prepare = |presentation: &Presentation| {
                 prepare_identity_transition(preparation, repository, presentation)
@@ -2558,6 +2558,273 @@ fn confirmed_absence_exits_from_inherited_artwork_geometry(
     }
 }
 
+fn snapshot_presentation_with_cues(
+    fixture_name: &str,
+    title: &str,
+    side: LayoutFlip,
+    position_seconds: f64,
+    cues: &[(f64, &str)],
+) -> Presentation {
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../shared/fixtures/{fixture_name}.json")),
+    )
+    .unwrap();
+    let mut snapshot = parse_snapshot(&source).unwrap();
+    snapshot.now_playing.as_mut().unwrap().title = Some(title.into());
+    snapshot
+        .timing
+        .as_mut()
+        .unwrap()
+        .position
+        .as_mut()
+        .unwrap()
+        .seconds = position_seconds;
+    snapshot.lyrics = Some(roonscape_renderer::LyricState::Timed(
+        roonscape_renderer::SynchronizedLyrics {
+            cues: cues
+                .iter()
+                .map(|(at_seconds, text)| roonscape_renderer::LyricCue {
+                    at_seconds: *at_seconds,
+                    text: (*text).to_owned(),
+                })
+                .collect(),
+        },
+    ));
+    let mut presentation = presentation_from_snapshot(&snapshot).unwrap();
+    if let Presentation::NowPlaying(value) = &mut presentation {
+        value.layout_flip = side;
+    }
+    presentation
+}
+
+fn short_opening_holds_inherited_lyrics_layout_until_preparation(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let outgoing = fixture("lyrics-reel-lift-tour-paused");
+    let width = |scene: &Scene<'_>| scene.graphics.last().unwrap().geometry.artwork_bounds.width;
+    for animated in [true, false] {
+        for side in [LayoutFlip::ArtworkLeft, LayoutFlip::ArtworkRight] {
+            let mut prepare = |presentation: &Presentation| {
+                prepare_identity_transition(preparation, repository, presentation)
+            };
+
+            let short_cues = [(3.92, "Incoming opening"), (10.0, "Second line")];
+            let mut pending = fixture("playing");
+            if let Presentation::NowPlaying(value) = &mut pending {
+                value.title = Some("Short opening track".into());
+                value.layout_flip = side;
+                value.lyrics = None;
+                value.lyric_information = roonscape_renderer::LyricInformation::Pending;
+            }
+            let arriving = snapshot_presentation_with_cues(
+                "playing",
+                "Short opening track",
+                side,
+                0.154,
+                &short_cues,
+            );
+            let preparing = snapshot_presentation_with_cues(
+                "playing",
+                "Short opening track",
+                side,
+                0.92,
+                &short_cues,
+            );
+
+            let mut view = dynamic_view(prepare(&outgoing), 1);
+            let compact = width(&view.render(ms(0), animated));
+            close(width(&view.render(ms(11_000), animated)), compact);
+            assert_eq!(view.wakeup(), None);
+
+            view.begin_departure(&pending, ms(12_000), animated);
+            let reveal = view.reveal_at(ms(12_000), animated);
+            view.replace(prepare(&pending), &pending, 2, reveal, animated);
+            let at_reveal = view.render(reveal, animated);
+            if !animated || side == LayoutFlip::ArtworkLeft {
+                close(width(&at_reveal), compact);
+            }
+            assert_eq!(view.wakeup(), Some(reveal + ms(3_000)));
+
+            view.update(&arriving, 3);
+            for offset in [154, 444, 919] {
+                let scene = view.render(reveal + ms(offset), animated);
+                close(width(&scene), compact);
+                assert!(reel_sprites(&scene).is_empty());
+                assert_eq!(view.wakeup(), None);
+            }
+
+            let prep_at = reveal + ms(920);
+            view.install(prepare(&preparing), prep_at, animated);
+            view.update(&preparing, 4);
+            let prepared_scene = view.render(prep_at, animated);
+            close(width(&prepared_scene), compact);
+            assert!(!reel_sprites(&prepared_scene).is_empty());
+            assert_eq!(view.wakeup(), None);
+
+            let mid_cues = [(7.5, "Mid opening"), (15.0, "Second line")];
+            let mid_opening = snapshot_presentation_with_cues(
+                "playing",
+                "Mid opening track",
+                side,
+                0.0,
+                &mid_cues,
+            );
+            let mid_preparing = snapshot_presentation_with_cues(
+                "playing",
+                "Mid opening track",
+                side,
+                4.5,
+                &mid_cues,
+            );
+
+            let mut view = dynamic_view(prepare(&outgoing), 1);
+            close(width(&view.render(ms(0), animated)), compact);
+            close(width(&view.render(ms(11_000), animated)), compact);
+            view.begin_departure(&mid_opening, ms(12_000), animated);
+            let reveal = view.reveal_at(ms(12_000), animated);
+            view.replace(prepare(&mid_opening), &mid_opening, 2, reveal, animated);
+            let at_reveal = view.render(reveal, animated);
+            if !animated || side == LayoutFlip::ArtworkLeft {
+                close(width(&at_reveal), compact);
+            }
+            assert_eq!(view.wakeup(), None);
+            for offset in [1, 290, 3_000, 3_500, 4_400] {
+                let scene = view.render(reveal + ms(offset), animated);
+                close(width(&scene), compact);
+                assert!(reel_sprites(&scene).is_empty());
+                assert_eq!(view.wakeup(), None);
+            }
+
+            let prep_at = reveal + ms(4_500);
+            view.install(prepare(&mid_preparing), prep_at, animated);
+            view.update(&mid_preparing, 3);
+            let prepared_scene = view.render(prep_at, animated);
+            close(width(&prepared_scene), compact);
+            assert!(!reel_sprites(&prepared_scene).is_empty());
+            assert_eq!(view.wakeup(), None);
+        }
+    }
+}
+
+fn long_opening_exits_inherited_lyrics_layout_and_reenters_at_entry_lead(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let outgoing = fixture("lyrics-reel-lift-tour-paused");
+    let cues = [(8.5, "Distant opening"), (18.0, "Second line")];
+    let opening = snapshot_presentation_with_cues(
+        "playing",
+        "Long opening track",
+        LayoutFlip::ArtworkLeft,
+        0.0,
+        &cues,
+    );
+    let preparing = snapshot_presentation_with_cues(
+        "playing",
+        "Long opening track",
+        LayoutFlip::ArtworkLeft,
+        5.5,
+        &cues,
+    );
+    let width = |scene: &Scene<'_>| scene.graphics.last().unwrap().geometry.artwork_bounds.width;
+
+    for animated in [true, false] {
+        let mut prepare = |presentation: &Presentation| {
+            prepare_identity_transition(preparation, repository, presentation)
+        };
+        let expected_ordinary = width(&dynamic_view(prepare(&opening), 1).render(ms(0), false));
+        let mut view = dynamic_view(prepare(&outgoing), 1);
+        let compact = width(&view.render(ms(0), animated));
+        close(width(&view.render(ms(11_000), animated)), compact);
+
+        view.begin_departure(&opening, ms(12_000), animated);
+        let reveal = view.reveal_at(ms(12_000), animated);
+        view.replace(prepare(&opening), &opening, 2, reveal, animated);
+        let at_reveal = view.render(reveal, animated);
+        assert_eq!(view.wakeup(), None);
+
+        if animated {
+            close(width(&at_reveal), compact);
+            let halfway = width(&view.render(reveal + ms(290), true));
+            let settled = width(&view.render(reveal + ms(580), true));
+            assert!(compact < halfway && halfway < settled);
+            close(settled, expected_ordinary);
+        } else {
+            close(width(&at_reveal), expected_ordinary);
+        }
+
+        let prep_at = reveal + ms(5_500);
+        view.install(prepare(&preparing), prep_at, animated);
+        view.update(&preparing, 3);
+        let at_prep = view.render(prep_at, animated);
+        if animated {
+            close(width(&at_prep), expected_ordinary);
+            let halfway = width(&view.render(prep_at + ms(290), true));
+            let settled = width(&view.render(prep_at + ms(580), true));
+            assert!(expected_ordinary > halfway && halfway > settled);
+            close(settled, compact);
+        } else {
+            close(width(&at_prep), compact);
+        }
+        assert!(!reel_sprites(&view.render(prep_at + ms(580), animated)).is_empty());
+    }
+}
+
+fn ordinary_now_playing_waits_for_entry_lead_for_short_openings(
+    preparation: &mut PresentationPreparation<'_>,
+    repository: &Path,
+) {
+    let outgoing = fixture("playing");
+    let width = |scene: &Scene<'_>| scene.graphics.last().unwrap().geometry.artwork_bounds.width;
+    let mut prepare = |presentation: &Presentation| {
+        prepare_identity_transition(preparation, repository, presentation)
+    };
+    let expected_ordinary = width(&dynamic_view(prepare(&outgoing), 1).render(ms(0), false));
+
+    for first_cue in [4.0, 7.5] {
+        let cues = [(first_cue, "Fresh opening"), (15.0, "Second line")];
+        let opening = snapshot_presentation_with_cues(
+            "playing",
+            "Fresh entry track",
+            LayoutFlip::ArtworkLeft,
+            0.0,
+            &cues,
+        );
+        let preparing = snapshot_presentation_with_cues(
+            "playing",
+            "Fresh entry track",
+            LayoutFlip::ArtworkLeft,
+            first_cue - 3.0,
+            &cues,
+        );
+
+        let mut view = dynamic_view(prepare(&outgoing), 1);
+        close(width(&view.render(ms(0), true)), expected_ordinary);
+        close(width(&view.render(ms(11_000), true)), expected_ordinary);
+
+        view.begin_departure(&opening, ms(12_000), true);
+        let reveal = view.reveal_at(ms(12_000), true);
+        view.replace(prepare(&opening), &opening, 2, reveal, true);
+        let before_lead_ms = ((first_cue - 3.0) * 1_000.0) as u64 - 1;
+        for offset in [0, 500, before_lead_ms] {
+            let scene = view.render(reveal + ms(offset), true);
+            close(width(&scene), expected_ordinary);
+            assert!(reel_sprites(&scene).is_empty());
+            assert_eq!(view.wakeup(), None);
+        }
+
+        let prep_at = reveal + ms(before_lead_ms + 1);
+        view.install(prepare(&preparing), prep_at, true);
+        view.update(&preparing, 3);
+        close(width(&view.render(prep_at, true)), expected_ordinary);
+        let entered = view.render(prep_at + ms(580), true);
+        assert!(width(&entered) < expected_ordinary);
+        assert!(!reel_sprites(&entered).is_empty());
+    }
+}
+
 fn replacement_during_discovery_keeps_compact_geometry_until_its_own_deadline(
     preparation: &mut PresentationPreparation<'_>,
     repository: &Path,
@@ -2623,7 +2890,7 @@ fn reduced_animation_same_side_discovery_uses_exact_reveal_deadline(
     let Presentation::NowPlaying(value) = &mut second else {
         panic!("Now Playing");
     };
-    assert!(!value.lyrics_known);
+    assert!(!value.lyric_information.is_known());
     value.title = Some("Second track".into());
     view.begin_departure(&second, ms(1_000), false);
     assert!(view.departure_complete(ms(1_000), false));
@@ -2692,7 +2959,7 @@ fn grouping_keeps_the_lyric_reel_during_discovery_grace(
     };
     value.title = None;
     value.lyrics = None;
-    value.lyrics_known = false;
+    value.lyric_information = roonscape_renderer::LyricInformation::Pending;
     let mut view = dynamic_view(
         prepare_identity_transition(preparation, repository, &outgoing),
         1,
@@ -2726,7 +2993,7 @@ fn grouping_keeps_the_lyric_reel_during_discovery_grace(
         panic!("Now Playing");
     };
     value.lyrics = None;
-    value.lyrics_known = false;
+    value.lyric_information = roonscape_renderer::LyricInformation::Pending;
     view.begin_departure(&ungrouped, ms(5_000), true);
     view.replace(
         prepare_identity_transition(preparation, repository, &ungrouped),
@@ -2781,7 +3048,7 @@ fn a_playing_reel_lift_finishes_during_lyric_discovery(
         panic!("Now Playing");
     };
     value.lyrics = None;
-    value.lyrics_known = false;
+    value.lyric_information = roonscape_renderer::LyricInformation::Pending;
 
     let mut view = dynamic_view(
         prepare_identity_transition(preparation, repository, &outgoing),
@@ -2825,7 +3092,7 @@ fn a_different_timeline_replaces_the_reel_during_discovery(
         panic!("Now Playing");
     };
     value.lyrics = None;
-    value.lyrics_known = false;
+    value.lyric_information = roonscape_renderer::LyricInformation::Pending;
 
     let mut view = dynamic_view(
         prepare_identity_transition(preparation, repository, &outgoing),
@@ -3250,7 +3517,9 @@ fn routine_now_playing_updates_do_not_reveal_the_identity_row(
         panic!("Now Playing");
     };
     value.lyrics = lyrics.lyrics;
-    value.lyrics_known = true;
+    value.lyric_information = roonscape_renderer::LyricInformation::Known {
+        short_opening: false,
+    };
     view.install(
         preparation
             .prepare(&playing, viewport, repository, true)
@@ -3628,6 +3897,12 @@ fn main() {
     identity_name_changes_keep_the_lyric_reel_visible(&mut preparation, repository);
     a_rename_continues_an_active_lyric_reveal(&mut preparation, repository);
     confirmed_absence_exits_from_inherited_artwork_geometry(&mut preparation, repository);
+    short_opening_holds_inherited_lyrics_layout_until_preparation(&mut preparation, repository);
+    long_opening_exits_inherited_lyrics_layout_and_reenters_at_entry_lead(
+        &mut preparation,
+        repository,
+    );
+    ordinary_now_playing_waits_for_entry_lead_for_short_openings(&mut preparation, repository);
     replacement_during_discovery_keeps_compact_geometry_until_its_own_deadline(
         &mut preparation,
         repository,

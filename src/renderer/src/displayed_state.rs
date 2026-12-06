@@ -67,7 +67,7 @@ impl DisplayedState {
             )
         {
             value.lyrics = timing.lyrics;
-            value.lyrics_known = timing.lyrics_known;
+            value.lyric_information = timing.lyric_information;
             value.progress = timing.progress;
             value.timing_grace_active = timing.timing_grace_active;
             value.playback_position_seconds = timing.playback_position_seconds;

@@ -558,15 +558,22 @@ that reveals the artwork:
 When a track replaces another in the Lyrics Layout, inherit the artwork size
 and metadata geometry visible at replacement. Clear the outgoing Lyric Reel
 unless the same timeline stays visible on the same Layout Flip side.
-Confirmed absence of synchronized lyrics or a known long instrumental opening
-starts the 580 ms transition to the ordinary Now Playing Screen immediately,
-overlapping the 225 ms incoming reveal. While the Lyric Feed observation is
-pending, show incoming artwork and the compact Title/Artist masthead with an
-empty lyric area for up to three monotonic seconds. A confirmed absence during
-this grace starts the exit immediately. Timed Cues select the layout for the
-current playback position, including when they arrive after an exit. Each new
-track gets its own lyric-discovery deadline, independent of the five-second
-Estimated Timing grace. Pausing preserves the deadline.
+Confirmed absence of synchronized lyrics, playback past the final Cue hold, or
+a known long instrumental opening (more than eight seconds remaining before the
+first nonblank Cue) starts the 580 ms transition to the ordinary Now Playing
+Screen immediately, overlapping the 225 ms incoming reveal. When timed Cues are
+known with eight seconds or less remaining before the first nonblank Cue, hold
+the inherited Lyrics Layout (incoming artwork and compact Title/Artist masthead
+with an empty lyric area) past the three-second discovery grace until
+preparation starts three seconds before that Cue; entering the Lyrics Layout
+from the ordinary Now Playing Screen still waits for that three-second
+preparation lead. While the Lyric Feed observation is pending, show incoming
+artwork and the compact Title/Artist masthead with an empty lyric area for up
+to three monotonic seconds. A confirmed absence or known long instrumental
+opening during this grace starts the exit immediately. Timed Cues select the
+layout for the current playback position, including when they arrive after an
+exit. Each new track gets its own lyric-discovery deadline, independent of the
+five-second Estimated Timing grace. Pausing preserves the deadline.
 
 During preparation, lyrics, progress, Status Indicator, and ongoing animations
 continue normally. Superseded artwork must not make its first appearance after

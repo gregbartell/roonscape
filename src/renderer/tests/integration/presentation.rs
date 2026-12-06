@@ -3,10 +3,11 @@ use crate::support;
 use std::time::{Duration, UNIX_EPOCH};
 
 use roonscape_renderer::{
-    LayoutFlip, LayoutOffset, LyricCue, NowPlaying, OledProtectionConfiguration, Playback,
-    Presentation, PresentationIdentity, PresentationState, PresentationTime, PresentationUpdate,
-    SynchronizedLyrics, Timing, TimingPosition, classify_presentation_update, parse_snapshot,
-    presentation_from_snapshot, resolve_presentation_with_palette,
+    LayoutFlip, LayoutOffset, LyricCue, LyricInformation, LyricState, NowPlaying,
+    OledProtectionConfiguration, Playback, Presentation, PresentationIdentity, PresentationState,
+    PresentationTime, PresentationUpdate, SynchronizedLyrics, Timing, TimingPosition,
+    classify_presentation_update, parse_snapshot, presentation_from_snapshot,
+    resolve_presentation_with_palette,
 };
 
 const PLAYING_SAMPLED_AT: u64 = 1_786_821_600;
@@ -2424,4 +2425,110 @@ fn reported_reconciliation_stays_in_place_when_a_backward_correction_removes_lyr
         PresentationUpdate::InPlace
     );
     assert_eq!(now_playing(&state, 2).lyrics, None);
+}
+
+#[test]
+fn classifies_short_and_long_instrumental_openings_at_the_eight_second_cutoff() {
+    let mut pending = parse_snapshot(&support::fixture("paused.json")).unwrap();
+    pending.lyrics = Some(LyricState::Pending);
+    let Presentation::NowPlaying(pending_presentation) =
+        presentation_from_snapshot(&pending).unwrap()
+    else {
+        panic!("expected Now Playing");
+    };
+    assert_eq!(
+        pending_presentation.lyric_information,
+        LyricInformation::Pending
+    );
+
+    let mut absent = parse_snapshot(&support::fixture("playing.json")).unwrap();
+    absent.lyrics = Some(LyricState::Absent);
+    let Presentation::NowPlaying(absent_presentation) =
+        presentation_from_snapshot(&absent).unwrap()
+    else {
+        panic!("expected Now Playing");
+    };
+    assert_eq!(
+        absent_presentation.lyric_information,
+        LyricInformation::Known {
+            short_opening: false
+        }
+    );
+
+    let mut timed = snapshot_with_lyrics(
+        "paused.json",
+        &[(0.0, ""), (4.0, " "), (10.0, "Opening"), (20.0, "Final")],
+    );
+    let mut presentations = Vec::new();
+    for (seconds, expected_lyrics_present, expected_short_opening) in [
+        (0.0, false, false),
+        (1.999, false, false),
+        (2.0, false, true),
+        (6.999, false, true),
+        (7.0, true, false),
+        (10.0, true, false),
+        (23.0, true, false),
+        (23.1, false, false),
+    ] {
+        timed
+            .timing
+            .as_mut()
+            .unwrap()
+            .position
+            .as_mut()
+            .unwrap()
+            .seconds = seconds;
+        let presentation = presentation_from_snapshot(&timed).unwrap();
+        let Presentation::NowPlaying(now_playing) = &presentation else {
+            panic!("expected Now Playing");
+        };
+        assert_eq!(
+            now_playing.lyrics.is_some(),
+            expected_lyrics_present,
+            "lyrics presence at {seconds}s"
+        );
+        assert_eq!(
+            now_playing.lyric_information,
+            LyricInformation::Known {
+                short_opening: expected_short_opening
+            },
+            "short opening at {seconds}s"
+        );
+        presentations.push(presentation);
+    }
+    for pair in presentations.windows(2) {
+        assert_eq!(
+            classify_presentation_update(&pair[0], &pair[1]),
+            PresentationUpdate::InPlace
+        );
+    }
+
+    let mut missing_position = snapshot_with_timing("playing.json", 10, None, Some(200.0));
+    missing_position.lyrics = snapshot_with_lyrics("playing.json", &[(4.0, "Opening")]).lyrics;
+    let Presentation::NowPlaying(missing_position_presentation) =
+        presentation_from_snapshot(&missing_position).unwrap()
+    else {
+        panic!("expected Now Playing");
+    };
+    assert!(missing_position_presentation.lyrics.is_none());
+    assert_eq!(
+        missing_position_presentation.lyric_information,
+        LyricInformation::Known {
+            short_opening: false
+        }
+    );
+
+    let all_blank = snapshot_with_lyrics("paused.json", &[(0.0, ""), (5.0, " ")]);
+    let Presentation::NowPlaying(all_blank_presentation) =
+        presentation_from_snapshot(&all_blank).unwrap()
+    else {
+        panic!("expected Now Playing");
+    };
+    assert!(all_blank_presentation.lyrics.is_none());
+    assert_eq!(
+        all_blank_presentation.lyric_information,
+        LyricInformation::Known {
+            short_opening: false
+        }
+    );
 }

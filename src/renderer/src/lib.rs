@@ -57,12 +57,12 @@ pub use metadata::{
 pub use palette::{PaletteError, PalettePreference, PresentationPalette, Rgb};
 pub use pixbuf_pixels::pixbuf_rgba;
 pub use presentation::{
-    LayoutFlip, LayoutOffset, LyricHandoff, LyricPresentation, NowPlayingPresentation,
-    Presentation, PresentationActivity, PresentationActivityMotion, PresentationActivityWaveform,
-    PresentationBehavior, PresentationError, PresentationFrame, PresentationIdentity,
-    PresentationProgress, PresentationState, PresentationTime, PresentationUpdate, StatusIndicator,
-    StatusIndicatorEmphasis, StatusIndicatorMotion, StatusIndicatorSymbol, StatusScreen,
-    classify_presentation_update, presentation_from_snapshot,
+    LayoutFlip, LayoutOffset, LyricHandoff, LyricInformation, LyricPresentation,
+    NowPlayingPresentation, Presentation, PresentationActivity, PresentationActivityMotion,
+    PresentationActivityWaveform, PresentationBehavior, PresentationError, PresentationFrame,
+    PresentationIdentity, PresentationProgress, PresentationState, PresentationTime,
+    PresentationUpdate, StatusIndicator, StatusIndicatorEmphasis, StatusIndicatorMotion,
+    StatusIndicatorSymbol, StatusScreen, classify_presentation_update, presentation_from_snapshot,
 };
 pub use resolution::{
     ArtworkResolutionError, ResolvedPresentation, resolve_capture_presentation,
