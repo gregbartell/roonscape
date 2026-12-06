@@ -11,6 +11,7 @@ mod keyboard;
 mod layout;
 mod metadata;
 mod palette;
+mod pigment_currents;
 mod pixbuf_pixels;
 mod presentation;
 mod resolution;
@@ -54,7 +55,8 @@ pub use metadata::{
     MetadataDensity, MetadataGroupPlan, MetadataLayout, MetadataLineLayout, MetadataLinePlan,
     MetadataTypography, metadata_layout,
 };
-pub use palette::{PaletteError, PalettePreference, PresentationPalette, Rgb};
+pub use palette::{Oklab, PaletteError, PalettePreference, PresentationPalette, Rgb};
+pub use pigment_currents::{ColorPocket, PigmentCurrents, PigmentPool};
 pub use pixbuf_pixels::pixbuf_rgba;
 pub use presentation::{
     LayoutFlip, LayoutOffset, LyricHandoff, LyricPresentation, NowPlayingPresentation,

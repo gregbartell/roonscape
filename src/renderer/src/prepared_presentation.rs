@@ -7,9 +7,10 @@ use gtk::cairo;
 use roonscape_renderer::{
     ArtworkDimensions, ArtworkLayout, ArtworkReference, IdentityRowLayout,
     NowPlayingGradientLookup, NowPlayingLayout, NowPlayingPresentation, PalettePreference,
-    Presentation, PresentationIdentity, PresentationPalette, StatusIndicatorDecoration,
-    StatusIndicatorLayout, StatusIndicatorSymbol, StatusScreen, StatusScreenLayout,
-    TypographySelection, Viewport, metadata_layout, resolve_presentation_with_palette,
+    PigmentCurrents, Presentation, PresentationIdentity, PresentationPalette,
+    StatusIndicatorDecoration, StatusIndicatorLayout, StatusIndicatorSymbol, StatusScreen,
+    StatusScreenLayout, TypographySelection, Viewport, metadata_layout,
+    resolve_presentation_with_palette,
 };
 
 use crate::qt_window::{Color, Graphic, GraphicGeometry, Rect, Texture, Uploader};
@@ -284,6 +285,7 @@ pub(crate) enum PreparedContent<'window> {
 pub(crate) struct PreparedPresentation<'window> {
     pub presentation: Presentation,
     pub palette: PresentationPalette,
+    pub pigment_currents: Option<Arc<PigmentCurrents>>,
     pub artwork: Option<Texture<'window>>,
     pub artwork_dimensions: Option<ArtworkDimensions>,
     pub gradient: Option<Texture<'window>>,
@@ -354,6 +356,7 @@ impl<'window> PreparedPresentation<'window> {
 #[derive(Clone)]
 struct PreparedArtwork<'window> {
     palette: PresentationPalette,
+    pigment_currents: Arc<PigmentCurrents>,
     texture: Texture<'window>,
     size: Viewport,
 }
@@ -432,6 +435,7 @@ impl<'window> PresentationPreparation<'window> {
         let mut artwork = None;
         let mut dimensions = None;
         let mut artwork_palette = None;
+        let mut pigment_currents = None;
         if let Presentation::NowPlaying(now_playing) = presentation
             && let Some(path) = &now_playing.artwork_path
         {
@@ -441,8 +445,10 @@ impl<'window> PresentationPreparation<'window> {
                     .artwork
                     .clone()
                     .zip(previous.artwork_dimensions)
-                    .map(|(texture, size)| PreparedArtwork {
+                    .zip(previous.pigment_currents.clone())
+                    .map(|((texture, size), pigment_currents)| PreparedArtwork {
                         palette: previous.palette,
+                        pigment_currents,
                         texture,
                         size: Viewport::new(size.width_px, size.height_px),
                     })
@@ -460,10 +466,12 @@ impl<'window> PresentationPreparation<'window> {
             match result {
                 Ok(PreparedArtwork {
                     palette,
+                    pigment_currents: currents,
                     texture,
                     size,
                 }) => {
                     artwork_palette = Some(palette);
+                    pigment_currents = Some(currents);
                     artwork = Some(texture);
                     dimensions = Some(ArtworkDimensions::new(size.width_px, size.height_px));
                 }
@@ -533,6 +541,7 @@ impl<'window> PresentationPreparation<'window> {
         let prepared = PreparedPresentation {
             presentation: resolved.presentation,
             palette: resolved.palette,
+            pigment_currents,
             artwork,
             artwork_dimensions: dimensions,
             gradient,
@@ -583,12 +592,13 @@ impl<'window> PresentationPreparation<'window> {
                 size.height_px as i32,
                 stride as i32,
             );
-            let palette =
-                PresentationPalette::from_pixbuf_with_preference(&pixbuf, self.palette_preference)
+            let (palette, pigment_currents) =
+                PigmentCurrents::prepare(&pixbuf, self.palette_preference)
                     .map_err(|e| e.to_string())?;
             let texture = pending.finish()?;
             return Ok(PreparedArtwork {
                 palette,
+                pigment_currents: Arc::new(pigment_currents),
                 texture,
                 size,
             });
@@ -598,12 +608,11 @@ impl<'window> PresentationPreparation<'window> {
         let image = gdk_pixbuf::Pixbuf::from_file(path).map_err(|e| e.to_string())?;
         let rgba = roonscape_renderer::pixbuf_rgba(&image);
         let viewport = Viewport::new(image.width() as u32, image.height() as u32);
+        let (palette, pigment_currents) =
+            PigmentCurrents::prepare(&image, self.palette_preference).map_err(|e| e.to_string())?;
         Ok(PreparedArtwork {
-            palette: PresentationPalette::from_pixbuf_with_preference(
-                &image,
-                self.palette_preference,
-            )
-            .map_err(|e| e.to_string())?,
+            palette,
+            pigment_currents: Arc::new(pigment_currents),
             texture: self
                 .uploader
                 .rgba(viewport.width_px, viewport.height_px, &rgba)?,

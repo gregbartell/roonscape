@@ -4,7 +4,7 @@ use std::path::Path;
 
 use gdk_pixbuf::Pixbuf;
 
-const SAMPLE_SIZE: i32 = 64;
+pub(crate) const SAMPLE_SIZE: i32 = 64;
 const FAMILY_CLUSTER_DISTANCE: f64 = 0.045;
 const MINIMUM_CHROMATIC_FAMILY_CHROMA: f64 = 0.012;
 const MINIMUM_FIELD_FAMILY_SHARE: f64 = 0.08;
@@ -93,7 +93,7 @@ impl Rgb {
         }
     }
 
-    fn oklab(self) -> Oklab {
+    pub fn oklab(self) -> Oklab {
         let channel = |value: u8| {
             let encoded = f64::from(value) / 255.0;
             if encoded <= 0.04045 {
@@ -121,11 +121,11 @@ impl Rgb {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Oklab {
-    lightness: f64,
-    a: f64,
-    b: f64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Oklab {
+    pub lightness: f64,
+    pub a: f64,
+    pub b: f64,
 }
 
 impl Oklab {
@@ -282,7 +282,7 @@ pub struct PresentationPalette {
     pub diagnostics_border: Rgb,
 }
 
-fn sample_artwork(pixbuf: &Pixbuf) -> Option<Pixbuf> {
+pub(crate) fn sample_artwork(pixbuf: &Pixbuf) -> Option<Pixbuf> {
     let scale = f64::from(SAMPLE_SIZE) / f64::from(pixbuf.width().max(pixbuf.height()));
     let width = (f64::from(pixbuf.width()) * scale).round().max(1.0) as i32;
     let height = (f64::from(pixbuf.height()) * scale).round().max(1.0) as i32;
@@ -549,7 +549,10 @@ impl PresentationPalette {
         Self::from_sample(&sample, preference)
     }
 
-    fn from_sample(pixbuf: &Pixbuf, preference: PalettePreference) -> Result<Self, PaletteError> {
+    pub(crate) fn from_sample(
+        pixbuf: &Pixbuf,
+        preference: PalettePreference,
+    ) -> Result<Self, PaletteError> {
         let swatches = swatches(pixbuf);
         let families = color_families(&swatches);
         let total = families.iter().map(|family| family.count).sum::<u32>();
@@ -1117,6 +1120,10 @@ struct Bucket {
     interior_count: u32,
 }
 
+pub(crate) fn is_visible_pixel(pixel: &[u8]) -> bool {
+    pixel.len() < 4 || pixel[3] >= 128
+}
+
 fn swatches(pixbuf: &Pixbuf) -> Vec<Swatch> {
     let pixels = pixbuf.read_pixel_bytes();
     let pixels = pixels.as_ref();
@@ -1128,12 +1135,13 @@ fn swatches(pixbuf: &Pixbuf) -> Vec<Swatch> {
     for row in 0..pixbuf.height() as usize {
         for column in 0..pixbuf.width() as usize {
             let offset = row * row_stride + column * channels;
-            if channels == 4 && pixels[offset + 3] < 128 {
+            let pixel = &pixels[offset..offset + channels];
+            if !is_visible_pixel(pixel) {
                 continue;
             }
-            let red = pixels[offset];
-            let green = pixels[offset + 1];
-            let blue = pixels[offset + 2];
+            let red = pixel[0];
+            let green = pixel[1];
+            let blue = pixel[2];
             let index = (usize::from(red >> 4) << 8)
                 | (usize::from(green >> 4) << 4)
                 | usize::from(blue >> 4);
