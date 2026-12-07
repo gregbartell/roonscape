@@ -1046,3 +1046,286 @@ impl<'window> Uploader<'window> {
         self.upload(128, 128, 4, noise.as_ptr().cast())
     }
 }
+
+#[cfg(test)]
+mod buffer_age_tests {
+    use super::*;
+
+    #[repr(C)]
+    struct NativeBufferAgeTracker {
+        _opaque: [u8; 0],
+    }
+
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    struct RawInnerArtKey {
+        physical_w: i32,
+        physical_h: i32,
+        logical_w: i32,
+        logical_h: i32,
+        inner_x0: i32,
+        inner_y0: i32,
+        inner_x1: i32,
+        inner_y1: i32,
+        artwork_texture_id: u32,
+        artwork_generation: u64,
+        inside_x: f32,
+        inside_y: f32,
+        inside_w: f32,
+        inside_h: f32,
+        weight: f32,
+        mirrored: bool,
+    }
+
+    unsafe extern "C" {
+        fn rs_buffer_age_new() -> *mut NativeBufferAgeTracker;
+        fn rs_buffer_age_delete(tracker: *mut NativeBufferAgeTracker);
+        fn rs_buffer_age_invalidate(tracker: *mut NativeBufferAgeTracker);
+        fn rs_buffer_age_can_skip(
+            tracker: *const NativeBufferAgeTracker,
+            buffer_age: u32,
+            key: *const RawInnerArtKey,
+            sprites: *const RawSprite,
+            sprite_count: usize,
+            is_capture: bool,
+        ) -> bool;
+        fn rs_buffer_age_record_clean(
+            tracker: *mut NativeBufferAgeTracker,
+            key: *const RawInnerArtKey,
+        );
+        fn rs_buffer_age_record_unclean(tracker: *mut NativeBufferAgeTracker);
+    }
+
+    struct Tracker(*mut NativeBufferAgeTracker);
+    impl Tracker {
+        fn new() -> Self {
+            Self(unsafe { rs_buffer_age_new() })
+        }
+        fn invalidate(&mut self) {
+            unsafe { rs_buffer_age_invalidate(self.0) };
+        }
+        fn can_skip(
+            &self,
+            age: u32,
+            key: &RawInnerArtKey,
+            sprites: &[RawSprite],
+            is_capture: bool,
+        ) -> bool {
+            unsafe {
+                rs_buffer_age_can_skip(
+                    self.0,
+                    age,
+                    key,
+                    sprites.as_ptr(),
+                    sprites.len(),
+                    is_capture,
+                )
+            }
+        }
+        fn record_clean(&mut self, key: &RawInnerArtKey) {
+            unsafe { rs_buffer_age_record_clean(self.0, key) };
+        }
+        fn record_unclean(&mut self) {
+            unsafe { rs_buffer_age_record_unclean(self.0) };
+        }
+    }
+    impl Drop for Tracker {
+        fn drop(&mut self) {
+            unsafe { rs_buffer_age_delete(self.0) };
+        }
+    }
+
+    fn base_key() -> RawInnerArtKey {
+        RawInnerArtKey {
+            physical_w: 3840,
+            physical_h: 2160,
+            logical_w: 3840,
+            logical_h: 2160,
+            inner_x0: 210,
+            inner_y0: 175,
+            inner_x1: 2020,
+            inner_y1: 1985,
+            artwork_texture_id: 42,
+            artwork_generation: 7,
+            inside_x: 208.0,
+            inside_y: 173.0,
+            inside_w: 1814.0,
+            inside_h: 1814.0,
+            weight: 1.0,
+            mirrored: false,
+        }
+    }
+
+    fn make_sprite(bounds: Rect, clip: Rect, alpha: f32, angle: f32) -> RawSprite {
+        RawSprite {
+            texture: std::ptr::null(),
+            foreground: std::ptr::null(),
+            geometry: SpriteGeometry {
+                bounds,
+                clip,
+                color: Color {
+                    red: 1.0,
+                    green: 1.0,
+                    blue: 1.0,
+                    alpha,
+                },
+                angle,
+                ..SpriteGeometry::default()
+            },
+        }
+    }
+
+    #[test]
+    fn buffer_age_tracks_steady_triple_and_double_buffered_reuse() {
+        let mut tracker = Tracker::new();
+        let key = base_key();
+
+        // age=0 never skips; history empty so age=1..3 also cannot skip.
+        assert!(!tracker.can_skip(0, &key, &[], false));
+        assert!(!tracker.can_skip(1, &key, &[], false));
+        assert!(!tracker.can_skip(2, &key, &[], false));
+        assert!(!tracker.can_skip(3, &key, &[], false));
+
+        // Populate 3 swapchain backbuffers.
+        tracker.record_clean(&key);
+        assert!(tracker.can_skip(1, &key, &[], false));
+        assert!(!tracker.can_skip(2, &key, &[], false));
+        assert!(!tracker.can_skip(3, &key, &[], false));
+
+        tracker.record_clean(&key);
+        assert!(tracker.can_skip(1, &key, &[], false));
+        assert!(tracker.can_skip(2, &key, &[], false));
+        assert!(!tracker.can_skip(3, &key, &[], false));
+
+        tracker.record_clean(&key);
+        assert!(!tracker.can_skip(0, &key, &[], false));
+        assert!(tracker.can_skip(1, &key, &[], false));
+        assert!(tracker.can_skip(2, &key, &[], false));
+        assert!(tracker.can_skip(3, &key, &[], false));
+        assert!(!tracker.can_skip(4, &key, &[], false));
+        assert!(!tracker.can_skip(7, &key, &[], false));
+    }
+
+    #[test]
+    fn buffer_age_invalidates_on_resize_expose_and_capture() {
+        let mut tracker = Tracker::new();
+        let key = base_key();
+        for _ in 0..3 {
+            tracker.record_clean(&key);
+        }
+        assert!(tracker.can_skip(3, &key, &[], false));
+
+        // Capture frame must never skip.
+        assert!(!tracker.can_skip(3, &key, &[], true));
+
+        // Explicit invalidation (expose, resize, capture, empty clear, GL reset).
+        tracker.invalidate();
+        assert!(!tracker.can_skip(1, &key, &[], false));
+        assert!(!tracker.can_skip(2, &key, &[], false));
+        assert!(!tracker.can_skip(3, &key, &[], false));
+
+        // Dimension mismatch without explicit invalidate still cannot skip.
+        for _ in 0..3 {
+            tracker.record_clean(&key);
+        }
+        let mut resized = key;
+        resized.physical_w = 1920;
+        resized.physical_h = 1080;
+        assert!(!tracker.can_skip(3, &resized, &[], false));
+    }
+
+    #[test]
+    fn buffer_age_detects_pixel_shift_dimming_track_and_flip_changes() {
+        let mut tracker = Tracker::new();
+        let key = base_key();
+        for _ in 0..3 {
+            tracker.record_clean(&key);
+        }
+
+        // OLED pixel-shift change.
+        let mut shifted = key;
+        shifted.inside_x += 1.0;
+        assert!(!tracker.can_skip(3, &shifted, &[], false));
+        let mut shifted_rect = key;
+        shifted_rect.inner_x0 += 1;
+        shifted_rect.inner_x1 += 1;
+        assert!(!tracker.can_skip(3, &shifted_rect, &[], false));
+
+        // Inactivity dimming change.
+        let mut dimmed = key;
+        dimmed.weight = 0.35;
+        assert!(!tracker.can_skip(3, &dimmed, &[], false));
+
+        // Track change: new GL texture id or recycled GL id with new generation.
+        let mut next_id = key;
+        next_id.artwork_texture_id = 43;
+        assert!(!tracker.can_skip(3, &next_id, &[], false));
+        let mut recycled_id = key;
+        recycled_id.artwork_generation = 8;
+        assert!(!tracker.can_skip(3, &recycled_id, &[], false));
+
+        // Layout Flip change.
+        let mut flipped = key;
+        flipped.mirrored = true;
+        assert!(!tracker.can_skip(3, &flipped, &[], false));
+
+        // Once 3 frames of the new shifted state render, triple-buffered skip resumes.
+        for _ in 0..3 {
+            assert!(!tracker.can_skip(3, &shifted, &[], false));
+            tracker.record_clean(&shifted);
+        }
+        assert!(tracker.can_skip(3, &shifted, &[], false));
+    }
+
+    #[test]
+    fn buffer_age_handles_sprite_overlap_and_unclean_intervening_frames() {
+        let mut tracker = Tracker::new();
+        let key = base_key();
+        for _ in 0..3 {
+            tracker.record_clean(&key);
+        }
+        let full_clip = Rect::new(0.0, 0.0, 3840.0, 2160.0);
+
+        // Disjoint sprite in the metadata rail permits skip.
+        let rail_bounds = Rect::new(2200.0, 400.0, 900.0, 80.0);
+        assert!(tracker.can_skip(
+            3,
+            &key,
+            &[make_sprite(rail_bounds, full_clip, 1.0, 0.0)],
+            false,
+        ));
+
+        // Transparent or clipped-out sprite overlapping innerRect does not block skip.
+        let invisible = make_sprite(Rect::new(500.0, 500.0, 100.0, 100.0), full_clip, 0.0, 0.0);
+        let clipped_out = make_sprite(
+            Rect::new(500.0, 500.0, 100.0, 100.0),
+            Rect::new(2200.0, 0.0, 400.0, 400.0),
+            1.0,
+            0.0,
+        );
+        assert!(tracker.can_skip(3, &key, &[invisible, clipped_out], false));
+
+        // Overlapping axis-aligned sprite blocks skip.
+        let overlapping = make_sprite(Rect::new(1900.0, 500.0, 200.0, 40.0), full_clip, 0.8, 0.0);
+        assert!(!tracker.can_skip(
+            3,
+            &key,
+            &[make_sprite(rail_bounds, full_clip, 1.0, 0.0), overlapping],
+            false,
+        ));
+
+        // Overlapping rotated sprite near innerRect corner blocks skip.
+        let rotated = make_sprite(Rect::new(2015.0, 500.0, 40.0, 40.0), full_clip, 1.0, 0.78);
+        assert!(!tracker.can_skip(3, &key, &[rotated], false));
+
+        // An unclean frame on buffer B leaves buffer A (age=3) valid on next cycle,
+        // while buffer B itself cannot skip when it returns at age=3.
+        tracker.record_unclean();
+        assert!(tracker.can_skip(3, &key, &[], false));
+        tracker.record_clean(&key);
+        assert!(tracker.can_skip(3, &key, &[], false));
+        tracker.record_clean(&key);
+        // Now the unclean frame is exactly 3 frames ago -> cannot skip!
+        assert!(!tracker.can_skip(3, &key, &[], false));
+    }
+}

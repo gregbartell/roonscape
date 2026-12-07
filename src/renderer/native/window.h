@@ -92,4 +92,19 @@ void rs_texture_delete(RsTexture *);
 const char *rs_window_error(RsWindow *);
 bool rs_window_capture(RsWindow *, uint8_t *, size_t);
 void rs_window_request_capture(RsWindow *);
+struct RsBufferAgeTracker;
+struct RsInnerArtKey {
+    int32_t physical_w, physical_h, logical_w, logical_h;
+    int32_t inner_x0, inner_y0, inner_x1, inner_y1;
+    uint32_t artwork_texture_id;
+    uint64_t artwork_generation;
+    float inside_x, inside_y, inside_w, inside_h, weight;
+    bool mirrored;
+};
+RsBufferAgeTracker *rs_buffer_age_new();
+void rs_buffer_age_delete(RsBufferAgeTracker *);
+void rs_buffer_age_invalidate(RsBufferAgeTracker *);
+bool rs_buffer_age_can_skip(const RsBufferAgeTracker *, uint32_t buffer_age, const RsInnerArtKey *key, const RsSprite *sprites, size_t sprite_count, bool is_capture);
+void rs_buffer_age_record_clean(RsBufferAgeTracker *, const RsInnerArtKey *key);
+void rs_buffer_age_record_unclean(RsBufferAgeTracker *);
 }

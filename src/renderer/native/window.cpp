@@ -1,4 +1,5 @@
 #include "window.h"
+#include "buffer_age.h"
 #include "shaders.h"
 #include <QExposeEvent>
 #include <QFile>
@@ -39,9 +40,28 @@
 
 namespace {
 using Gl = QOpenGLExtraFunctions;
+using roonscape::BufferAgeTracker;
+using roonscape::InnerArtKey;
+using roonscape::PixelRect;
+using roonscape::spritesOverlapInnerRect;
 std::atomic<uint64_t> frameSerial{0};
 std::atomic<int64_t> frameTime{0};
+std::atomic<uint64_t> nextTextureGeneration{0};
 thread_local uint64_t submissionFrame = 0, submissionScene = 0;
+
+bool hasSpaceDelimitedToken(const char *extensions, const char *token) {
+    if (!extensions || !token || !*token) return false;
+    const size_t len = std::strlen(token);
+    const char *p = extensions;
+    while (*p) {
+        while (*p == ' ') ++p;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != ' ') ++p;
+        if (size_t(p - start) == len && std::memcmp(start, token, len) == 0) return true;
+    }
+    return false;
+}
 
 struct TextureFormat { GLint internal; GLenum format, type; size_t bytes; };
 TextureFormat textureFormat(uint32_t format) {
@@ -250,6 +270,7 @@ public:
 struct Texture {
     GLuint id = 0;
     uint32_t width = 0, height = 0, format = 0;
+    uint64_t generation = 0;
     std::shared_ptr<UploadWorker> worker;
     GLsync ready = nullptr;
     std::atomic<uint64_t> lastUseEpoch{0};
@@ -299,14 +320,6 @@ bool decodeJpeg(const QByteArray &bytes, QSize size, QImage &pixels) {
 }
 
 QVector4D vector(RsRect r) { return {r.x,r.y,r.width,r.height}; }
-
-struct PixelRect {
-    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    bool empty() const { return x0 >= x1 || y0 >= y1; }
-    bool equals(const PixelRect &other) const {
-        return x0 == other.x0 && y0 == other.y0 && x1 == other.x1 && y1 == other.y1;
-    }
-};
 
 PixelRect unionPixelRect(const PixelRect &a, const PixelRect &b) {
     if (a.empty()) return b;
@@ -627,6 +640,7 @@ struct Scene {
     std::vector<RsSprite> sprites;
     std::vector<std::shared_ptr<Texture>> textures;
     std::vector<std::array<GLuint,3>> graphicTextures;
+    std::vector<uint64_t> artworkGenerations;
     std::vector<bool> opaqueArtwork;
     std::vector<std::array<GLuint,2>> spriteTextures;
 };
@@ -688,6 +702,16 @@ struct RsWindow {
     uint64_t paletteLutTick = 0;
     uint64_t paintEpoch = 0;
     GLuint vao = 0;
+    BufferAgeTracker bufferAgeTracker{};
+    using GlxGetCurrentDisplayFn = void *(*)();
+    using GlxGetCurrentDrawableFn = unsigned long (*)();
+    using GlxQueryExtensionsStringFn = const char *(*)(void *, int);
+    using GlxQueryDrawableFn = void (*)(void *, unsigned long, int, unsigned int *);
+    GlxGetCurrentDisplayFn glxGetCurrentDisplay = nullptr;
+    GlxGetCurrentDrawableFn glxGetCurrentDrawable = nullptr;
+    GlxQueryDrawableFn glxQueryDrawable = nullptr;
+    bool bufferAgeSupported = false;
+    unsigned long lastGlxDrawable = 0;
     QByteArray error;
     bool captureRequested = false;
     std::mutex captureMutex;
@@ -951,13 +975,16 @@ struct RsWindow {
             if (!renderContext || !window || renderSize.width() <= 0 || renderSize.height() <= 0) {
                 continue;
             }
-            (void)invalidateSurface;
+            if (invalidateSurface) {
+                bufferAgeTracker.invalidate();
+            }
             const int64_t beginMicros = rs_clock_micros();
             submissionFrame = 0;
             submissionScene = 0;
             frameTime.store(beginMicros, std::memory_order_relaxed);
             frameSerial.fetch_add(1, std::memory_order_relaxed);
             if (!renderContext->makeCurrent(window.get())) {
+                bufferAgeTracker.invalidate();
                 consecutiveFastSwaps = 0;
                 continue;
             }
@@ -966,8 +993,10 @@ struct RsWindow {
                     initialize();
                     glInitialized = true;
                 }
-                paint();
+                const uint32_t bufferAge = queryBufferAge();
+                paint(bufferAge);
             } catch (const std::exception &e) {
+                bufferAgeTracker.invalidate();
                 submissionFrame = 0;
                 submissionScene = 0;
                 fail(e.what());
@@ -1455,12 +1484,70 @@ struct RsWindow {
         spriteLoc.dimming = sprites->uniformLocation("dimming");
         spriteLoc.kind = sprites->uniformLocation("kind");
         sprites->release();
-        auto *gl = QOpenGLContext::currentContext()->extraFunctions();
+        auto *context = QOpenGLContext::currentContext();
+        auto *gl = context->extraFunctions();
         gl->glGenVertexArrays(1,&vao);
         gl->glDisable(GL_DEPTH_TEST);
         gl->glDisable(GL_STENCIL_TEST);
         gl->glDisable(GL_SCISSOR_TEST);
         gl->glDisable(GL_CULL_FACE);
+        probeBufferAge(context);
+    }
+    void probeBufferAge(QOpenGLContext *context) {
+        bufferAgeSupported = false;
+        glxGetCurrentDisplay = nullptr;
+        glxGetCurrentDrawable = nullptr;
+        glxQueryDrawable = nullptr;
+        lastGlxDrawable = 0;
+        bufferAgeTracker.invalidate();
+#if QT_CONFIG(xcb_glx_plugin)
+        if (!context || !context->nativeInterface<QNativeInterface::QGLXContext>()) return;
+        auto getDisplay = reinterpret_cast<GlxGetCurrentDisplayFn>(
+            context->getProcAddress("glXGetCurrentDisplay"));
+        auto getDrawable = reinterpret_cast<GlxGetCurrentDrawableFn>(
+            context->getProcAddress("glXGetCurrentDrawable"));
+        auto queryExtensions = reinterpret_cast<GlxQueryExtensionsStringFn>(
+            context->getProcAddress("glXQueryExtensionsString"));
+        auto queryDrawable = reinterpret_cast<GlxQueryDrawableFn>(
+            context->getProcAddress("glXQueryDrawable"));
+        if (!getDisplay || !getDrawable || !queryExtensions || !queryDrawable) return;
+        void *display = getDisplay();
+        const unsigned long drawable = getDrawable();
+        if (!display || !drawable) return;
+        constexpr int kGlxScreen = 0x800C;
+        unsigned int screen = 0;
+        queryDrawable(display, drawable, kGlxScreen, &screen);
+        const char *extensions = queryExtensions(display, int(screen));
+        if (!hasSpaceDelimitedToken(extensions, "GLX_EXT_buffer_age")) return;
+        glxGetCurrentDisplay = getDisplay;
+        glxGetCurrentDrawable = getDrawable;
+        glxQueryDrawable = queryDrawable;
+        lastGlxDrawable = drawable;
+        bufferAgeSupported = true;
+#else
+        (void)context;
+#endif
+    }
+    uint32_t queryBufferAge() {
+        if (!bufferAgeSupported || !glxGetCurrentDisplay || !glxGetCurrentDrawable || !glxQueryDrawable) {
+            return 0;
+        }
+        void *display = glxGetCurrentDisplay();
+        const unsigned long drawable = glxGetCurrentDrawable();
+        if (!display || !drawable) {
+            bufferAgeTracker.invalidate();
+            lastGlxDrawable = 0;
+            return 0;
+        }
+        if (drawable != lastGlxDrawable) {
+            bufferAgeTracker.invalidate();
+            lastGlxDrawable = drawable;
+            return 0;
+        }
+        constexpr int kGlxBackBufferAgeExt = 0x20F4;
+        unsigned int age = 0;
+        glxQueryDrawable(display, drawable, kGlxBackBufferAgeExt, &age);
+        return uint32_t(age);
     }
     GLuint resolvePaletteLut(Gl *gl, const float palette[3][3]) {
         for (auto &entry : paletteLuts) {
@@ -1555,8 +1642,14 @@ struct RsWindow {
         current.reset();
         spareScene.reset();
         vao = 0;
+        bufferAgeTracker.invalidate();
+        bufferAgeSupported = false;
+        glxGetCurrentDisplay = nullptr;
+        glxGetCurrentDrawable = nullptr;
+        glxQueryDrawable = nullptr;
+        lastGlxDrawable = 0;
     }
-    void paint() {
+    void paint(uint32_t bufferAge) {
         renderedNotifyPainted.store(false, std::memory_order_relaxed);
         {
             std::lock_guard lock(renderCallbackMutex);
@@ -1564,18 +1657,28 @@ struct RsWindow {
                 renderSize.width(),renderSize.height(),renderRate,renderScale);
         }
         auto *context = QOpenGLContext::currentContext();
-        if (!context) return;
+        if (!context) {
+            bufferAgeTracker.invalidate();
+            return;
+        }
         auto *gl = context->extraFunctions();
         if (worker) worker->retirePaintFences(gl);
         const QSize physical = renderSize*renderScale;
-        if (physical.width()<=0 || physical.height()<=0 || renderSize.width()<=0 || renderSize.height()<=0) return;
+        if (physical.width()<=0 || physical.height()<=0 || renderSize.width()<=0 || renderSize.height()<=0) {
+            bufferAgeTracker.invalidate();
+            return;
+        }
         if (!current || !graphicsSingle.shader || !pigment || !sprites) {
             gl->glViewport(0,0,physical.width(),physical.height());
             gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
             gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
             gl->glClear(GL_COLOR_BUFFER_BIT);
+            bufferAgeTracker.invalidate();
             return;
         }
+        bool didEmptyClear = false;
+        bool hasCleanInnerArt = false;
+        InnerArtKey cleanInnerArtKey{};
         for (auto &texture : current->textures) {
             if (texture->ready) {
                 // Order the first draw after upload without blocking either
@@ -1595,6 +1698,7 @@ struct RsWindow {
         if (current->graphics.empty()) {
             gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
             gl->glClear(GL_COLOR_BUFFER_BIT);
+            didEmptyClear = true;
         }
         gl->glBindVertexArray(vao);
         ++pigmentCacheTick;
@@ -1681,6 +1785,7 @@ struct RsWindow {
                 if (g.weight <= 0.0f) {
                     gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
                     gl->glClear(GL_COLOR_BUFFER_BIT);
+                    didEmptyClear = true;
                     continue;
                 }
                 const SlotRegions reg = computeSlotRegions(g, current->opaqueArtwork[0], renderSize, physical);
@@ -1728,15 +1833,47 @@ struct RsWindow {
                 }
                 // Region 2: inner strictly-opaque artwork interior.
                 if (!innerRect.empty()) {
-                    artworkOnly->bind();
-                    gl->glUniform2f(artworkOnlyLoc.viewport, logicalW, logicalH);
-                    gl->glUniform2f(artworkOnlyLoc.physicalViewport, physicalW, physicalH);
-                    uniformPixelRect(gl, artworkOnlyLoc.outerRect, innerRect);
-                    gl->glUniform4f(artworkOnlyLoc.inside, insideX, insideY, insideW, insideH);
-                    gl->glUniform1f(artworkOnlyLoc.weight, g.weight);
-                    gl->glActiveTexture(GL_TEXTURE0);
-                    gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
-                    gl->glDrawArrays(GL_TRIANGLES, 0, 6);
+                    const InnerArtKey artKey{
+                        physical.width(),
+                        physical.height(),
+                        renderSize.width(),
+                        renderSize.height(),
+                        innerRect,
+                        uint32_t(textures[0]),
+                        current->artworkGenerations[0],
+                        insideX,
+                        insideY,
+                        insideW,
+                        insideH,
+                        g.weight,
+                        g.has_pigment_currents ? g.pigment_currents.mirrored : false,
+                    };
+                    const bool spriteOverlap = spritesOverlapInnerRect(
+                        current->sprites.data(),
+                        current->sprites.size(),
+                        renderSize.width(),
+                        renderSize.height(),
+                        physical.width(),
+                        physical.height(),
+                        innerRect
+                    );
+                    const bool skipInnerArt = bufferAgeTracker.canSkipInnerArt(
+                        bufferAge, artKey, spriteOverlap, captureRequested);
+                    if (!skipInnerArt) {
+                        artworkOnly->bind();
+                        gl->glUniform2f(artworkOnlyLoc.viewport, logicalW, logicalH);
+                        gl->glUniform2f(artworkOnlyLoc.physicalViewport, physicalW, physicalH);
+                        uniformPixelRect(gl, artworkOnlyLoc.outerRect, innerRect);
+                        gl->glUniform4f(artworkOnlyLoc.inside, insideX, insideY, insideW, insideH);
+                        gl->glUniform1f(artworkOnlyLoc.weight, g.weight);
+                        gl->glActiveTexture(GL_TEXTURE0);
+                        gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
+                        gl->glDrawArrays(GL_TRIANGLES, 0, 6);
+                    }
+                    if (!spriteOverlap && !captureRequested) {
+                        hasCleanInnerArt = true;
+                        cleanInnerArtKey = artKey;
+                    }
                 }
                 // Region 3: thin decoration halo ring (shadow, plate, border, AA edges).
                 if (!haloRect.empty() && !innerRect.equals(haloRect)) {
@@ -2041,6 +2178,13 @@ struct RsWindow {
             for (int y=0;y<physical.height();++y)
                 std::memcpy(captured.data()+size_t(y)*stride,pixels.data()+size_t(physical.height()-y-1)*stride,stride);
         }
+        if (wasCaptured || didEmptyClear) {
+            bufferAgeTracker.invalidate();
+        } else if (hasCleanInnerArt) {
+            bufferAgeTracker.recordCleanInnerArt(cleanInnerArtKey);
+        } else {
+            bufferAgeTracker.recordUncleanFrame();
+        }
         if (!current->textures.empty()) {
             const uint64_t epoch = ++paintEpoch;
             worker->recordPaintFence(gl, epoch);
@@ -2136,6 +2280,7 @@ uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graph
         scene->sprites.clear();
         scene->textures.clear();
         scene->graphicTextures.clear();
+        scene->artworkGenerations.clear();
         scene->opaqueArtwork.clear();
         scene->spriteTextures.clear();
     } else {
@@ -2152,6 +2297,7 @@ uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graph
     for (size_t i=0;i<graphicCount;++i) {
         scene->graphics.push_back(graphics[i]);
         scene->graphicTextures.push_back({retain(graphics[i].artwork),retain(graphics[i].gradient),retain(graphics[i].noise)});
+        scene->artworkGenerations.push_back(graphics[i].artwork ? graphics[i].artwork->texture->generation : 0);
         scene->opaqueArtwork.push_back(graphics[i].artwork && graphics[i].artwork->texture->format==5);
     }
     for (size_t i=0;i<spriteCount;++i) {
@@ -2185,6 +2331,7 @@ RsTexture *rs_texture_upload_finish(RsUpload *pending) {
     auto texture = std::make_shared<Texture>();
     texture->ready=prepared.ready;
     texture->id=prepared.id; texture->width=upload->width; texture->height=upload->height; texture->format=upload->format;
+    texture->generation = nextTextureGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
     texture->worker=upload->worker;
     return new RsTexture{std::move(texture)};
 }
@@ -2233,5 +2380,29 @@ bool rs_window_capture(RsWindow *window,uint8_t *output,size_t length) {
 void rs_window_request_capture(RsWindow *window) {
     window->guiCapturePending=true;
     if (!window->inGuiUpdate) window->scheduleGuiUpdate();
+}
+struct RsBufferAgeTracker { BufferAgeTracker tracker; };
+static InnerArtKey toInnerArtKey(const RsInnerArtKey &k) {
+    return {
+        k.physical_w, k.physical_h, k.logical_w, k.logical_h,
+        {k.inner_x0, k.inner_y0, k.inner_x1, k.inner_y1},
+        k.artwork_texture_id, k.artwork_generation,
+        k.inside_x, k.inside_y, k.inside_w, k.inside_h, k.weight, k.mirrored,
+    };
+}
+RsBufferAgeTracker *rs_buffer_age_new() { return new RsBufferAgeTracker(); }
+void rs_buffer_age_delete(RsBufferAgeTracker *tracker) { delete tracker; }
+void rs_buffer_age_invalidate(RsBufferAgeTracker *tracker) { tracker->tracker.invalidate(); }
+bool rs_buffer_age_can_skip(const RsBufferAgeTracker *tracker, uint32_t buffer_age, const RsInnerArtKey *key, const RsSprite *sprites, size_t sprite_count, bool is_capture) {
+    const InnerArtKey artKey = toInnerArtKey(*key);
+    const bool overlap = spritesOverlapInnerRect(
+        sprites, sprite_count, artKey.logicalW, artKey.logicalH, artKey.physicalW, artKey.physicalH, artKey.innerRect);
+    return tracker->tracker.canSkipInnerArt(buffer_age, artKey, overlap, is_capture);
+}
+void rs_buffer_age_record_clean(RsBufferAgeTracker *tracker, const RsInnerArtKey *key) {
+    tracker->tracker.recordCleanInnerArt(toInnerArtKey(*key));
+}
+void rs_buffer_age_record_unclean(RsBufferAgeTracker *tracker) {
+    tracker->tracker.recordUncleanFrame();
 }
 }
