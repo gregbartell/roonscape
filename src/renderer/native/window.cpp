@@ -2425,14 +2425,14 @@ RsImage *rs_image_decode(
     const QSize headerSize = reader.size();
     QImage pixels;
     bool decoded = false;
-    if (reader.format() == "jpeg" && headerSize.isValid()) {
+    if (reader.format() == "jpeg" && !headerSize.isEmpty()) {
         QFile file(QString::fromUtf8(path));
         if (file.open(QIODevice::ReadOnly)) {
             decoded = decodeJpeg(file.readAll(), headerSize, max_dim, pixels);
         }
     }
     if (!decoded && !reader.read(&pixels)) return nullptr;
-    const QSize intrinsic = headerSize.isValid() ? headerSize : pixels.size();
+    const QSize intrinsic = (decoded && !headerSize.isEmpty()) ? headerSize : pixels.size();
     const bool hasAlpha = !decoded && pixels.hasAlphaChannel();
     if (!decoded) pixels = pixels.convertToFormat(QImage::Format_RGBA8888);
     if (pixels.isNull()) return nullptr;
