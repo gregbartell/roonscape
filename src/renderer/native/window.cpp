@@ -968,7 +968,7 @@ struct RsWindow {
                 glCurrent = false;
                 return;
             }
-            if (glInitialized) {
+            if (glInitialized || glCurrent) {
                 if (window && (glCurrent || renderContext->makeCurrent(window.get()))) {
                     cleanup();
                     renderContext->doneCurrent();
@@ -976,8 +976,6 @@ struct RsWindow {
                     cleanup();
                 }
                 glInitialized = false;
-            } else if (glCurrent) {
-                renderContext->doneCurrent();
             }
             glCurrent = false;
         };
