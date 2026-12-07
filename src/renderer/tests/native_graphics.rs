@@ -54,7 +54,7 @@ struct GradientCheck<'a> {
 }
 
 impl WindowEvents for GradientCheck<'_> {
-    fn render(&mut self, frame: &qt_window::RenderFrame) {
+    fn render(&mut self, frame: &qt_window::RenderFrame<'_>) {
         if self.submitted && !self.passed.is_multiple_of(2) {
             frame.submit(&self.cases.front().unwrap().scene);
         }
@@ -1616,6 +1616,7 @@ fn main() {
                     pigment_currents: None,
                     geometry: GraphicGeometry {
                         background: Color::new(palette.background, 1.0),
+                        quiet: Color::new(palette.artwork_field, 1.0),
                         origin: lookup.origin,
                         step_x: lookup.step_x,
                         step_y: lookup.step_y,

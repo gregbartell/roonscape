@@ -1333,6 +1333,51 @@ pub(crate) fn preparation_key(presentation: &Presentation) -> Presentation {
     key
 }
 
+pub(crate) fn preparation_key_matches(key: &Presentation, incoming: &Presentation) -> bool {
+    match (key, incoming) {
+        (Presentation::StatusScreen(a), Presentation::StatusScreen(b)) => a == b,
+        (Presentation::NowPlaying(a), Presentation::NowPlaying(b)) => {
+            let NowPlayingPresentation {
+                layout_flip,
+                title,
+                artist,
+                album,
+                tracked_output,
+                tracked_zone,
+                status: _,
+                progress: _,
+                playback_position_seconds: _,
+                timing_grace_active: _,
+                activity,
+                artwork_revision,
+                artwork_path,
+                lyrics,
+                lyrics_known: _,
+            } = b;
+            a.layout_flip == *layout_flip
+                && a.title == *title
+                && a.artist == *artist
+                && a.album == *album
+                && a.tracked_output == *tracked_output
+                && a.tracked_zone == *tracked_zone
+                && a.activity == *activity
+                && a.artwork_revision == *artwork_revision
+                && a.artwork_path == *artwork_path
+                && match (&a.lyrics, lyrics) {
+                    (None, None) => true,
+                    (Some(ka), Some(kb)) => {
+                        ka.timeline_signature == kb.timeline_signature
+                            && ka.current_index == kb.current_index
+                            && (Arc::ptr_eq(&ka.timeline, &kb.timeline)
+                                || ka.timeline == kb.timeline)
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

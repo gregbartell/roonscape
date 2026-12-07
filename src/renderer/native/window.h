@@ -65,7 +65,7 @@ void rs_window_icon(RsWindow *, const uint8_t *, uint32_t, uint32_t);
 void rs_window_timer(RsWindow *, uint32_t, int32_t);
 void rs_window_timer_once(RsWindow *, uint32_t, int32_t);
 void rs_window_resize(RsWindow *, uint32_t, uint32_t);
-uint64_t rs_window_scene(RsWindow *, const RsGraphic *, size_t, const RsSprite *, size_t, bool direct);
+uint64_t rs_window_scene(RsWindow *, const RsGraphic *, size_t, const RsSprite *, size_t, bool direct, bool notify_painted);
 int64_t rs_clock_micros();
 // Read-only identities for associating external presentation observations.
 // Nonzero only on the thread that drew this frame, until its next frame begins.

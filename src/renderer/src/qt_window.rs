@@ -2,6 +2,7 @@
 //! Uploads borrow the window so every preparation thread and texture must finish
 //! before Qt tears down its shared graphics context.
 
+use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::path::Path;
@@ -492,6 +493,7 @@ unsafe extern "C" {
         sprites: *const RawSprite,
         sprite_count: usize,
         direct: bool,
+        notify_painted: bool,
     ) -> u64;
     fn rs_clock_micros() -> i64;
     fn rs_texture_upload(
@@ -538,7 +540,7 @@ pub(crate) struct PaintedFrame {
 }
 
 pub(crate) trait WindowEvents: Send {
-    fn render(&mut self, _frame: &RenderFrame) {}
+    fn render(&mut self, _frame: &RenderFrame<'_>) {}
     fn update(&mut self, window: &Window, now: i64, viewport: Viewport, refresh_millihertz: u32);
     fn input(&mut self, window: &Window, event: i32);
     fn painted(&mut self, window: &Window, frame: PaintedFrame);
@@ -573,6 +575,7 @@ impl Window {
             events: Mutex<&'a mut dyn WindowEvents>,
             panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
             native: NonNull<NativeWindow>,
+            scratch: Mutex<RawSceneScratch>,
         }
         unsafe fn dispatch(
             pointer: *mut c_void,
@@ -637,12 +640,14 @@ impl Window {
             scale: f64,
         ) {
             let context = unsafe { &*pointer.cast::<Context<'_>>() };
+            let mut scratch = context.scratch.lock().unwrap_or_else(|e| e.into_inner());
             let frame = RenderFrame {
                 native: context.native,
                 now,
                 viewport: Viewport::new(width, height),
                 rate,
                 scale,
+                scratch: RefCell::new(&mut *scratch),
                 _render_thread: PhantomData,
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -662,6 +667,7 @@ impl Window {
             events: Mutex::new(events),
             panic: Mutex::new(None),
             native: self.native,
+            scratch: Mutex::new(RawSceneScratch::default()),
         };
         let result = unsafe {
             rs_window_callbacks(
@@ -752,7 +758,8 @@ impl Window {
 
     #[cfg(test)]
     pub fn submit(&self, scene: &Scene<'_>) -> u64 {
-        submit_scene(self.native, scene, false)
+        let mut scratch = RawSceneScratch::default();
+        submit_scene(self.native, scene, false, true, &mut scratch)
     }
 
     #[cfg(test)]
@@ -771,19 +778,36 @@ impl Window {
     }
 }
 
+#[derive(Default)]
+struct RawSceneScratch {
+    graphics: Vec<RawGraphic>,
+    sprites: Vec<RawSprite>,
+}
+
 /// Available only for the duration of Qt's render callback. It exposes immutable
 /// frame properties, immediate scene adoption, and queued GUI requests.
-pub(crate) struct RenderFrame {
+pub(crate) struct RenderFrame<'a> {
     native: NonNull<NativeWindow>,
     pub now: i64,
     pub viewport: Viewport,
     pub rate: u32,
     pub scale: f64,
+    scratch: RefCell<&'a mut RawSceneScratch>,
     _render_thread: PhantomData<Rc<()>>,
 }
-impl RenderFrame {
+impl RenderFrame<'_> {
+    #[allow(dead_code)]
     pub fn submit(&self, scene: &Scene<'_>) -> u64 {
-        submit_scene(self.native, scene, true)
+        self.submit_with_notify(scene, true)
+    }
+    pub fn submit_with_notify(&self, scene: &Scene<'_>, notify_painted: bool) -> u64 {
+        submit_scene(
+            self.native,
+            scene,
+            true,
+            notify_painted,
+            &mut self.scratch.borrow_mut(),
+        )
     }
     pub fn animate(&self, active: bool) {
         unsafe { rs_window_render_animate(self.native.as_ptr(), active) };
@@ -799,16 +823,21 @@ impl RenderFrame {
     }
 }
 
-fn submit_scene(native: NonNull<NativeWindow>, scene: &Scene<'_>, direct: bool) -> u64 {
+fn submit_scene(
+    native: NonNull<NativeWindow>,
+    scene: &Scene<'_>,
+    direct: bool,
+    notify_painted: bool,
+    scratch: &mut RawSceneScratch,
+) -> u64 {
     let pointer = |texture: &Option<Texture<'_>>| {
         texture
             .as_ref()
             .map_or(std::ptr::null(), |t| t.native.0.as_ptr())
     };
-    let graphics: Vec<_> = scene
-        .graphics
-        .iter()
-        .map(|g| RawGraphic {
+    scratch.graphics.clear();
+    scratch.graphics.extend(scene.graphics.iter().map(|g| {
+        RawGraphic {
             artwork: pointer(&g.artwork),
             gradient: pointer(&g.gradient),
             noise: pointer(&g.noise),
@@ -817,9 +846,9 @@ fn submit_scene(native: NonNull<NativeWindow>, scene: &Scene<'_>, direct: bool) 
                 .pigment_currents
                 .map_or_else(RawPigmentCurrents::default, |frame| frame.raw),
             has_pigment_currents: g.pigment_currents.is_some(),
-        })
-        .collect();
-    let mut sprites = Vec::with_capacity(scene.sprites.len());
+        }
+    }));
+    scratch.sprites.clear();
     for sprite in &scene.sprites {
         if let Some(tiles) = &sprite.tiles {
             for tile in tiles.iter() {
@@ -846,14 +875,14 @@ fn submit_scene(native: NonNull<NativeWindow>, scene: &Scene<'_>, direct: bool) 
                 {
                     continue;
                 }
-                sprites.push(RawSprite {
+                scratch.sprites.push(RawSprite {
                     texture: tile.texture.native.0.as_ptr(),
                     foreground: pointer(&tile.foreground),
                     geometry,
                 });
             }
         } else {
-            sprites.push(RawSprite {
+            scratch.sprites.push(RawSprite {
                 texture: pointer(&sprite.texture),
                 foreground: pointer(&sprite.foreground),
                 geometry: sprite.geometry,
@@ -863,11 +892,12 @@ fn submit_scene(native: NonNull<NativeWindow>, scene: &Scene<'_>, direct: bool) 
     unsafe {
         rs_window_scene(
             native.as_ptr(),
-            graphics.as_ptr(),
-            graphics.len(),
-            sprites.as_ptr(),
-            sprites.len(),
+            scratch.graphics.as_ptr(),
+            scratch.graphics.len(),
+            scratch.sprites.as_ptr(),
+            scratch.sprites.len(),
             direct,
+            notify_painted,
         )
     }
 }

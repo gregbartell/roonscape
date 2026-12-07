@@ -606,7 +606,17 @@ impl<'window> NativeView<'window> {
         self.identity_row.observe_status_screen();
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn render(&mut self, now: Duration, animated: bool) -> Scene<'window> {
+        let mut scene = Scene::default();
+        self.render_into(&mut scene, now, animated);
+        scene
+    }
+
+    pub fn render_into(&mut self, scene: &mut Scene<'window>, now: Duration, animated: bool) {
+        scene.graphics.clear();
+        scene.sprites.clear();
         let animated = self.behavior.animations_enabled(animated);
         if !animated {
             if matches!(self.graphics, Graphics::Blend { .. }) {
@@ -676,7 +686,6 @@ impl<'window> NativeView<'window> {
             pigment_playing,
             animated,
         );
-        let mut scene = Scene::default();
         let mut weight = 1.0;
         let mut opacity = 1.0;
         let mut whole_foreground = false;
@@ -787,7 +796,7 @@ impl<'window> NativeView<'window> {
             }
         };
         scene::foreground(
-            &mut scene,
+            scene,
             &self.prepared,
             &Foreground {
                 presentation: &presentation,
@@ -818,7 +827,7 @@ impl<'window> NativeView<'window> {
         if matches!(presentation, Presentation::NowPlaying(_)) {
             let palette = self.palette(now);
             self.fields
-                .apply(&mut scene, &presentation, now, animated, palette);
+                .apply(scene, &presentation, now, animated, palette);
             let opacity = self.identity_visibility.opacity();
             if opacity < 1.0 {
                 for sprite in &mut scene.sprites {
@@ -838,10 +847,9 @@ impl<'window> NativeView<'window> {
             }
         }
         if let Some(text) = &self.prepared.diagnostics {
-            scene::diagnostics(&mut scene, text, self.palette(now), self.prepared.viewport);
+            scene::diagnostics(scene, text, self.palette(now), self.prepared.viewport);
         }
         self.last_frame = now;
-        scene
     }
 
     fn palette(&self, now: Duration) -> PresentationPalette {

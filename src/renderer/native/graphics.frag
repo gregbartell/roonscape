@@ -82,6 +82,7 @@ float shadow(vec2 p, vec4 r, float radius) {
 vec3 gradientColor(Graphic g, isampler2D lookup) {
     uvec2 pixel = uvec2(fragPixel());
     uint index = (g.steps.x + pixel.x*g.steps.y + pixel.y*g.steps.z) >> 16;
+    if (index <= 13762u && g.quiet.a == 1.0) return g.quiet.rgb;
     ivec4 entry = texelFetch(lookup, ivec2(index & 255u, index >> 8), 0);
     ivec3 value = entry.rgb;
     if (entry.a != 0) value += texelFetch(noise, ivec2(pixel & uvec2(127u)), 0).rgb;
