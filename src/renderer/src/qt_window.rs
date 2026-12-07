@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use roonscape_renderer::{
-    LayoutFlip, LayoutOffset, NowPlayingGradientLookup, NowPlayingLayout, PalettePreference,
-    PigmentCurrents, PresentationPalette, Rgb, Viewport,
+    LayoutFlip, LayoutOffset, NowPlayingLayout, PalettePreference, PigmentCurrents,
+    PresentationPalette, Rgb, Viewport,
 };
 
 #[repr(C)]
@@ -467,7 +467,6 @@ unsafe extern "C" {
         height: u32,
         fullscreen: bool,
         callbacks: Callbacks,
-        default_noise: *const i16,
     ) -> *mut NativeWindow;
     fn rs_window_callbacks(window: *mut NativeWindow, callbacks: Callbacks);
     fn rs_window_run(window: *mut NativeWindow) -> i32;
@@ -501,7 +500,6 @@ unsafe extern "C" {
         width: u32,
         height: u32,
         format: u32,
-        mipmap: bool,
         pixels: *const c_void,
     ) -> *mut NativeTexture;
     fn rs_texture_upload_start(
@@ -509,7 +507,6 @@ unsafe extern "C" {
         width: u32,
         height: u32,
         format: u32,
-        mipmap: bool,
         pixels: *const c_void,
     ) -> *mut NativeUpload;
     fn rs_texture_upload_finish(pending: *mut NativeUpload) -> *mut NativeTexture;
@@ -559,7 +556,6 @@ impl Window {
                 viewport.height_px,
                 fullscreen,
                 Callbacks::default(),
-                NowPlayingGradientLookup::noise().as_ptr().cast::<i16>(),
             )
         })
         .ok_or("Cannot initialize the Renderer window")?;
@@ -992,11 +988,10 @@ impl<'window> Uploader<'window> {
         width: u32,
         height: u32,
         format: u32,
-        mipmap: bool,
         pixels: *const c_void,
     ) -> Result<Texture<'window>, String> {
         self.texture(unsafe {
-            rs_texture_upload(self.native.as_ptr(), width, height, format, mipmap, pixels)
+            rs_texture_upload(self.native.as_ptr(), width, height, format, pixels)
         })
     }
 
@@ -1004,14 +999,12 @@ impl<'window> Uploader<'window> {
         &self,
         image: &'pixels DecodedImage,
     ) -> Result<PendingTexture<'pixels, 'window>, String> {
-        let mipmap = image.size.width_px >= 256 || image.size.height_px >= 256;
         let native = NonNull::new(unsafe {
             rs_texture_upload_start(
                 self.native.as_ptr(),
                 image.size.width_px,
                 image.size.height_px,
                 if image.channels == 4 { 0 } else { 5 },
-                mipmap,
                 image.pixels().as_ptr().cast(),
             )
         })
@@ -1025,33 +1018,31 @@ impl<'window> Uploader<'window> {
 
     #[cfg(test)]
     pub fn image(&self, image: &DecodedImage) -> Result<Texture<'window>, String> {
-        let mipmap = image.size.width_px >= 256 || image.size.height_px >= 256;
         self.upload(
             image.size.width_px,
             image.size.height_px,
             if image.channels == 4 { 0 } else { 5 },
-            mipmap,
             image.pixels().as_ptr().cast(),
         )
     }
 
     pub fn rgba(&self, width: u32, height: u32, pixels: &[u8]) -> Result<Texture<'window>, String> {
         assert_eq!(pixels.len(), width as usize * height as usize * 4);
-        self.upload(width, height, 0, false, pixels.as_ptr().cast())
+        self.upload(width, height, 0, pixels.as_ptr().cast())
     }
 
     pub fn mask(&self, width: u32, height: u32, pixels: &[u8]) -> Result<Texture<'window>, String> {
         assert_eq!(pixels.len(), width as usize * height as usize);
-        self.upload(width, height, 2, false, pixels.as_ptr().cast())
+        self.upload(width, height, 2, pixels.as_ptr().cast())
     }
 
     pub fn lookup(&self, colors: &[[i32; 4]]) -> Result<Texture<'window>, String> {
         assert_eq!(colors.len(), 256 * 257);
-        self.upload(256, 257, 3, false, colors.as_ptr().cast())
+        self.upload(256, 257, 3, colors.as_ptr().cast())
     }
 
     pub fn noise(&self, noise: &[[i16; 3]]) -> Result<Texture<'window>, String> {
         assert_eq!(noise.len(), 128 * 128);
-        self.upload(128, 128, 4, false, noise.as_ptr().cast())
+        self.upload(128, 128, 4, noise.as_ptr().cast())
     }
 }

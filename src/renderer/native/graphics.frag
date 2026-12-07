@@ -43,16 +43,19 @@ ivec2 fragPixel() {
 }
 
 #ifdef PIGMENT_CURRENTS
-vec3 blueNoiseDither(ivec2 pixel) {
-    return vec3(texelFetch(noise, ivec2(uvec2(pixel) & uvec2(127u)), 0).rgb)
-         * (1.0 / (16384.0 * 255.0));
+vec3 ignDither(ivec2 pixel) {
+    vec2 p = vec2(uvec2(pixel) & uvec2(127u));
+    float d1 = fract(dot(p, vec2(0.06711056, 0.00583715)));
+    float d2 = fract(dot(p, vec2(0.00583715, 0.06711056)) + 0.4173291);
+    const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
+    return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
 }
 
 vec3 pigmentSample(sampler2D pigmentTex, bool mirrored) {
     ivec2 pixel = fragPixel();
     if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
     vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
-    return clamp(texture(pigmentTex, uv).rgb + blueNoiseDither(pixel), 0.0, 1.0);
+    return clamp(texture(pigmentTex, uv).rgb + ignDither(pixel), 0.0, 1.0);
 }
 #endif
 

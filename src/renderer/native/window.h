@@ -49,7 +49,7 @@ struct RsCallbacks {
     void (*painted)(void *, uint64_t, uint64_t, int64_t);
     void (*render)(void *, int64_t, uint32_t, uint32_t, uint32_t, double);
 };
-RsWindow *rs_window_new(uint32_t width, uint32_t height, bool fullscreen, RsCallbacks callbacks, const int16_t *default_noise);
+RsWindow *rs_window_new(uint32_t width, uint32_t height, bool fullscreen, RsCallbacks callbacks);
 void rs_window_callbacks(RsWindow *, RsCallbacks);
 int rs_window_run(RsWindow *);
 void rs_window_delete(RsWindow *);
@@ -77,9 +77,9 @@ int64_t roonscape_frame_time_micros();
 // RGB8 rows are padded to four bytes; all other formats are tightly packed.
 // Pixel storage must remain alive until upload_finish, including cancellation.
 uint32_t rs_texture_maximum_size(RsWindow *);
-RsUpload *rs_texture_upload_start(RsWindow *, uint32_t, uint32_t, uint32_t, bool, const void *);
+RsUpload *rs_texture_upload_start(RsWindow *, uint32_t, uint32_t, uint32_t, const void *);
 RsTexture *rs_texture_upload_finish(RsUpload *);
-RsTexture *rs_texture_upload(RsWindow *, uint32_t, uint32_t, uint32_t, bool, const void *);
+RsTexture *rs_texture_upload(RsWindow *, uint32_t, uint32_t, uint32_t, const void *);
 RsImage *rs_image_decode(const char *, uint32_t *, uint32_t *);
 RsImage *rs_image_palette(const RsImage *);
 uint32_t rs_image_channels(const RsImage *);

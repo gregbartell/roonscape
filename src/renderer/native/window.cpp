@@ -56,15 +56,14 @@ TextureFormat textureFormat(uint32_t format) {
     }
 }
 
-size_t textureStorageBytes(uint32_t width, uint32_t height, uint32_t format, bool mipmap) {
-    const size_t base = size_t(width) * height * textureFormat(format).bytes;
-    return mipmap ? base + base / 3 : base;
+size_t textureStorageBytes(uint32_t width, uint32_t height, uint32_t format) {
+    return size_t(width) * height * textureFormat(format).bytes;
 }
 
 struct UploadedTexture { GLuint id; GLsync ready; };
 
 class UploadWorker {
-    struct Allocation { GLuint id; uint32_t width, height, format; bool mipmap; };
+    struct Allocation { GLuint id; uint32_t width, height, format; };
     struct FenceEntry { uint64_t epoch; GLsync sync; };
     std::unique_ptr<QOffscreenSurface> surface;
     std::thread thread;
@@ -132,12 +131,11 @@ public:
         { std::lock_guard lock(mutex); requests.push_back(std::move(request)); }
         changed.notify_one();
     }
-    std::future<UploadedTexture> upload(uint32_t width, uint32_t height, uint32_t format, bool mipmap, const void *pixels) {
+    std::future<UploadedTexture> upload(uint32_t width, uint32_t height, uint32_t format, const void *pixels) {
         auto ready = std::make_shared<std::promise<UploadedTexture>>();
         auto result = ready->get_future();
-        enqueue([this, width, height, format, mipmap, pixels, ready](Gl *gl) {
+        enqueue([this, width, height, format, pixels, ready](Gl *gl) {
             const auto spec = textureFormat(format);
-            const bool generateMipmaps = mipmap && (format == 0 || format == 5);
             // Expand opaque input before entering the driver. The upload
             // worker overlaps this conversion with palette sampling.
             QImage expanded;
@@ -151,27 +149,24 @@ public:
             }
             GLuint id = 0;
             auto found = std::find_if(retired.begin(), retired.end(), [=](const auto &a) {
-                return a.width == width && a.height == height && a.format == format
-                    && a.mipmap == generateMipmaps;
+                return a.width == width && a.height == height && a.format == format;
             });
             if (found != retired.end()) {
                 id = found->id;
-                retiredBytes -= textureStorageBytes(width, height, format, generateMipmaps);
+                retiredBytes -= textureStorageBytes(width, height, format);
                 retired.erase(found);
             }
             const bool reused = id != 0;
             if (!id) gl->glGenTextures(1, &id);
             gl->glBindTexture(GL_TEXTURE_2D, id);
-            const GLint magFilter = (format == 3 || format == 4) ? GL_NEAREST : GL_LINEAR;
-            const GLint minFilter = generateMipmaps ? GL_LINEAR_MIPMAP_LINEAR : magFilter;
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
+            const GLint filter = (format == 3 || format == 4) ? GL_NEAREST : GL_LINEAR;
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
             gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
             if (reused) gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, spec.format, spec.type, uploadPixels);
             else gl->glTexImage2D(GL_TEXTURE_2D, 0, spec.internal, width, height, 0, spec.format, spec.type, uploadPixels);
-            if (generateMipmaps) gl->glGenerateMipmap(GL_TEXTURE_2D);
             if (gl->glGetError() != GL_NO_ERROR) {
                 gl->glDeleteTextures(1,&id); ready->set_value({0,nullptr}); return;
             }
@@ -223,9 +218,9 @@ public:
             for (const auto &entry : remaining) gl->glDeleteSync(entry.sync);
         }
     }
-    void release(GLuint id, uint32_t width, uint32_t height, uint32_t format, bool mipmap,
+    void release(GLuint id, uint32_t width, uint32_t height, uint32_t format,
                  uint64_t lastUseEpoch, GLsync ready) {
-        enqueue([this, id, width, height, format, mipmap, lastUseEpoch, ready](Gl *gl) {
+        enqueue([this, id, width, height, format, lastUseEpoch, ready](Gl *gl) {
             if (lastUseEpoch > 0) {
                 std::lock_guard lock(fenceMutex);
                 if (lastUseEpoch > signaledEpoch) {
@@ -241,9 +236,9 @@ public:
                 gl->glWaitSync(ready, 0, GL_TIMEOUT_IGNORED);
                 gl->glDeleteSync(ready);
             }
-            const size_t bytes = textureStorageBytes(width, height, format, mipmap);
+            const size_t bytes = textureStorageBytes(width, height, format);
             if (bytes <= maxPooledTextureBytes && retiredBytes + bytes <= poolLimit) {
-                retired.push_back({id, width, height, format, mipmap});
+                retired.push_back({id, width, height, format});
                 retiredBytes += bytes;
             } else {
                 gl->glDeleteTextures(1, &id);
@@ -255,12 +250,11 @@ public:
 struct Texture {
     GLuint id = 0;
     uint32_t width = 0, height = 0, format = 0;
-    bool mipmap = false;
     std::shared_ptr<UploadWorker> worker;
     GLsync ready = nullptr;
     std::atomic<uint64_t> lastUseEpoch{0};
     ~Texture() {
-        worker->release(id,width,height,format,mipmap,lastUseEpoch.load(std::memory_order_acquire),ready);
+        worker->release(id,width,height,format,lastUseEpoch.load(std::memory_order_acquire),ready);
     }
 };
 
@@ -641,7 +635,6 @@ struct RsUpload {
     std::shared_ptr<UploadWorker> worker;
     std::future<UploadedTexture> ready;
     uint32_t width, height, format;
-    bool mipmap;
 };
 struct RsWindow {
     int argc = 1;
@@ -673,8 +666,6 @@ struct RsWindow {
     uint64_t paletteLutTick = 0;
     uint64_t paintEpoch = 0;
     GLuint vao = 0;
-    const int16_t *defaultNoiseData = nullptr;
-    GLuint defaultNoiseTexture = 0;
     QByteArray error;
     bool capturePending = false;
     bool captureRequested = false;
@@ -690,8 +681,8 @@ struct RsWindow {
     std::atomic<uint64_t> renderedSerial{0};
     std::atomic<bool> renderedNotifyPainted{true};
 
-    RsWindow(uint32_t width,uint32_t height,bool fullscreen,RsCallbacks input,const int16_t *defaultNoise)
-        : defaultNoiseData(defaultNoise), callbacks(input) {
+    RsWindow(uint32_t width,uint32_t height,bool fullscreen,RsCallbacks input)
+        : callbacks(input) {
         QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
         QSurfaceFormat format;
         format.setVersion(3,3);
@@ -919,20 +910,22 @@ struct RsWindow {
         const char *backgroundOnlyAnimatedFragment=R"GLSL(#version 330 core
             out vec4 color;
             uniform vec2 physicalViewport;
-            uniform isampler2D noise;
             uniform sampler2D pigment0;
             uniform bool pigmentMirrored;
             uniform float weight;
-            vec3 blueNoiseDither(ivec2 pixel) {
-                return vec3(texelFetch(noise, ivec2(uvec2(pixel) & uvec2(127u)), 0).rgb)
-                     * (1.0 / (16384.0 * 255.0));
+            vec3 ignDither(ivec2 pixel) {
+                vec2 p = vec2(uvec2(pixel) & uvec2(127u));
+                float d1 = fract(dot(p, vec2(0.06711056, 0.00583715)));
+                float d2 = fract(dot(p, vec2(0.00583715, 0.06711056)) + 0.4173291);
+                const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
+                return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
             }
             void main() {
                 ivec2 pixel = ivec2(gl_FragCoord.xy);
                 pixel.y = int(physicalViewport.y) - 1 - pixel.y;
                 if (pigmentMirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
                 vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
-                vec3 bg = clamp(texture(pigment0, uv).rgb + blueNoiseDither(pixel), 0.0, 1.0);
+                vec3 bg = clamp(texture(pigment0, uv).rgb + ignDither(pixel), 0.0, 1.0);
                 color = vec4(bg * weight, 1.0);
             }
         )GLSL";
@@ -969,20 +962,22 @@ struct RsWindow {
         const char *backgroundOnlyAnimated2Fragment=R"GLSL(#version 330 core
             out vec4 color;
             uniform vec2 physicalViewport;
-            uniform isampler2D noise;
             uniform sampler2D pigment0, pigment1;
             uniform bool mirrored0, mirrored1;
             uniform float weight0, weight1;
-            vec3 blueNoiseDither(ivec2 pixel) {
-                return vec3(texelFetch(noise, ivec2(uvec2(pixel) & uvec2(127u)), 0).rgb)
-                     * (1.0 / (16384.0 * 255.0));
+            vec3 ignDither(ivec2 pixel) {
+                vec2 p = vec2(uvec2(pixel) & uvec2(127u));
+                float d1 = fract(dot(p, vec2(0.06711056, 0.00583715)));
+                float d2 = fract(dot(p, vec2(0.00583715, 0.06711056)) + 0.4173291);
+                const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
+                return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
             }
             vec3 samplePigment(sampler2D tex, bool mirrored) {
                 ivec2 pixel = ivec2(gl_FragCoord.xy);
                 pixel.y = int(physicalViewport.y) - 1 - pixel.y;
                 if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
                 vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
-                return clamp(texture(tex, uv).rgb + blueNoiseDither(pixel), 0.0, 1.0);
+                return clamp(texture(tex, uv).rgb + ignDither(pixel), 0.0, 1.0);
             }
             void main() {
                 vec3 result = vec3(0.0);
@@ -1009,15 +1004,18 @@ struct RsWindow {
                 pixel.y = int(physicalViewport.y) - 1 - pixel.y;
                 return pixel;
             }
-            vec3 blueNoiseDither(ivec2 pixel) {
-                return vec3(texelFetch(noise, ivec2(uvec2(pixel) & uvec2(127u)), 0).rgb)
-                     * (1.0 / (16384.0 * 255.0));
+            vec3 ignDither(ivec2 pixel) {
+                vec2 p = vec2(uvec2(pixel) & uvec2(127u));
+                float d1 = fract(dot(p, vec2(0.06711056, 0.00583715)));
+                float d2 = fract(dot(p, vec2(0.00583715, 0.06711056)) + 0.4173291);
+                const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
+                return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
             }
             vec3 samplePigment(sampler2D tex, bool mirrored) {
                 ivec2 pixel = fragPixel();
                 if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
                 vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
-                return clamp(texture(tex, uv).rgb + blueNoiseDither(pixel), 0.0, 1.0);
+                return clamp(texture(tex, uv).rgb + ignDither(pixel), 0.0, 1.0);
             }
             vec3 sampleGradient(uvec3 steps, vec4 quiet, isampler2D lookup) {
                 uvec2 pixel = uvec2(fragPixel());
@@ -1083,7 +1081,6 @@ struct RsWindow {
 
         backgroundOnlyAnimated = program(regionVertex, backgroundOnlyAnimatedFragment);
         backgroundOnlyAnimated->bind();
-        backgroundOnlyAnimated->setUniformValue("noise", 6);
         backgroundOnlyAnimated->setUniformValue("pigment0", 7);
         backgroundAnimatedLoc.physicalViewport = backgroundOnlyAnimated->uniformLocation("physicalViewport");
         backgroundAnimatedLoc.outerRect = backgroundOnlyAnimated->uniformLocation("outerRect");
@@ -1107,7 +1104,6 @@ struct RsWindow {
 
         backgroundOnlyAnimated2 = program(regionVertex, backgroundOnlyAnimated2Fragment);
         backgroundOnlyAnimated2->bind();
-        backgroundOnlyAnimated2->setUniformValue("noise", 6);
         backgroundOnlyAnimated2->setUniformValue("pigment0", 7);
         backgroundOnlyAnimated2->setUniformValue("pigment1", 8);
         backgroundAnimated2Loc.physicalViewport = backgroundOnlyAnimated2->uniformLocation("physicalViewport");
@@ -1211,18 +1207,6 @@ struct RsWindow {
         sprites->release();
         auto *gl = QOpenGLContext::currentContext()->extraFunctions();
         gl->glGenVertexArrays(1,&vao);
-        if (defaultNoiseData) {
-            gl->glGenTextures(1, &defaultNoiseTexture);
-            gl->glActiveTexture(GL_TEXTURE6);
-            gl->glBindTexture(GL_TEXTURE_2D, defaultNoiseTexture);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16I, 128, 128, 0, GL_RGB_INTEGER, GL_SHORT, defaultNoiseData);
-            gl->glBindTexture(GL_TEXTURE_2D, 0);
-        }
     }
     GLuint resolvePaletteLut(Gl *gl, const float palette[3][3]) {
         for (auto &entry : paletteLuts) {
@@ -1309,7 +1293,6 @@ struct RsWindow {
                 if (entry.texture) gl->glDeleteTextures(1, &entry.texture);
                 entry = {};
             }
-            if (defaultNoiseTexture) gl->glDeleteTextures(1, &defaultNoiseTexture);
             if (vao) gl->glDeleteVertexArrays(1,&vao);
         } else {
             for (auto &entry : pigmentFbos) entry = {};
@@ -1317,7 +1300,6 @@ struct RsWindow {
         }
         current.reset();
         spareScene.reset();
-        defaultNoiseTexture = 0;
         vao = 0;
     }
     void paint() {
@@ -1371,7 +1353,7 @@ struct RsWindow {
             const auto &first=current->graphics[batch];
             bool shared=first.artwork_bounds.width>0 && first.artwork_bounds.height>0;
             bool animated=false;
-            GLuint noiseTexture = defaultNoiseTexture;
+            GLuint noiseTexture = 0;
             std::array<GLuint, 3> batchPigmentTextures{0, 0, 0};
             bool savedFbo = false;
             GLint previousDrawFbo = 0, previousReadFbo = 0;
@@ -1470,8 +1452,6 @@ struct RsWindow {
                         uniformPixelRect(gl, backgroundAnimatedLoc.innerRect, inner);
                         gl->glUniform1i(backgroundAnimatedLoc.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
                         gl->glUniform1f(backgroundAnimatedLoc.weight, g.weight);
-                        gl->glActiveTexture(GL_TEXTURE6);
-                        gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
                         gl->glActiveTexture(GL_TEXTURE7);
                         gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
                         gl->glDrawArrays(GL_TRIANGLES, ring ? 0 : 6, ring ? 24 : 6);
@@ -1523,7 +1503,9 @@ struct RsWindow {
                     uniformPixelRect(gl, prog.innerRect, innerRect.empty()
                         ? PixelRect{haloRect.x0, haloRect.y0, haloRect.x0, haloRect.y0}
                         : innerRect);
-                    gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                    if (noiseTexture) {
+                        gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                    }
                     uniformRect(gl, s.bounds, g.artwork_bounds);
                     uniformRect(gl, s.plateBounds, g.plate_bounds);
                     gl->glUniform1f(s.borderWidth, g.border_width);
@@ -1585,8 +1567,6 @@ struct RsWindow {
                         gl->glUniform1i(backgroundAnimated2Loc.mirrored1, g1.pigment_currents.mirrored ? 1 : 0);
                         gl->glUniform1f(backgroundAnimated2Loc.weight0, g0.weight);
                         gl->glUniform1f(backgroundAnimated2Loc.weight1, g1.weight);
-                        gl->glActiveTexture(GL_TEXTURE6);
-                        gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
                         gl->glActiveTexture(GL_TEXTURE7);
                         gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
                         gl->glActiveTexture(GL_TEXTURE8);
@@ -1611,8 +1591,10 @@ struct RsWindow {
                         gl->glUniform1i(backgroundMixed2Loc.mirrored1, g1.pigment_currents.mirrored ? 1 : 0);
                         gl->glUniform1f(backgroundMixed2Loc.weight0, g0.weight);
                         gl->glUniform1f(backgroundMixed2Loc.weight1, g1.weight);
-                        gl->glActiveTexture(GL_TEXTURE6);
-                        gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                        if (noiseTexture) {
+                            gl->glActiveTexture(GL_TEXTURE6);
+                            gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                        }
                         gl->glActiveTexture(GL_TEXTURE1);
                         gl->glBindTexture(GL_TEXTURE_2D, tex0[1]);
                         gl->glActiveTexture(GL_TEXTURE3);
@@ -1656,7 +1638,9 @@ struct RsWindow {
                     uniformPixelRect(gl, prog.innerRect, innerRect.empty()
                         ? PixelRect{haloRect.x0, haloRect.y0, haloRect.x0, haloRect.y0}
                         : innerRect);
-                    gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                    if (noiseTexture) {
+                        gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                    }
                     for (size_t i = 0; i < 2; ++i) {
                         const auto &s = prog.graphics[i];
                         const auto &g = current->graphics[i];
@@ -1704,7 +1688,9 @@ struct RsWindow {
                 uniformPixelRect(gl, prog.outerRect, fullRect);
                 gl->glUniform4f(prog.innerRect, 0.0f, 0.0f, 0.0f, 0.0f);
             }
-            gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D,noiseTexture);
+            if (noiseTexture) {
+                gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D,noiseTexture);
+            }
             for (size_t i=0;i<slotCapacity;++i) {
                 const auto &s = prog.graphics[i];
                 if (i>=count) { gl->glUniform1f(s.weight, 0.0f); continue; }
@@ -1834,8 +1820,8 @@ int64_t rs_clock_micros() {
     clock_gettime(CLOCK_MONOTONIC,&time);
     return time.tv_sec*1000000LL+time.tv_nsec/1000;
 }
-RsWindow *rs_window_new(uint32_t width,uint32_t height,bool fullscreen,RsCallbacks callbacks,const int16_t *default_noise) {
-    try { return new RsWindow(width,height,fullscreen,callbacks,default_noise); }
+RsWindow *rs_window_new(uint32_t width,uint32_t height,bool fullscreen,RsCallbacks callbacks) {
+    try { return new RsWindow(width,height,fullscreen,callbacks); }
     catch (const std::exception &error) { std::fprintf(stderr,"RoonScape window: %s\n",error.what()); return nullptr; }
 }
 int rs_window_run(RsWindow *window) { return window->application->exec(); }
@@ -1940,11 +1926,10 @@ uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graph
     return window->nextSerial;
 }
 uint32_t rs_texture_maximum_size(RsWindow *window) { return window->worker->maximumTextureSize(); }
-RsUpload *rs_texture_upload_start(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,bool mipmap,const void *pixels) {
+RsUpload *rs_texture_upload_start(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,const void *pixels) {
     try {
         textureFormat(format);
-        const bool generateMipmaps = mipmap && (format == 0 || format == 5);
-        return new RsUpload{window->worker,window->worker->upload(width,height,format,generateMipmaps,pixels),width,height,format,generateMipmaps};
+        return new RsUpload{window->worker,window->worker->upload(width,height,format,pixels),width,height,format};
     } catch (const std::exception &error) { window->fail(error.what()); return nullptr; }
 }
 RsTexture *rs_texture_upload_finish(RsUpload *pending) {
@@ -1955,12 +1940,11 @@ RsTexture *rs_texture_upload_finish(RsUpload *pending) {
     auto texture = std::make_shared<Texture>();
     texture->ready=prepared.ready;
     texture->id=prepared.id; texture->width=upload->width; texture->height=upload->height; texture->format=upload->format;
-    texture->mipmap=upload->mipmap;
     texture->worker=upload->worker;
     return new RsTexture{std::move(texture)};
 }
-RsTexture *rs_texture_upload(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,bool mipmap,const void *pixels) {
-    return rs_texture_upload_finish(rs_texture_upload_start(window,width,height,format,mipmap,pixels));
+RsTexture *rs_texture_upload(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,const void *pixels) {
+    return rs_texture_upload_finish(rs_texture_upload_start(window,width,height,format,pixels));
 }
 RsImage *rs_image_decode(const char *path,uint32_t *width,uint32_t *height) {
     QImageReader reader(QString::fromUtf8(path));
