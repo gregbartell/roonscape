@@ -115,7 +115,7 @@ impl Drop for DecodedImage {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 #[repr(C)]
 pub(crate) struct Rect {
     pub x: f32,
@@ -144,7 +144,7 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 #[repr(C)]
 pub(crate) struct Color {
     pub red: f32,
@@ -341,7 +341,7 @@ impl From<SpriteKind> for u32 {
     }
 }
 
-#[derive(Clone, Copy, Default, serde::Serialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize)]
 #[repr(C)]
 pub(crate) struct SpriteGeometry {
     pub bounds: Rect,

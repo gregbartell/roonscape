@@ -291,6 +291,21 @@ static void zeroRgbRowPadding(QImage &pixels) {
 }
 
 struct JpegError { jpeg_error_mgr base; jmp_buf jump; };
+static void initJpegError(jpeg_decompress_struct &decoder, JpegError &error) {
+    decoder.err = jpeg_std_error(&error.base);
+    error.base.error_exit = [](j_common_ptr common) {
+        longjmp(reinterpret_cast<JpegError *>(common->err)->jump, 1);
+    };
+}
+static bool readValidJpegHeader(jpeg_decompress_struct &decoder, const QByteArray &bytes, QSize size) {
+    jpeg_mem_src(&decoder, reinterpret_cast<const unsigned char *>(bytes.constData()), bytes.size());
+    return jpeg_read_header(&decoder, TRUE) == JPEG_HEADER_OK
+        && decoder.image_width == unsigned(size.width())
+        && decoder.image_height == unsigned(size.height())
+        && (decoder.jpeg_color_space == JCS_YCbCr
+            || decoder.jpeg_color_space == JCS_RGB
+            || decoder.jpeg_color_space == JCS_GRAYSCALE);
+}
 static bool probeJpegDecodeSize(
     const QByteArray &bytes,
     QSize size,
@@ -300,20 +315,13 @@ static bool probeJpegDecodeSize(
 ) {
     jpeg_decompress_struct decoder{};
     JpegError error{};
-    decoder.err = jpeg_std_error(&error.base);
-    error.base.error_exit = [](j_common_ptr common) {
-        longjmp(reinterpret_cast<JpegError *>(common->err)->jump, 1);
-    };
+    initJpegError(decoder, error);
     if (setjmp(error.jump)) {
         jpeg_destroy_decompress(&decoder);
         return false;
     }
     jpeg_create_decompress(&decoder);
-    jpeg_mem_src(&decoder, reinterpret_cast<const unsigned char *>(bytes.constData()), bytes.size());
-    if (jpeg_read_header(&decoder, TRUE) != JPEG_HEADER_OK
-        || decoder.image_width != unsigned(size.width()) || decoder.image_height != unsigned(size.height())
-        || (decoder.jpeg_color_space != JCS_YCbCr && decoder.jpeg_color_space != JCS_RGB
-            && decoder.jpeg_color_space != JCS_GRAYSCALE)) {
+    if (!readValidJpegHeader(decoder, bytes, size)) {
         jpeg_destroy_decompress(&decoder);
         return false;
     }
@@ -339,8 +347,6 @@ static bool probeJpegDecodeSize(
 }
 
 bool decodeJpeg(const QByteArray &bytes, QSize size, uint32_t maxDim, QImage &pixels) {
-    // Allocate C++ objects before the libjpeg error jump. Its error path only
-    // crosses C operations; no object requiring destruction is bypassed.
     QSize outputSize = size;
     unsigned scaleNum = 8;
     if (maxDim > 0 && std::max(size.width(), size.height()) > int(maxDim)) {
@@ -354,17 +360,10 @@ bool decodeJpeg(const QByteArray &bytes, QSize size, uint32_t maxDim, QImage &pi
     zeroRgbRowPadding(pixels);
     jpeg_decompress_struct decoder{};
     JpegError error{};
-    decoder.err = jpeg_std_error(&error.base);
-    error.base.error_exit = [](j_common_ptr common) {
-        longjmp(reinterpret_cast<JpegError *>(common->err)->jump, 1);
-    };
+    initJpegError(decoder, error);
     if (setjmp(error.jump)) { jpeg_destroy_decompress(&decoder); return false; }
     jpeg_create_decompress(&decoder);
-    jpeg_mem_src(&decoder, reinterpret_cast<const unsigned char *>(bytes.constData()), bytes.size());
-    if (jpeg_read_header(&decoder, TRUE) != JPEG_HEADER_OK
-        || decoder.image_width != unsigned(size.width()) || decoder.image_height != unsigned(size.height())
-        || (decoder.jpeg_color_space != JCS_YCbCr && decoder.jpeg_color_space != JCS_RGB
-            && decoder.jpeg_color_space != JCS_GRAYSCALE)) {
+    if (!readValidJpegHeader(decoder, bytes, size)) {
         jpeg_destroy_decompress(&decoder);
         return false;
     }
@@ -964,6 +963,24 @@ struct RsWindow {
         bool glCurrent = false;
         int consecutiveFastSwaps = 0;
         int64_t nextAnimatedMicros = 0;
+        const auto teardownGl = [&] {
+            if (!renderContext) {
+                glCurrent = false;
+                return;
+            }
+            if (glInitialized) {
+                if (window && (glCurrent || renderContext->makeCurrent(window.get()))) {
+                    cleanup();
+                    renderContext->doneCurrent();
+                } else {
+                    cleanup();
+                }
+                glInitialized = false;
+            } else if (glCurrent) {
+                renderContext->doneCurrent();
+            }
+            glCurrent = false;
+        };
         for (;;) {
             bool doTeardown = false;
             bool doStop = false;
@@ -1024,20 +1041,7 @@ struct RsWindow {
                 }
             }
             if (doTeardown) {
-                if (renderContext) {
-                    if (glInitialized) {
-                        if (window && (glCurrent || renderContext->makeCurrent(window.get()))) {
-                            cleanup();
-                            renderContext->doneCurrent();
-                        } else {
-                            cleanup();
-                        }
-                        glInitialized = false;
-                    } else if (glCurrent) {
-                        renderContext->doneCurrent();
-                    }
-                }
-                glCurrent = false;
+                teardownGl();
                 {
                     std::lock_guard lock(renderMutex);
                     sharedSurfaceTeardown = false;
@@ -1126,20 +1130,7 @@ struct RsWindow {
                 nextAnimatedMicros = 0;
             }
         }
-        if (renderContext) {
-            if (glInitialized) {
-                if (window && (glCurrent || renderContext->makeCurrent(window.get()))) {
-                    cleanup();
-                    renderContext->doneCurrent();
-                } else {
-                    cleanup();
-                }
-                glInitialized = false;
-            } else if (glCurrent) {
-                renderContext->doneCurrent();
-            }
-            glCurrent = false;
-        }
+        teardownGl();
         renderContext.reset();
         {
             std::lock_guard lock(renderMutex);
@@ -1601,13 +1592,16 @@ struct RsWindow {
         gl->glDisable(GL_CULL_FACE);
         probeBufferAge(context);
     }
-    void probeBufferAge(QOpenGLContext *context) {
+    void resetBufferAge() {
+        bufferAgeTracker.invalidate();
         bufferAgeSupported = false;
         glxGetCurrentDisplay = nullptr;
         glxGetCurrentDrawable = nullptr;
         glxQueryDrawable = nullptr;
         lastGlxDrawable = 0;
-        bufferAgeTracker.invalidate();
+    }
+    void probeBufferAge(QOpenGLContext *context) {
+        resetBufferAge();
 #if QT_CONFIG(xcb_glx_plugin)
         if (!context || !context->nativeInterface<QNativeInterface::QGLXContext>()) return;
         auto getDisplay = reinterpret_cast<GlxGetCurrentDisplayFn>(
@@ -1750,12 +1744,91 @@ struct RsWindow {
         current.reset();
         spareScene.reset();
         vao = 0;
-        bufferAgeTracker.invalidate();
-        bufferAgeSupported = false;
-        glxGetCurrentDisplay = nullptr;
-        glxGetCurrentDrawable = nullptr;
-        glxQueryDrawable = nullptr;
-        lastGlxDrawable = 0;
+        resetBufferAge();
+    }
+    GraphicsProgram &selectGraphicsProgram(size_t count, bool animated, bool shared) {
+        switch (count) {
+        case 1:
+            return animated ? animatedGraphicsSingle : graphicsSingle;
+        case 2:
+            return animated ? animatedGraphicsPair : graphicsPair;
+        default:
+            if (animated) return animatedGraphicsMulti;
+            return shared ? sharedGraphics : graphicsMulti;
+        }
+    }
+    void bindGraphicSlot(
+        Gl *gl,
+        const GraphicSlotLocations &s,
+        size_t slotIndex,
+        const RsGraphic &g,
+        const std::array<GLuint, 3> &textures,
+        GLuint pigmentTexture,
+        bool animated,
+        bool shared
+    ) {
+        if (!shared || slotIndex == 0) {
+            uniformRect(gl, s.bounds, g.artwork_bounds);
+            uniformRect(gl, s.plateBounds, g.plate_bounds);
+            gl->glUniform1f(s.borderWidth, g.border_width);
+            gl->glUniform1f(s.shadowRadius, g.shadow_radius);
+            gl->glUniform1f(s.shadowY, g.shadow_y);
+        }
+        uniformColor(gl, s.background, g.background);
+        uniformColor(gl, s.border, g.border);
+        uniformColor(gl, s.plate, g.plate);
+        uniformColor(gl, s.quiet, g.quiet);
+        if (!shared) {
+            uniformColor(gl, s.muted, g.muted);
+            gl->glUniform1i(s.hasArtwork, textures[0] != 0 ? 1 : 0);
+            gl->glUniform1f(s.artworkOpacity, g.artwork_opacity);
+        }
+        gl->glUniform1f(s.shadowAlpha, g.shadow_alpha);
+        gl->glUniform1f(s.weight, g.weight);
+        gl->glUniform1i(s.hasGradient, textures[1] != 0 ? 1 : 0);
+        if (animated) {
+            gl->glUniform1i(s.hasPigmentCurrents, g.has_pigment_currents ? 1 : 0);
+            gl->glUniform1i(s.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
+            gl->glActiveTexture(GL_TEXTURE7 + slotIndex);
+            gl->glBindTexture(GL_TEXTURE_2D, pigmentTexture);
+        }
+        gl->glUniform3ui(s.steps, g.origin, g.step_x, g.step_y);
+        gl->glActiveTexture(GL_TEXTURE0 + slotIndex * 2);
+        gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
+        gl->glActiveTexture(GL_TEXTURE0 + slotIndex * 2 + 1);
+        gl->glBindTexture(GL_TEXTURE_2D, textures[1]);
+    }
+    void drawHaloRing(
+        Gl *gl,
+        GraphicsProgram &prog,
+        size_t slotCount,
+        const PixelRect &haloRect,
+        const PixelRect &innerRect,
+        float logicalW,
+        float logicalH,
+        float physicalW,
+        float physicalH,
+        GLuint noiseTexture,
+        const std::array<GLuint, 3> &batchPigmentTextures,
+        bool animated
+    ) {
+        prog.shader->bind();
+        gl->glUniform2f(prog.viewport, logicalW, logicalH);
+        gl->glUniform2f(prog.physicalViewport, physicalW, physicalH);
+        uniformPixelRect(gl, prog.outerRect, haloRect);
+        uniformPixelRect(gl, prog.innerRect, innerRect.empty()
+            ? PixelRect{haloRect.x0, haloRect.y0, haloRect.x0, haloRect.y0}
+            : innerRect);
+        if (noiseTexture) {
+            gl->glActiveTexture(GL_TEXTURE6);
+            gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+        }
+        for (size_t i = 0; i < slotCount; ++i) {
+            bindGraphicSlot(
+                gl, prog.graphics[i], i, current->graphics[i],
+                current->graphicTextures[i], batchPigmentTextures[i], animated, false);
+        }
+        gl->glDrawArrays(GL_TRIANGLES, innerRect.empty() ? 6 : 0, innerRect.empty() ? 6 : 24);
     }
     bool paint(uint32_t bufferAge) {
         renderedNotifyPainted.store(false, std::memory_order_relaxed);
@@ -1899,10 +1972,6 @@ struct RsWindow {
                 const SlotRegions reg = computeSlotRegions(g, current->opaqueArtwork[0], renderSize, physical);
                 const PixelRect haloRect = reg.halo;
                 const PixelRect innerRect = reg.inner;
-                const float insideX = reg.insideX;
-                const float insideY = reg.insideY;
-                const float insideW = reg.insideW;
-                const float insideH = reg.insideH;
                 const auto drawBackground = [&](const PixelRect &outer, const PixelRect &inner, bool ring) {
                     if (animated) {
                         backgroundOnlyAnimated->bind();
@@ -1933,13 +2002,11 @@ struct RsWindow {
                         gl->glDrawArrays(GL_TRIANGLES, ring ? 0 : 6, ring ? 24 : 6);
                     }
                 };
-                // Region 1: outer pure background ring outside the decoration halo.
                 if (haloRect.empty()) {
                     drawBackground(fullRect, {0, 0, 0, 0}, false);
                 } else if (!haloRect.equals(fullRect)) {
                     drawBackground(fullRect, haloRect, true);
                 }
-                // Region 2: inner strictly-opaque artwork interior.
                 if (!innerRect.empty()) {
                     const InnerArtKey artKey{
                         physical.width(),
@@ -1949,10 +2016,10 @@ struct RsWindow {
                         innerRect,
                         uint32_t(textures[0]),
                         current->artworkGenerations[0],
-                        insideX,
-                        insideY,
-                        insideW,
-                        insideH,
+                        reg.insideX,
+                        reg.insideY,
+                        reg.insideW,
+                        reg.insideH,
                         g.weight,
                         g.has_pigment_currents ? g.pigment_currents.mirrored : false,
                     };
@@ -1972,7 +2039,7 @@ struct RsWindow {
                         gl->glUniform2f(artworkOnlyLoc.viewport, logicalW, logicalH);
                         gl->glUniform2f(artworkOnlyLoc.physicalViewport, physicalW, physicalH);
                         uniformPixelRect(gl, artworkOnlyLoc.outerRect, innerRect);
-                        gl->glUniform4f(artworkOnlyLoc.inside, insideX, insideY, insideW, insideH);
+                        gl->glUniform4f(artworkOnlyLoc.inside, reg.insideX, reg.insideY, reg.insideW, reg.insideH);
                         gl->glUniform1f(artworkOnlyLoc.weight, g.weight);
                         gl->glActiveTexture(GL_TEXTURE0);
                         gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
@@ -1983,45 +2050,11 @@ struct RsWindow {
                         cleanInnerArtKey = artKey;
                     }
                 }
-                // Region 3: thin decoration halo ring (shadow, plate, border, AA edges).
                 if (!haloRect.empty() && !innerRect.equals(haloRect)) {
-                    auto &prog = animated ? animatedGraphicsSingle : graphicsSingle;
-                    const auto &s = prog.graphics[0];
-                    prog.shader->bind();
-                    gl->glUniform2f(prog.viewport, logicalW, logicalH);
-                    gl->glUniform2f(prog.physicalViewport, physicalW, physicalH);
-                    uniformPixelRect(gl, prog.outerRect, haloRect);
-                    uniformPixelRect(gl, prog.innerRect, innerRect.empty()
-                        ? PixelRect{haloRect.x0, haloRect.y0, haloRect.x0, haloRect.y0}
-                        : innerRect);
-                    if (noiseTexture) {
-                        gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
-                    }
-                    uniformRect(gl, s.bounds, g.artwork_bounds);
-                    uniformRect(gl, s.plateBounds, g.plate_bounds);
-                    gl->glUniform1f(s.borderWidth, g.border_width);
-                    gl->glUniform1f(s.shadowRadius, g.shadow_radius);
-                    gl->glUniform1f(s.shadowY, g.shadow_y);
-                    uniformColor(gl, s.background, g.background);
-                    uniformColor(gl, s.border, g.border);
-                    uniformColor(gl, s.plate, g.plate);
-                    uniformColor(gl, s.quiet, g.quiet);
-                    uniformColor(gl, s.muted, g.muted);
-                    gl->glUniform1i(s.hasArtwork, textures[0] != 0 ? 1 : 0);
-                    gl->glUniform1f(s.artworkOpacity, g.artwork_opacity);
-                    gl->glUniform1f(s.shadowAlpha, g.shadow_alpha);
-                    gl->glUniform1f(s.weight, g.weight);
-                    gl->glUniform1i(s.hasGradient, textures[1] != 0 ? 1 : 0);
-                    if (animated) {
-                        gl->glUniform1i(s.hasPigmentCurrents, g.has_pigment_currents ? 1 : 0);
-                        gl->glUniform1i(s.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
-                        gl->glActiveTexture(GL_TEXTURE7);
-                        gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
-                    }
-                    gl->glUniform3ui(s.steps, g.origin, g.step_x, g.step_y);
-                    gl->glActiveTexture(GL_TEXTURE0); gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
-                    gl->glActiveTexture(GL_TEXTURE1); gl->glBindTexture(GL_TEXTURE_2D, textures[1]);
-                    gl->glDrawArrays(GL_TRIANGLES, innerRect.empty() ? 6 : 0, innerRect.empty() ? 6 : 24);
+                    drawHaloRing(
+                        gl, animated ? animatedGraphicsSingle : graphicsSingle, 1,
+                        haloRect, innerRect, logicalW, logicalH, physicalW, physicalH,
+                        noiseTexture, batchPigmentTextures, animated);
                 }
                 continue;
             }
@@ -2120,59 +2153,16 @@ struct RsWindow {
                     gl->glBindTexture(GL_TEXTURE_2D, tex1[0]);
                     gl->glDrawArrays(GL_TRIANGLES, 0, 6);
                 }
-                // Region 3: decoration halo ring using dedicated GRAPHIC_COUNT = 2 specialization.
                 if (!haloRect.empty() && !innerRect.equals(haloRect)) {
-                    auto &prog = animated ? animatedGraphicsPair : graphicsPair;
-                    prog.shader->bind();
-                    gl->glUniform2f(prog.viewport, logicalW, logicalH);
-                    gl->glUniform2f(prog.physicalViewport, physicalW, physicalH);
-                    uniformPixelRect(gl, prog.outerRect, haloRect);
-                    uniformPixelRect(gl, prog.innerRect, innerRect.empty()
-                        ? PixelRect{haloRect.x0, haloRect.y0, haloRect.x0, haloRect.y0}
-                        : innerRect);
-                    if (noiseTexture) {
-                        gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
-                    }
-                    for (size_t i = 0; i < 2; ++i) {
-                        const auto &s = prog.graphics[i];
-                        const auto &g = current->graphics[i];
-                        const auto &textures = current->graphicTextures[i];
-                        uniformRect(gl, s.bounds, g.artwork_bounds);
-                        uniformRect(gl, s.plateBounds, g.plate_bounds);
-                        gl->glUniform1f(s.borderWidth, g.border_width);
-                        gl->glUniform1f(s.shadowRadius, g.shadow_radius);
-                        gl->glUniform1f(s.shadowY, g.shadow_y);
-                        uniformColor(gl, s.background, g.background);
-                        uniformColor(gl, s.border, g.border);
-                        uniformColor(gl, s.plate, g.plate);
-                        uniformColor(gl, s.quiet, g.quiet);
-                        uniformColor(gl, s.muted, g.muted);
-                        gl->glUniform1i(s.hasArtwork, textures[0] != 0 ? 1 : 0);
-                        gl->glUniform1f(s.artworkOpacity, g.artwork_opacity);
-                        gl->glUniform1f(s.shadowAlpha, g.shadow_alpha);
-                        gl->glUniform1f(s.weight, g.weight);
-                        gl->glUniform1i(s.hasGradient, textures[1] != 0 ? 1 : 0);
-                        if (animated) {
-                            gl->glUniform1i(s.hasPigmentCurrents, g.has_pigment_currents ? 1 : 0);
-                            gl->glUniform1i(s.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
-                            gl->glActiveTexture(GL_TEXTURE7 + i);
-                            gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[i]);
-                        }
-                        gl->glUniform3ui(s.steps, g.origin, g.step_x, g.step_y);
-                        gl->glActiveTexture(GL_TEXTURE0 + i * 2); gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
-                        gl->glActiveTexture(GL_TEXTURE0 + i * 2 + 1); gl->glBindTexture(GL_TEXTURE_2D, textures[1]);
-                    }
-                    gl->glDrawArrays(GL_TRIANGLES, innerRect.empty() ? 6 : 0, innerRect.empty() ? 6 : 24);
+                    drawHaloRing(
+                        gl, animated ? animatedGraphicsPair : graphicsPair, 2,
+                        haloRect, innerRect, logicalW, logicalH, physicalW, physicalH,
+                        noiseTexture, batchPigmentTextures, animated);
                 }
                 continue;
             }
-            shared=shared && !animated && count==3;
-            const size_t slotCapacity = (count == 1) ? 1 : ((count == 2) ? 2 : 3);
-            auto &prog = (count == 1)
-                ? (animated ? animatedGraphicsSingle : graphicsSingle)
-                : ((count == 2)
-                    ? (animated ? animatedGraphicsPair : graphicsPair)
-                    : (animated ? animatedGraphicsMulti : (shared ? sharedGraphics : graphicsMulti)));
+            shared = shared && !animated && count == 3;
+            auto &prog = selectGraphicsProgram(count, animated, shared);
             prog.shader->bind();
             gl->glUniform2f(prog.viewport, logicalW, logicalH);
             gl->glUniform2f(prog.physicalViewport, physicalW, physicalH);
@@ -2181,41 +2171,13 @@ struct RsWindow {
                 gl->glUniform4f(prog.innerRect, 0.0f, 0.0f, 0.0f, 0.0f);
             }
             if (noiseTexture) {
-                gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D,noiseTexture);
+                gl->glActiveTexture(GL_TEXTURE6);
+                gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
             }
-            for (size_t i=0;i<slotCapacity;++i) {
-                const auto &s = prog.graphics[i];
-                if (i>=count) { gl->glUniform1f(s.weight, 0.0f); continue; }
-                const auto &g = current->graphics[batch+i];
-                const auto &textures = current->graphicTextures[batch+i];
-                if (!shared || i==0) {
-                    uniformRect(gl, s.bounds, g.artwork_bounds);
-                    uniformRect(gl, s.plateBounds, g.plate_bounds);
-                    gl->glUniform1f(s.borderWidth, g.border_width);
-                    gl->glUniform1f(s.shadowRadius, g.shadow_radius);
-                    gl->glUniform1f(s.shadowY, g.shadow_y);
-                }
-                uniformColor(gl, s.background, g.background);
-                uniformColor(gl, s.border, g.border);
-                uniformColor(gl, s.plate, g.plate);
-                uniformColor(gl, s.quiet, g.quiet);
-                if (!shared) {
-                    uniformColor(gl, s.muted, g.muted);
-                    gl->glUniform1i(s.hasArtwork, textures[0]!=0 ? 1 : 0);
-                    gl->glUniform1f(s.artworkOpacity, g.artwork_opacity);
-                }
-                gl->glUniform1f(s.shadowAlpha, g.shadow_alpha);
-                gl->glUniform1f(s.weight, g.weight);
-                gl->glUniform1i(s.hasGradient, textures[1]!=0 ? 1 : 0);
-                if (animated) {
-                    gl->glUniform1i(s.hasPigmentCurrents, g.has_pigment_currents ? 1 : 0);
-                    gl->glUniform1i(s.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
-                    gl->glActiveTexture(GL_TEXTURE7+i);
-                    gl->glBindTexture(GL_TEXTURE_2D,batchPigmentTextures[i]);
-                }
-                gl->glUniform3ui(s.steps, g.origin, g.step_x, g.step_y);
-                gl->glActiveTexture(GL_TEXTURE0+i*2); gl->glBindTexture(GL_TEXTURE_2D,textures[0]);
-                gl->glActiveTexture(GL_TEXTURE0+i*2+1); gl->glBindTexture(GL_TEXTURE_2D,textures[1]);
+            for (size_t i = 0; i < count; ++i) {
+                bindGraphicSlot(
+                    gl, prog.graphics[i], i, current->graphics[batch + i],
+                    current->graphicTextures[batch + i], batchPigmentTextures[i], animated, shared);
             }
             if (batch) {
                 gl->glEnable(GL_BLEND);

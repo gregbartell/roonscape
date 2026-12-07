@@ -167,12 +167,7 @@ impl CueMotion {
     }
 
     fn matches_presentation(&self, lyrics: &LyricPresentation, handoff: &LyricHandoff) -> bool {
-        self.source.timeline_signature == lyrics.timeline_signature
-            && self.source.current_index == lyrics.current_index
-            && self.source.preparing == lyrics.preparing
-            && self.target.current_index == handoff.target_index
-            && (Arc::ptr_eq(&self.source.timeline, &lyrics.timeline)
-                || self.source.timeline == lyrics.timeline)
+        self.target.current_index == handoff.target_index && same_lyric_base(&self.source, lyrics)
     }
 
     fn progress(&self) -> f64 {
@@ -378,6 +373,31 @@ impl LyricMotion {
         });
     }
 
+    fn sync_cue_motion(
+        &mut self,
+        lyrics: Option<&LyricPresentation>,
+        animations_enabled: bool,
+    ) {
+        let Some(incoming) = lyrics.filter(|_| animations_enabled) else {
+            self.cue_motion = None;
+            return;
+        };
+        let Some(handoff) = incoming.handoff.as_ref() else {
+            self.cue_motion = None;
+            return;
+        };
+        if let Some(existing) = &mut self.cue_motion
+            && existing.matches_presentation(incoming, handoff)
+        {
+            existing.elapsed = handoff.elapsed;
+            existing.duration = handoff.duration;
+            return;
+        }
+        let id = self.next_motion_id;
+        self.next_motion_id += 1;
+        self.cue_motion = CueMotion::from_presentation(id, incoming);
+    }
+
     pub(crate) fn update(
         &mut self,
         revision: u64,
@@ -387,7 +407,6 @@ impl LyricMotion {
     ) {
         let revision_changed = revision != self.revision;
         let external_seek = revision_changed && self.timing_discontinuity;
-        // Fast path: steady-state or ongoing cue handoff on unchanged base lyrics.
         if !external_seek {
             match (self.semantic.as_ref(), lyrics) {
                 (None, None) => {
@@ -406,27 +425,12 @@ impl LyricMotion {
                             .is_some_and(|displayed| same_lyric_base(displayed, incoming)) =>
                 {
                     self.revision = revision;
+                    self.sync_cue_motion(Some(incoming), animations_enabled);
                     if animations_enabled {
-                        if let Some(handoff) = &incoming.handoff {
-                            if let Some(existing) = &mut self.cue_motion
-                                && existing.matches_presentation(incoming, handoff)
-                            {
-                                existing.elapsed = handoff.elapsed;
-                                existing.duration = handoff.duration;
-                                self.cause = existing.cause;
-                                return;
-                            }
-                            let id = self.next_motion_id;
-                            self.next_motion_id += 1;
-                            self.cue_motion = CueMotion::from_presentation(id, incoming);
-                            if let Some(motion) = &self.cue_motion {
-                                self.cause = motion.cause;
-                            }
-                        } else {
-                            self.cue_motion = None;
+                        if let Some(motion) = &self.cue_motion {
+                            self.cause = motion.cause;
                         }
                     } else {
-                        self.cue_motion = None;
                         self.composition = ScalarMotion::settled(1.0);
                     }
                     return;
@@ -435,19 +439,7 @@ impl LyricMotion {
             }
         }
         let mut next = lyrics.cloned();
-        self.cue_motion = lyrics.filter(|_| animations_enabled).and_then(|incoming| {
-            let handoff = incoming.handoff.as_ref()?;
-            if let Some(mut existing) = self.cue_motion.take()
-                && existing.matches_presentation(incoming, handoff)
-            {
-                existing.elapsed = handoff.elapsed;
-                existing.duration = handoff.duration;
-                return Some(existing);
-            }
-            let id = self.next_motion_id;
-            self.next_motion_id += 1;
-            CueMotion::from_presentation(id, incoming)
-        });
+        self.sync_cue_motion(lyrics, animations_enabled);
         if let Some(next) = &mut next {
             next.handoff = None;
         }

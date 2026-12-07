@@ -110,8 +110,6 @@ public:
         writeIndex = 0;
     }
 
-    size_t historyLength() const { return historyLen; }
-
     bool canSkipInnerArt(
         uint32_t bufferAge,
         const InnerArtKey &currentKey,

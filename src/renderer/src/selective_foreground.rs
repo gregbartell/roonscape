@@ -5,7 +5,7 @@ use roonscape_renderer::{
     Presentation, PresentationPalette, StatusIndicator, StatusIndicatorEmphasis,
 };
 
-use crate::qt_window::{Color, Field, Rect, Scene, Sprite};
+use crate::qt_window::{Color, Field, Rect, Scene, Sprite, Texture};
 
 use super::{PHASE, phase};
 
@@ -382,37 +382,15 @@ fn field_rgb(
 }
 
 fn sprite_snapshot_matches(a: &Sprite<'_>, b: &Sprite<'_>) -> bool {
-    let rect_eq = |r1: Rect, r2: Rect| {
-        r1.x == r2.x && r1.y == r2.y && r1.width == r2.width && r1.height == r2.height
-    };
-    let color_eq = |c1: Color, c2: Color| {
-        c1.red == c2.red && c1.green == c2.green && c1.blue == c2.blue && c1.alpha == c2.alpha
-    };
-    let tex_eq = |t1: &Option<crate::qt_window::Texture<'_>>,
-                  t2: &Option<crate::qt_window::Texture<'_>>| {
-        t1.as_ref().map(|t| t.identity()) == t2.as_ref().map(|t| t.identity())
-    };
-    let tiles_eq = match (&a.tiles, &b.tiles) {
-        (None, None) => true,
-        (Some(ta), Some(tb)) => Arc::ptr_eq(ta, tb),
-        _ => false,
-    };
-    let (ga, gb) = (&a.geometry, &b.geometry);
-    rect_eq(ga.bounds, gb.bounds)
-        && rect_eq(ga.uv, gb.uv)
-        && rect_eq(ga.clip, gb.clip)
-        && color_eq(ga.color, gb.color)
-        && color_eq(ga.secondary, gb.secondary)
-        && ga.radius == gb.radius
-        && ga.angle == gb.angle
-        && ga.fade_top == gb.fade_top
-        && ga.fade_top_origin == gb.fade_top_origin
-        && ga.fade_bottom == gb.fade_bottom
-        && ga.dimming == gb.dimming
-        && ga.kind == gb.kind
-        && tex_eq(&a.texture, &b.texture)
-        && tex_eq(&a.foreground, &b.foreground)
-        && tiles_eq
+    a.geometry == b.geometry
+        && a.texture.as_ref().map(Texture::identity) == b.texture.as_ref().map(Texture::identity)
+        && a.foreground.as_ref().map(Texture::identity)
+            == b.foreground.as_ref().map(Texture::identity)
+        && match (&a.tiles, &b.tiles) {
+            (None, None) => true,
+            (Some(ta), Some(tb)) => Arc::ptr_eq(ta, tb),
+            _ => false,
+        }
 }
 
 fn mix_rect(a: Rect, b: Rect, amount: f32) -> Rect {

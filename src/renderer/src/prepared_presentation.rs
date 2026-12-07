@@ -445,36 +445,37 @@ impl<'window> GradientCache<'window> {
         }
     }
 
+    fn take_cached(
+        entries: &mut VecDeque<PreparedGradient<'window>>,
+        palette: PresentationPalette,
+        physical: Viewport,
+    ) -> Option<Texture<'window>> {
+        let index = entries
+            .iter()
+            .position(|previous| previous.palette == palette && previous.viewport == physical)?;
+        let previous = entries.remove(index).unwrap();
+        let texture = previous.texture.clone();
+        entries.push_back(previous);
+        Some(texture)
+    }
+
     fn get_or_upload(
         &self,
         palette: PresentationPalette,
         physical: Viewport,
     ) -> Result<Texture<'window>, String> {
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(index) = entries
-            .iter()
-            .position(|previous| previous.palette == palette && previous.viewport == physical)
         {
-            let previous = entries.remove(index).unwrap();
-            let texture = previous.texture.clone();
-            entries.push_back(previous);
-            return Ok(texture);
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(texture) = Self::take_cached(&mut entries, palette, physical) {
+                return Ok(texture);
+            }
         }
-        drop(entries);
         let lookup = NowPlayingGradientLookup::new(palette, physical);
         let texture = self.uploader.lookup(&lookup.colors)?;
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(index) = entries
-            .iter()
-            .position(|previous| previous.palette == palette && previous.viewport == physical)
-        {
-            let previous = entries.remove(index).unwrap();
-            let existing = previous.texture.clone();
-            entries.push_back(previous);
+        if let Some(existing) = Self::take_cached(&mut entries, palette, physical) {
             return Ok(existing);
         }
-        // Keep palette reuse independent of metadata churn. Each
-        // fixed-size lookup occupies about one MiB on the device.
         if entries.len() >= 4 {
             entries.pop_front();
         }
@@ -527,14 +528,17 @@ impl<'window> PresentationPreparation<'window> {
         })
     }
 
+    fn physical_viewport(&self, viewport: Viewport) -> Viewport {
+        Viewport::new(
+            (viewport.width_px as f64 * self.scale).round() as u32,
+            (viewport.height_px as f64 * self.scale).round() as u32,
+        )
+    }
+
     #[allow(dead_code)]
     pub fn configure_artwork_cap(&mut self, enabled: bool, viewport: Viewport) {
         self.cap_artwork = enabled;
-        let physical = Viewport::new(
-            (viewport.width_px as f64 * self.scale).round() as u32,
-            (viewport.height_px as f64 * self.scale).round() as u32,
-        );
-        self.max_artwork_dim = artwork_decode_cap(physical, enabled);
+        self.max_artwork_dim = artwork_decode_cap(self.physical_viewport(viewport), enabled);
     }
 
     pub fn prepare_arriving_artwork(&mut self, artwork: ArtworkReference, repository: &Path) {
@@ -579,10 +583,7 @@ impl<'window> PresentationPreparation<'window> {
         strict_artwork: bool,
         eager_static_gradient: bool,
     ) -> Result<PreparedPresentation<'window>, String> {
-        let physical = Viewport::new(
-            (viewport.width_px as f64 * self.scale).round() as u32,
-            (viewport.height_px as f64 * self.scale).round() as u32,
-        );
+        let physical = self.physical_viewport(viewport);
         let max_dim = artwork_decode_cap(physical, self.cap_artwork && !strict_artwork);
         self.max_artwork_dim = max_dim;
         let previous_art = self.recent.iter().rev().find(|previous| {

@@ -12,6 +12,7 @@ use crate::prepared_presentation::{
 };
 use crate::qt_window::{Color, Field, Rect, Scene, Sprite, SpriteGeometry, SpriteKind, Texture};
 
+#[derive(Clone, Copy)]
 pub(crate) enum ForegroundTiming<'a> {
     Progress {
         fraction: f64,
@@ -233,32 +234,19 @@ fn now_playing<'window>(
     let timing_height = layout.timing_height_px() as f32;
     let timing_y = identity_y - layout.footer_gap_px as f32 - timing_height + timing_offset;
     let opacity = frame.opacity * frame.timing_opacity;
-    let timing_display = match &frame.timing_override {
-        Some(ForegroundTiming::Progress {
-            fraction,
-            elapsed,
-            remaining,
-        }) => ForegroundTiming::Progress {
-            fraction: *fraction,
-            elapsed,
-            remaining,
-        },
-        Some(ForegroundTiming::Activity(activity)) => ForegroundTiming::Activity(activity),
-        Some(ForegroundTiming::Quiet) => ForegroundTiming::Quiet,
-        None => {
-            if let Some(progress) = &presentation.progress {
-                ForegroundTiming::Progress {
-                    fraction: progress.fraction,
-                    elapsed: &progress.elapsed,
-                    remaining: &progress.remaining,
-                }
-            } else if let Some(activity) = &presentation.activity {
-                ForegroundTiming::Activity(activity)
-            } else {
-                ForegroundTiming::Quiet
+    let timing_display = frame.timing_override.unwrap_or_else(|| {
+        if let Some(progress) = &presentation.progress {
+            ForegroundTiming::Progress {
+                fraction: progress.fraction,
+                elapsed: &progress.elapsed,
+                remaining: &progress.remaining,
             }
+        } else if let Some(activity) = &presentation.activity {
+            ForegroundTiming::Activity(activity)
+        } else {
+            ForegroundTiming::Quiet
         }
-    };
+    });
     if let ForegroundTiming::Progress {
         fraction,
         elapsed,
@@ -631,17 +619,19 @@ fn draw_reel<'window>(
     if opacity <= 0.0 || clip.height <= 0.0 {
         return;
     }
-    let mut y = 0.0f64;
-    let mut anchor = 0.0f64;
-    for cue in &frame.cues {
-        let prepared = if cue.text.trim().is_empty() {
+    let prepared_cue = |cue: &crate::lyric_motion::LyricCueFrame, blank: bool| {
+        if blank {
             Some(&reel.blank)
         } else {
             usize::try_from(cue.index)
                 .ok()
                 .and_then(|index| reel.cues.get(&index))
-        };
-        let Some(prepared) = prepared else {
+        }
+    };
+    let mut y = 0.0f64;
+    let mut anchor = 0.0f64;
+    for cue in &frame.cues {
+        let Some(prepared) = prepared_cue(cue, cue.text.trim().is_empty()) else {
             continue;
         };
         let top = y;
@@ -657,14 +647,7 @@ fn draw_reel<'window>(
     let mut y = 0.0f64;
     for cue in &frame.cues {
         let blank = cue.text.trim().is_empty();
-        let prepared = if blank {
-            Some(&reel.blank)
-        } else {
-            usize::try_from(cue.index)
-                .ok()
-                .and_then(|index| reel.cues.get(&index))
-        };
-        let Some(prepared) = prepared else {
+        let Some(prepared) = prepared_cue(cue, blank) else {
             continue;
         };
         let top = y;

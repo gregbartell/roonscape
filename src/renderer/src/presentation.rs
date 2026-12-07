@@ -1533,15 +1533,22 @@ fn status_indicator_for_availability(availability: RoonAvailability) -> StatusIn
 }
 
 struct CachedProgressStrings {
-    elapsed_seconds: u64,
+    elapsed_seconds: Option<u64>,
     elapsed: String,
-    remaining_seconds: u64,
+    remaining_seconds: Option<u64>,
     remaining: String,
 }
 
 thread_local! {
-    static PROGRESS_STRINGS: std::cell::RefCell<Option<CachedProgressStrings>> =
-        const { std::cell::RefCell::new(None) };
+    static PROGRESS_STRINGS: std::cell::RefCell<CachedProgressStrings> =
+        const {
+            std::cell::RefCell::new(CachedProgressStrings {
+                elapsed_seconds: None,
+                elapsed: String::new(),
+                remaining_seconds: None,
+                remaining: String::new(),
+            })
+        };
 }
 
 fn presentation_progress(position_seconds: f64, duration_seconds: f64) -> PresentationProgress {
@@ -1551,26 +1558,9 @@ fn presentation_progress(position_seconds: f64, duration_seconds: f64) -> Presen
     let elapsed_seconds = position_seconds.round() as u64;
     let remaining_seconds = remaining.round() as u64;
     let (elapsed, remaining) = PROGRESS_STRINGS.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let cache = slot.get_or_insert_with(|| {
-            let mut elapsed = String::with_capacity(8);
-            let _ = write!(elapsed, "{}:{:02}", elapsed_seconds / 60, elapsed_seconds % 60);
-            let mut remaining = String::with_capacity(11);
-            let _ = write!(
-                remaining,
-                "−{}:{:02}",
-                remaining_seconds / 60,
-                remaining_seconds % 60
-            );
-            CachedProgressStrings {
-                elapsed_seconds,
-                elapsed,
-                remaining_seconds,
-                remaining,
-            }
-        });
-        if cache.elapsed_seconds != elapsed_seconds {
-            cache.elapsed_seconds = elapsed_seconds;
+        let mut cache = cell.borrow_mut();
+        if cache.elapsed_seconds != Some(elapsed_seconds) {
+            cache.elapsed_seconds = Some(elapsed_seconds);
             cache.elapsed.clear();
             let _ = write!(
                 cache.elapsed,
@@ -1579,8 +1569,8 @@ fn presentation_progress(position_seconds: f64, duration_seconds: f64) -> Presen
                 elapsed_seconds % 60
             );
         }
-        if cache.remaining_seconds != remaining_seconds {
-            cache.remaining_seconds = remaining_seconds;
+        if cache.remaining_seconds != Some(remaining_seconds) {
+            cache.remaining_seconds = Some(remaining_seconds);
             cache.remaining.clear();
             let _ = write!(
                 cache.remaining,
