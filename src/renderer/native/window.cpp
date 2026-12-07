@@ -749,9 +749,11 @@ struct RsWindow {
     bool sharedAnimationActive = false;
     bool sharedCapturePending = false;
     bool sharedSurfaceInvalidated = false;
+    bool sharedScreenChanged = false;
     bool sharedSurfaceTeardown = false;
     bool sharedSurfaceTeardownAck = false;
     bool sharedStopping = false;
+    bool sharedQuitRequested = false;
     bool sharedRenderExited = false;
     GraphicsProgram graphicsSingle, graphicsPair, graphicsMulti, sharedGraphics;
     GraphicsProgram animatedGraphicsSingle, animatedGraphicsPair, animatedGraphicsMulti;
@@ -825,6 +827,10 @@ struct RsWindow {
         window->onResize = [this] { handleResize(); };
         window->onSurfaceAboutToBeDestroyed = [this] { handleSurfaceAboutToBeDestroyed(); };
         QObject::connect(window.get(),&QWindow::screenChanged,window.get(),[this] {
+            {
+                std::lock_guard lock(renderMutex);
+                sharedScreenChanged = true;
+            }
             pushGuiSnapshot(false, true);
             scheduleGuiUpdate();
         });
@@ -948,6 +954,22 @@ struct RsWindow {
             return sharedSurfaceTeardownAck || sharedRenderExited;
         });
     }
+    void requestQuit() {
+        bool postNow = false;
+        {
+            std::lock_guard lock(renderMutex);
+            if (sharedQuitRequested) return;
+            sharedQuitRequested = true;
+            sharedStopping = true;
+            postNow = sharedRenderExited;
+        }
+        renderCond.notify_one();
+        if (postNow && window) {
+            QMetaObject::invokeMethod(window.get(), [this] {
+                application->quit();
+            }, Qt::QueuedConnection);
+        }
+    }
     void stopRenderThread() {
         if (!renderThread) return;
         {
@@ -961,8 +983,16 @@ struct RsWindow {
     void renderLoop() {
         bool glInitialized = false;
         bool glCurrent = false;
+        bool nonVsyncPacing = false;
+        bool paceNextAnimated = false;
         int consecutiveFastSwaps = 0;
         int64_t nextAnimatedMicros = 0;
+        const auto resetPacing = [&] {
+            nonVsyncPacing = false;
+            consecutiveFastSwaps = 0;
+            paceNextAnimated = false;
+            nextAnimatedMicros = 0;
+        };
         const auto teardownGl = [&] {
             if (!renderContext) {
                 glCurrent = false;
@@ -1002,7 +1032,7 @@ struct RsWindow {
                     }
                     if (sharedExposed && sharedAnimationActive) {
                         const int64_t now = rs_clock_micros();
-                        if (consecutiveFastSwaps >= 5 && nextAnimatedMicros > now) {
+                        if ((nonVsyncPacing || paceNextAnimated) && nextAnimatedMicros > now) {
                             renderCond.wait_for(
                                 lock,
                                 std::chrono::microseconds(nextAnimatedMicros - now),
@@ -1013,10 +1043,12 @@ struct RsWindow {
                                 });
                             continue;
                         }
+                        paceNextAnimated = false;
                         animatedFrame = true;
                         break;
                     }
                     consecutiveFastSwaps = 0;
+                    paceNextAnimated = false;
                     nextAnimatedMicros = 0;
                     renderCond.wait(lock, [this] {
                         return sharedStopping || sharedSurfaceTeardown
@@ -1036,10 +1068,15 @@ struct RsWindow {
                         invalidateSurface = true;
                         sharedSurfaceInvalidated = false;
                     }
+                    if (sharedScreenChanged) {
+                        sharedScreenChanged = false;
+                        resetPacing();
+                    }
                 }
             }
             if (doTeardown) {
                 teardownGl();
+                resetPacing();
                 {
                     std::lock_guard lock(renderMutex);
                     sharedSurfaceTeardown = false;
@@ -1074,7 +1111,7 @@ struct RsWindow {
                 if (!renderContext->makeCurrent(window.get())) {
                     glCurrent = false;
                     bufferAgeTracker.invalidate();
-                    consecutiveFastSwaps = 5;
+                    paceNextAnimated = true;
                     nextAnimatedMicros = beginMicros + refreshMicros;
                     continue;
                 }
@@ -1096,7 +1133,7 @@ struct RsWindow {
                 break;
             }
             if (!shouldSwap) {
-                consecutiveFastSwaps = 5;
+                paceNextAnimated = true;
                 nextAnimatedMicros = beginMicros + refreshMicros;
                 submissionFrame = 0;
                 submissionScene = 0;
@@ -1116,10 +1153,14 @@ struct RsWindow {
                 }, Qt::QueuedConnection);
             }
             const int64_t elapsedMicros = endMicros - beginMicros;
-            if (animatedFrame) {
+            if (nonVsyncPacing) {
+                nextAnimatedMicros = beginMicros + refreshMicros;
+            } else if (animatedFrame) {
                 if (elapsedMicros < refreshMicros / 2) {
-                    if (consecutiveFastSwaps < 10) ++consecutiveFastSwaps;
-                    nextAnimatedMicros = beginMicros + refreshMicros;
+                    if (++consecutiveFastSwaps >= 5) {
+                        nonVsyncPacing = true;
+                        nextAnimatedMicros = beginMicros + refreshMicros;
+                    }
                 } else {
                     consecutiveFastSwaps = 0;
                     nextAnimatedMicros = 0;
@@ -1131,11 +1172,18 @@ struct RsWindow {
         }
         teardownGl();
         renderContext.reset();
+        bool shouldQuit = false;
         {
             std::lock_guard lock(renderMutex);
             sharedRenderExited = true;
+            shouldQuit = sharedQuitRequested;
         }
         teardownCond.notify_all();
+        if (shouldQuit && window) {
+            QMetaObject::invokeMethod(window.get(), [this] {
+                application->quit();
+            }, Qt::QueuedConnection);
+        }
     }
     void fail(const char *message) {
         const QByteArray detail(message);
@@ -2278,7 +2326,7 @@ void rs_window_callbacks(RsWindow *window,RsCallbacks callbacks) {
 }
 void rs_window_delete(RsWindow *window) { delete window; }
 void rs_window_quit(RsWindow *window) {
-    QMetaObject::invokeMethod(window->window.get(),[window] { window->application->quit(); },Qt::QueuedConnection);
+    window->requestQuit();
 }
 void rs_window_wake(RsWindow *window) {
     QMetaObject::invokeMethod(window->window.get(),[window] { window->scheduleGuiUpdate(); },Qt::QueuedConnection);

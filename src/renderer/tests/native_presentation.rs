@@ -30,7 +30,9 @@ mod text_preparation;
 use gtk::prelude::*;
 use native_view::NativeView;
 use prepared_presentation::{PreparedContent, PreparedPresentation, PresentationPreparation};
-use qt_window::{PigmentCurrentsFrame, Rect, Scene, SpriteKind, Window};
+use qt_window::{
+    PaintedFrame, PigmentCurrentsFrame, Rect, RenderFrame, Scene, SpriteKind, Window, WindowEvents,
+};
 use roonscape_renderer::{
     LayoutFlip, LayoutOffset, NowPlayingTitleFace, Presentation, PresentationBehavior,
     PresentationPalette, Rgb, StatusIndicatorSymbol, TypographySelection, Viewport,
@@ -3930,6 +3932,113 @@ fn oversized_metadata_preserves_native_geometry(
     }
 }
 
+fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
+    const RESUME_EVENT: i32 = 1;
+
+    enum Phase {
+        Warmup,
+        Idle,
+        Resumed,
+        FinalInFlight,
+    }
+
+    struct Probe {
+        phase: Phase,
+        warmup_paints: usize,
+        resumed_times: Vec<i64>,
+        refresh_millihertz: u32,
+        final_serial: Option<u64>,
+        final_painted: bool,
+    }
+
+    impl WindowEvents for Probe {
+        fn render(&mut self, frame: &RenderFrame<'_>) {
+            self.refresh_millihertz = frame.rate;
+            match self.phase {
+                Phase::Warmup | Phase::Resumed => {
+                    frame.submit_with_notify(&Scene::default(), true);
+                }
+                Phase::Idle => {}
+                Phase::FinalInFlight => {
+                    if self.final_serial.is_none() {
+                        let serial = frame.submit_with_notify(&Scene::default(), true);
+                        self.final_serial = Some(serial);
+                        // Request quit while this submitted scene is still in
+                        // flight; swapBuffers() and its painted callback must
+                        // still complete before the GUI event loop exits.
+                        frame.quit();
+                    }
+                }
+            }
+        }
+
+        fn update(&mut self, _window: &Window, _now: i64, _viewport: Viewport, rate: u32) {
+            self.refresh_millihertz = rate;
+        }
+
+        fn input(&mut self, window: &Window, event: i32) {
+            if event == RESUME_EVENT {
+                self.phase = Phase::Resumed;
+                window.animate(true);
+                window.wake();
+            }
+        }
+
+        fn painted(&mut self, window: &Window, frame: PaintedFrame) {
+            match self.phase {
+                Phase::Warmup => {
+                    self.warmup_paints += 1;
+                    if self.warmup_paints >= 8 {
+                        self.phase = Phase::Idle;
+                        window.animate(false);
+                        window.timer_once(Duration::from_millis(80), RESUME_EVENT);
+                    }
+                }
+                Phase::Idle => {}
+                Phase::Resumed => {
+                    self.resumed_times.push(frame.time_micros);
+                    if self.resumed_times.len() >= 6 {
+                        self.phase = Phase::FinalInFlight;
+                        window.animate(false);
+                        window.wake();
+                    }
+                }
+                Phase::FinalInFlight => {
+                    if Some(frame.scene) == self.final_serial {
+                        self.final_painted = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut probe = Probe {
+        phase: Phase::Warmup,
+        warmup_paints: 0,
+        resumed_times: Vec::new(),
+        refresh_millihertz: 60_000,
+        final_serial: None,
+        final_painted: false,
+    };
+    window.animate(true);
+    window.wake();
+    window.run(&mut probe).unwrap();
+
+    assert!(probe.resumed_times.len() >= 6);
+    let refresh_micros = (1_000_000_000i64 / i64::from(probe.refresh_millihertz.max(1000))).max(1);
+    let resumed_span = probe.resumed_times[5] - probe.resumed_times[0];
+    assert!(
+        resumed_span >= refresh_micros * 3,
+        "resumed animation after idle burst 6 frames in {resumed_span} us (refresh {refresh_micros} us): {:?}",
+        probe.resumed_times
+    );
+    assert!(
+        probe.final_painted,
+        "window.quit() exited before delivering painted callback for in-flight scene {:?}",
+        probe.final_serial
+    );
+}
+
 fn main() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -4027,4 +4136,5 @@ fn main() {
             .iter()
             .any(|(symbol, _)| *symbol == StatusIndicatorSymbol::Starting)
     );
+    render_loop_paces_after_idle_and_drains_painted_on_quit(&window);
 }
