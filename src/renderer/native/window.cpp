@@ -78,7 +78,8 @@ class UploadWorker {
     std::mutex fenceMutex;
     std::deque<FenceEntry> fenceRing;
     uint64_t signaledEpoch = 0;
-    static constexpr size_t poolLimit = 128 * 1024 * 1024;
+    static constexpr size_t poolLimit = 4 * 1024 * 1024;
+    static constexpr size_t maxPooledTextureBytes = 1024 * 1024;
 public:
     explicit UploadWorker(QOpenGLContext *share) : surface(new QOffscreenSurface) {
         if (!share) throw std::runtime_error("No shared OpenGL context");
@@ -241,10 +242,12 @@ public:
                 gl->glDeleteSync(ready);
             }
             const size_t bytes = textureStorageBytes(width, height, format, mipmap);
-            if (retiredBytes+bytes <= poolLimit) {
-                retired.push_back({id,width,height,format,mipmap});
+            if (bytes <= maxPooledTextureBytes && retiredBytes + bytes <= poolLimit) {
+                retired.push_back({id, width, height, format, mipmap});
                 retiredBytes += bytes;
-            } else gl->glDeleteTextures(1,&id);
+            } else {
+                gl->glDeleteTextures(1, &id);
+            }
         });
     }
 };
@@ -1049,7 +1052,7 @@ struct RsWindow {
                 texture->ready = nullptr;
             }
         }
-        const int fboHeight = std::min(physical.height(), 360);
+        const int fboHeight = std::min(physical.height(), 216);
         const int fboWidth = std::max(1, std::min(physical.width(),
             int(std::lround(double(physical.width()) * double(fboHeight) / double(physical.height())))));
         const float logicalAspect = float(renderSize.width()) / float(renderSize.height());
@@ -1101,11 +1104,17 @@ struct RsWindow {
                     continue;
                 }
                 PigmentFbo *victim = nullptr;
+                PigmentFbo *unused = nullptr;
                 for (auto &entry : pigmentFbos) {
                     if (entry.lastUsed == pigmentCacheTick) continue;
-                    if (!entry.valid) { victim = &entry; break; }
-                    if (!victim || entry.lastUsed < victim->lastUsed) victim = &entry;
+                    if (entry.fbo != 0) {
+                        if (!entry.valid) { victim = &entry; break; }
+                        if (!victim || entry.lastUsed < victim->lastUsed) victim = &entry;
+                    } else if (!unused) {
+                        unused = &entry;
+                    }
                 }
+                if (!victim) victim = unused;
                 if (!savedFbo) {
                     gl->glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDrawFbo);
                     gl->glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFbo);

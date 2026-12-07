@@ -258,14 +258,16 @@ fn pigment_currents_fallbacks(preparation: &mut PresentationPreparation<'_>, rep
             .unwrap()
     };
     let playing = prepare("playing");
+    assert!(
+        playing.gradient.is_none(),
+        "Pigment Currents presentations should skip eager static gradient LUT uploads"
+    );
     let mut static_fixture =
         NativeView::new(playing.clone(), 1, PresentationBehavior::StaticFixture);
     let mut reduced = dynamic_view(playing, 1);
-    assert!(
-        reduced.render(ms(0), true).graphics[0]
-            .pigment_currents
-            .is_some()
-    );
+    let animated_scene = reduced.render(ms(0), true);
+    assert!(animated_scene.graphics[0].pigment_currents.is_some());
+    assert!(animated_scene.graphics[0].gradient.is_none());
     for scene in [
         static_fixture.render(ms(0), true),
         reduced.render(ms(225), false),
@@ -273,6 +275,11 @@ fn pigment_currents_fallbacks(preparation: &mut PresentationPreparation<'_>, rep
         assert!(scene.graphics[0].pigment_currents.is_none());
         assert!(scene.graphics[0].gradient.is_some());
     }
+    let missing = prepare("missing-artwork");
+    assert!(
+        missing.gradient.is_some(),
+        "Static fallback without usable artwork must eagerly prepare the static gradient LUT"
+    );
 
     for name in [
         "missing-artwork",
@@ -297,6 +304,11 @@ fn pigment_currents_fallbacks(preparation: &mut PresentationPreparation<'_>, rep
     let first = pigment_frame(&starting.render(ms(0), true));
     let later = pigment_frame(&starting.render(ms(1_000), true));
     assert!(later.seconds > first.seconds && later.live > 0.9);
+
+    let eager_static = preparation
+        .prepare_with_static_gradient(&fixture("playing"), viewport, repository, true, true)
+        .unwrap();
+    assert!(eager_static.gradient.is_some());
 }
 
 fn layout_flip_fades_the_whole_foreground(
@@ -1976,14 +1988,15 @@ fn gradient_reuse_survives_content_changes(
     let first = preparation
         .prepare(&playing, viewport, repository, true)
         .unwrap();
-    let original = first.gradient.as_ref().unwrap().identity();
+    assert!(first.gradient.is_none());
+    let original = first.static_gradient().unwrap().identity();
     let mut light = fixture("light-artwork");
     for index in 0..5 {
         if let Presentation::NowPlaying(value) = &mut light {
             value.title = Some(format!("Updated title {index}"));
         }
         let next = preparation
-            .prepare(&light, viewport, repository, true)
+            .prepare_with_static_gradient(&light, viewport, repository, true, true)
             .unwrap();
         assert_ne!(next.gradient.as_ref().unwrap().identity(), original);
     }
@@ -1991,7 +2004,7 @@ fn gradient_reuse_survives_content_changes(
         .prepare(&playing, viewport, repository, true)
         .unwrap();
     assert_eq!(
-        returned.gradient.as_ref().unwrap().identity(),
+        returned.static_gradient().unwrap().identity(),
         original,
         "content changes must not evict an otherwise reusable palette gradient"
     );

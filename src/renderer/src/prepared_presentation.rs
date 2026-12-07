@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gtk::cairo;
 use roonscape_renderer::{
@@ -293,6 +293,9 @@ pub(crate) struct PreparedPresentation<'window> {
     pub artwork: Option<Texture<'window>>,
     pub artwork_dimensions: Option<ArtworkDimensions>,
     pub gradient: Option<Texture<'window>>,
+    lazy_gradient: Arc<OnceLock<Option<Texture<'window>>>>,
+    gradient_cache: Arc<GradientCache<'window>>,
+    physical_viewport: Viewport,
     pub gradient_steps: [u32; 3],
     pub noise: Texture<'window>,
     pub content: PreparedContent<'window>,
@@ -301,6 +304,22 @@ pub(crate) struct PreparedPresentation<'window> {
 }
 
 impl<'window> PreparedPresentation<'window> {
+    pub fn static_gradient(&self) -> Option<Texture<'window>> {
+        if !matches!(self.presentation, Presentation::NowPlaying(_)) {
+            return None;
+        }
+        if let Some(texture) = &self.gradient {
+            return Some(texture.clone());
+        }
+        self.lazy_gradient
+            .get_or_init(|| {
+                self.gradient_cache
+                    .get_or_upload(self.palette, self.physical_viewport)
+                    .ok()
+            })
+            .clone()
+    }
+
     pub fn graphic(
         &self,
         layout: Option<&NowPlayingLayout>,
@@ -365,9 +384,14 @@ impl<'window> PreparedPresentation<'window> {
             geometry.shadow_y = layout.artwork_shadow_offset_px as f32;
             geometry.shadow_alpha = 0.38;
         }
+        let gradient = if pigment_currents.is_some() {
+            None
+        } else {
+            self.static_gradient()
+        };
         Graphic {
             artwork: self.artwork.clone(),
-            gradient: self.gradient.clone(),
+            gradient,
             noise: Some(self.noise.clone()),
             geometry,
             pigment_currents,
@@ -389,6 +413,61 @@ struct PreparedGradient<'window> {
     texture: Texture<'window>,
 }
 
+struct GradientCache<'window> {
+    uploader: Uploader<'window>,
+    entries: Mutex<VecDeque<PreparedGradient<'window>>>,
+}
+
+impl<'window> GradientCache<'window> {
+    fn new(uploader: Uploader<'window>) -> Self {
+        Self {
+            uploader,
+            entries: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn get_or_upload(
+        &self,
+        palette: PresentationPalette,
+        physical: Viewport,
+    ) -> Result<Texture<'window>, String> {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = entries
+            .iter()
+            .position(|previous| previous.palette == palette && previous.viewport == physical)
+        {
+            let previous = entries.remove(index).unwrap();
+            let texture = previous.texture.clone();
+            entries.push_back(previous);
+            return Ok(texture);
+        }
+        drop(entries);
+        let lookup = NowPlayingGradientLookup::new(palette, physical);
+        let texture = self.uploader.lookup(&lookup.colors)?;
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = entries
+            .iter()
+            .position(|previous| previous.palette == palette && previous.viewport == physical)
+        {
+            let previous = entries.remove(index).unwrap();
+            let existing = previous.texture.clone();
+            entries.push_back(previous);
+            return Ok(existing);
+        }
+        // Keep palette reuse independent of metadata churn. Each
+        // fixed-size lookup occupies about one MiB on the device.
+        if entries.len() >= 4 {
+            entries.pop_front();
+        }
+        entries.push_back(PreparedGradient {
+            palette,
+            viewport: physical,
+            texture: texture.clone(),
+        });
+        Ok(texture)
+    }
+}
+
 pub(crate) struct PresentationPreparation<'window> {
     uploader: Uploader<'window>,
     text: TextPreparation<'window>,
@@ -396,7 +475,7 @@ pub(crate) struct PresentationPreparation<'window> {
     scale: f64,
     palette_preference: PalettePreference,
     recent: VecDeque<PreparedPresentation<'window>>,
-    gradients: VecDeque<PreparedGradient<'window>>,
+    gradients: Arc<GradientCache<'window>>,
     statuses: RefCell<VecDeque<(String, PreparedStatus<'window>)>>,
     arriving_artwork: Option<(ArtworkReference, Result<PreparedArtwork<'window>, String>)>,
 }
@@ -419,7 +498,7 @@ impl<'window> PresentationPreparation<'window> {
                 PalettePreference::Balanced
             },
             recent: VecDeque::new(),
-            gradients: VecDeque::new(),
+            gradients: Arc::new(GradientCache::new(uploader)),
             statuses: RefCell::new(VecDeque::new()),
             arriving_artwork: None,
         })
@@ -442,12 +521,25 @@ impl<'window> PresentationPreparation<'window> {
         self.arriving_artwork = Some((artwork, result));
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn prepare(
         &mut self,
         presentation: &Presentation,
         viewport: Viewport,
         repository: &Path,
         strict_artwork: bool,
+    ) -> Result<PreparedPresentation<'window>, String> {
+        self.prepare_with_static_gradient(presentation, viewport, repository, strict_artwork, false)
+    }
+
+    pub fn prepare_with_static_gradient(
+        &mut self,
+        presentation: &Presentation,
+        viewport: Viewport,
+        repository: &Path,
+        strict_artwork: bool,
+        eager_static_gradient: bool,
     ) -> Result<PreparedPresentation<'window>, String> {
         let previous_art = self
             .recent
@@ -507,36 +599,19 @@ impl<'window> PresentationPreparation<'window> {
             }
         }
         let resolved = resolve_presentation_with_palette(presentation, artwork_palette);
+        let physical = Viewport::new(
+            (viewport.width_px as f64 * self.scale).round() as u32,
+            (viewport.height_px as f64 * self.scale).round() as u32,
+        );
         let (gradient, gradient_steps) =
             if let Presentation::NowPlaying(value) = &resolved.presentation {
-                let physical = Viewport::new(
-                    (viewport.width_px as f64 * self.scale).round() as u32,
-                    (viewport.height_px as f64 * self.scale).round() as u32,
-                );
-                let texture = if let Some(index) = self.gradients.iter().position(|previous| {
-                    previous.palette == resolved.palette && previous.viewport == physical
-                }) {
-                    let previous = self.gradients.remove(index).unwrap();
-                    let texture = previous.texture.clone();
-                    self.gradients.push_back(previous);
-                    texture
+                let gradient = if pigment_currents.is_none() || eager_static_gradient {
+                    Some(self.gradients.get_or_upload(resolved.palette, physical)?)
                 } else {
-                    let lookup = NowPlayingGradientLookup::new(resolved.palette, physical);
-                    let texture = self.uploader.lookup(&lookup.colors)?;
-                    // Keep palette reuse independent of metadata churn. Each
-                    // fixed-size lookup occupies about one MiB on the device.
-                    if self.gradients.len() >= 4 {
-                        self.gradients.pop_front();
-                    }
-                    self.gradients.push_back(PreparedGradient {
-                        palette: resolved.palette,
-                        viewport: physical,
-                        texture: texture.clone(),
-                    });
-                    texture
+                    None
                 };
                 (
-                    Some(texture),
+                    gradient,
                     NowPlayingGradientLookup::position_steps(physical, value.layout_flip),
                 )
             } else {
@@ -568,6 +643,9 @@ impl<'window> PresentationPreparation<'window> {
             artwork,
             artwork_dimensions: dimensions,
             gradient,
+            lazy_gradient: Arc::new(OnceLock::new()),
+            gradient_cache: self.gradients.clone(),
+            physical_viewport: physical,
             gradient_steps,
             noise: self.noise.clone(),
             content,

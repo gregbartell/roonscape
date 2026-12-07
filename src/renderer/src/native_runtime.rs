@@ -43,6 +43,7 @@ struct Request {
     key: PreparationKey,
     presentation: Presentation,
     token: u64,
+    eager_static_gradient: bool,
 }
 enum PreparationWork {
     Artwork(roonscape_renderer::ArtworkReference),
@@ -279,11 +280,12 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                         preparation = prepare_at_scale(request.key.scale)?;
                         scale = request.key.scale;
                     }
-                    let mut prepared = preparation.prepare(
+                    let mut prepared = preparation.prepare_with_static_gradient(
                         &request.presentation,
                         request.key.viewport,
                         &repository,
                         strict,
+                        request.eager_static_gradient,
                     )?;
                     prepared.diagnostics = request
                         .key
@@ -474,6 +476,7 @@ impl Runtime<'_> {
                     key: key.clone(),
                     presentation: incoming.clone(),
                     token: self.token,
+                    eager_static_gradient: !self.animated(),
                 })))
                 .map_err(|e| e.to_string())?;
             self.key = Some(key);
