@@ -31,7 +31,8 @@ use gtk::prelude::*;
 use native_view::NativeView;
 use prepared_presentation::{PreparedContent, PreparedPresentation, PresentationPreparation};
 use qt_window::{
-    PaintedFrame, PigmentCurrentsFrame, Rect, RenderFrame, Scene, SpriteKind, Window, WindowEvents,
+    PaintNotification, PaintedFrame, PigmentCurrentsFrame, Rect, RenderFrame, Scene, SpriteKind,
+    Window, WindowEvents,
 };
 use roonscape_renderer::{
     LayoutFlip, LayoutOffset, NowPlayingTitleFace, Presentation, PresentationBehavior,
@@ -4002,6 +4003,7 @@ fn oversized_metadata_preserves_native_geometry(
 
 fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
     const RESUME_EVENT: i32 = 1;
+    const WATCHDOG: i32 = 2;
 
     enum Phase {
         Warmup,
@@ -4013,8 +4015,9 @@ fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
     struct Probe {
         phase: Phase,
         warmup_paints: usize,
-        warmup_paced: usize,
-        last_warmup_time: Option<i64>,
+        warmup_scene: Option<u64>,
+        last_frame: u64,
+        timed_out: bool,
         resumed_times: Vec<i64>,
         refresh_millihertz: u32,
         final_serial: Option<u64>,
@@ -4025,13 +4028,18 @@ fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
         fn render(&mut self, frame: &RenderFrame<'_>) {
             self.refresh_millihertz = frame.rate;
             match self.phase {
-                Phase::Warmup | Phase::Resumed => {
-                    frame.submit_with_notify(&Scene::default(), true);
+                Phase::Warmup => {
+                    self.warmup_scene.get_or_insert_with(|| {
+                        frame.submit_with_notify(&Scene::default(), PaintNotification::EverySwap)
+                    });
+                }
+                Phase::Resumed => {
+                    frame.submit(&Scene::default());
                 }
                 Phase::Idle => {}
                 Phase::FinalInFlight => {
                     if self.final_serial.is_none() {
-                        let serial = frame.submit_with_notify(&Scene::default(), true);
+                        let serial = frame.submit(&Scene::default());
                         self.final_serial = Some(serial);
                         // Request quit while this submitted scene is still in
                         // flight; swapBuffers() and its painted callback must
@@ -4047,7 +4055,10 @@ fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
         }
 
         fn input(&mut self, window: &Window, event: i32) {
-            if event == RESUME_EVENT {
+            if event == WATCHDOG {
+                self.timed_out = true;
+                window.quit();
+            } else if event == RESUME_EVENT {
                 self.phase = Phase::Resumed;
                 window.animate(true);
                 window.wake();
@@ -4058,20 +4069,10 @@ fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
             match self.phase {
                 Phase::Warmup => {
                     self.warmup_paints += 1;
-                    let refresh_micros =
-                        (1_000_000_000i64 / i64::from(self.refresh_millihertz.max(1000))).max(1);
-                    if let Some(prev) = self.last_warmup_time {
-                        if self.warmup_paints > 2 && frame.time_micros - prev >= refresh_micros / 2
-                        {
-                            self.warmup_paced += 1;
-                        } else {
-                            self.warmup_paced = 0;
-                        }
-                    }
-                    self.last_warmup_time = Some(frame.time_micros);
-                    if (self.warmup_paints >= 8 && self.warmup_paced >= 2)
-                        || self.warmup_paints >= 24
-                    {
+                    assert_eq!(Some(frame.scene), self.warmup_scene);
+                    assert!(frame.frame > self.last_frame);
+                    self.last_frame = frame.frame;
+                    if self.warmup_paints >= 24 {
                         self.phase = Phase::Idle;
                         window.animate(false);
                         window.timer_once(Duration::from_millis(80), RESUME_EVENT);
@@ -4098,8 +4099,9 @@ fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
     let mut probe = Probe {
         phase: Phase::Warmup,
         warmup_paints: 0,
-        warmup_paced: 0,
-        last_warmup_time: None,
+        warmup_scene: None,
+        last_frame: 0,
+        timed_out: false,
         resumed_times: Vec::new(),
         refresh_millihertz: 60_000,
         final_serial: None,
@@ -4107,7 +4109,13 @@ fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
     };
     window.animate(true);
     window.wake();
+    window.timer_once(Duration::from_secs(15), WATCHDOG);
     window.run(&mut probe).unwrap();
+    assert!(
+        !probe.timed_out,
+        "paint watchdog expired after {} swaps of the warmup scene",
+        probe.warmup_paints
+    );
 
     assert!(probe.resumed_times.len() >= 6);
     let refresh_micros = (1_000_000_000i64 / i64::from(probe.refresh_millihertz.max(1000))).max(1);

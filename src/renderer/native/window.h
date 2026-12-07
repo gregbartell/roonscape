@@ -8,6 +8,8 @@
 // returned texture is immutable and usable from every scene until released.
 // Scene submission copies descriptions and retains every referenced texture.
 extern "C" {
+struct RsSwapCadence { int64_t start_micros, frames; };
+bool rs_swaps_outpace_refresh(RsSwapCadence *, int64_t begin_micros, int64_t end_micros, uint32_t refresh_millihertz);
 struct RsWindow;
 struct RsTexture;
 struct RsImage;
@@ -65,7 +67,7 @@ void rs_window_icon(RsWindow *, const uint8_t *, uint32_t, uint32_t);
 void rs_window_timer(RsWindow *, uint32_t, int32_t);
 void rs_window_timer_once(RsWindow *, uint32_t, int32_t);
 void rs_window_resize(RsWindow *, uint32_t, uint32_t);
-uint64_t rs_window_scene(RsWindow *, const RsGraphic *, size_t, const RsSprite *, size_t, bool direct, bool notify_painted);
+uint64_t rs_window_scene(RsWindow *, const RsGraphic *, size_t, const RsSprite *, size_t, bool direct, bool notify_painted, bool repeat_painted);
 int64_t rs_clock_micros();
 // Read-only identities for associating external presentation observations.
 // Nonzero only on the thread that drew this frame, until its next frame begins.

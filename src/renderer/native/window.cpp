@@ -657,6 +657,7 @@ public:
 struct Scene {
     uint64_t serial = 0;
     bool notifyPainted = true;
+    bool repeatPainted = false;
     std::vector<RsGraphic> graphics;
     std::vector<RsSprite> sprites;
     std::vector<std::shared_ptr<Texture>> textures;
@@ -934,14 +935,14 @@ struct RsWindow {
         bool glInitialized = false;
         bool glCurrent = false;
         bool nonVsyncPacing = false;
-        bool paceNextAnimated = false;
-        int consecutiveFastSwaps = 0;
-        int64_t nextAnimatedMicros = 0;
+        bool retryPending = false;
+        RsSwapCadence cadence{};
+        int64_t nextFrameMicros = 0;
         const auto resetPacing = [&] {
             nonVsyncPacing = false;
-            consecutiveFastSwaps = 0;
-            paceNextAnimated = false;
-            nextAnimatedMicros = 0;
+            cadence = {};
+            retryPending = false;
+            nextFrameMicros = 0;
         };
         const auto teardownGl = [&] {
             if (!renderContext) {
@@ -975,31 +976,22 @@ struct RsWindow {
                         doStop = true;
                         break;
                     }
-                    if (sharedExposed && sharedFrameRequested) {
-                        sharedFrameRequested = false;
-                        animatedFrame = false;
-                        break;
-                    }
-                    if (sharedExposed && sharedAnimationActive) {
-                        const int64_t now = rs_clock_micros();
-                        if ((nonVsyncPacing || paceNextAnimated) && nextAnimatedMicros > now) {
-                            renderCond.wait_for(
-                                lock,
-                                std::chrono::microseconds(nextAnimatedMicros - now),
-                                [this] {
-                                    return sharedStopping || sharedSurfaceTeardown
-                                        || !sharedExposed || sharedFrameRequested
-                                        || !sharedAnimationActive;
-                                });
-                            continue;
+                    if (sharedExposed && (sharedFrameRequested || sharedAnimationActive)) {
+                        animatedFrame = !sharedFrameRequested;
+                        if (retryPending || (animatedFrame && nonVsyncPacing)) {
+                            const int64_t remaining = nextFrameMicros - rs_clock_micros();
+                            if (remaining > 0) {
+                                renderCond.wait_for(lock, std::chrono::microseconds(remaining));
+                                continue;
+                            }
                         }
-                        paceNextAnimated = false;
-                        animatedFrame = true;
+                        sharedFrameRequested = false;
+                        retryPending = false;
                         break;
                     }
-                    consecutiveFastSwaps = 0;
-                    paceNextAnimated = false;
-                    nextAnimatedMicros = 0;
+                    cadence = {};
+                    retryPending = false;
+                    nextFrameMicros = 0;
                     renderCond.wait(lock, [this] {
                         return sharedStopping || sharedSurfaceTeardown
                             || (sharedExposed && (sharedFrameRequested || sharedAnimationActive));
@@ -1053,6 +1045,14 @@ struct RsWindow {
             submissionScene = 0;
             frameTime.store(beginMicros, std::memory_order_relaxed);
             frameSerial.fetch_add(1, std::memory_order_relaxed);
+            const auto retryFrame = [&] {
+                std::lock_guard lock(renderMutex);
+                if (!sharedExposed || sharedStopping) return;
+                if (!animatedFrame) sharedFrameRequested = true;
+                cadence = {};
+                retryPending = true;
+                nextFrameMicros = beginMicros + refreshMicros;
+            };
             const bool alreadyCurrent = glCurrent
                 && !invalidateSurface
                 && QOpenGLContext::currentContext() == renderContext.get()
@@ -1061,9 +1061,7 @@ struct RsWindow {
                 if (!renderContext->makeCurrent(window.get())) {
                     glCurrent = false;
                     bufferAgeTracker.invalidate();
-                    consecutiveFastSwaps = 0;
-                    paceNextAnimated = true;
-                    nextAnimatedMicros = beginMicros + refreshMicros;
+                    retryFrame();
                     continue;
                 }
                 glCurrent = true;
@@ -1084,9 +1082,7 @@ struct RsWindow {
                 break;
             }
             if (!shouldSwap) {
-                consecutiveFastSwaps = 0;
-                paceNextAnimated = true;
-                nextAnimatedMicros = beginMicros + refreshMicros;
+                retryFrame();
                 submissionFrame = 0;
                 submissionScene = 0;
                 continue;
@@ -1104,23 +1100,12 @@ struct RsWindow {
                     if (callbacks.painted) callbacks.painted(callbacks.context, serial, frame, time);
                 }, Qt::QueuedConnection);
             }
-            const int64_t elapsedMicros = endMicros - beginMicros;
-            if (nonVsyncPacing) {
-                nextAnimatedMicros = beginMicros + refreshMicros;
-            } else if (animatedFrame) {
-                if (elapsedMicros < refreshMicros / 2) {
-                    if (++consecutiveFastSwaps >= 5) {
-                        nonVsyncPacing = true;
-                        nextAnimatedMicros = beginMicros + refreshMicros;
-                    }
-                } else {
-                    consecutiveFastSwaps = 0;
-                    nextAnimatedMicros = 0;
-                }
+            if (!nonVsyncPacing && animatedFrame) {
+                nonVsyncPacing = rs_swaps_outpace_refresh(&cadence, beginMicros, endMicros, renderRate);
             } else {
-                consecutiveFastSwaps = 0;
-                nextAnimatedMicros = 0;
+                cadence = {};
             }
+            nextFrameMicros = nonVsyncPacing ? beginMicros + refreshMicros : 0;
         }
         teardownGl();
         renderContext.reset();
@@ -1544,14 +1529,18 @@ struct RsWindow {
             context->getProcAddress("glXQueryExtensionsString"));
         auto queryDrawable = reinterpret_cast<GlxQueryDrawableFn>(
             context->getProcAddress("glXQueryDrawable"));
-        if (!getDisplay || !getDrawable || !queryExtensions || !queryDrawable) return;
+        auto getContext = reinterpret_cast<void *(*)()>(context->getProcAddress("glXGetCurrentContext"));
+        auto queryContext = reinterpret_cast<int (*)(void *, void *, int, int *)>(
+            context->getProcAddress("glXQueryContext"));
+        if (!getDisplay || !getDrawable || !getContext || !queryContext || !queryExtensions || !queryDrawable) return;
         void *display = getDisplay();
         const unsigned long drawable = getDrawable();
-        if (!display || !drawable) return;
+        void *currentContext = getContext();
+        if (!display || !drawable || !currentContext) return;
         constexpr int kGlxScreen = 0x800C;
-        unsigned int screen = 0;
-        queryDrawable(display, drawable, kGlxScreen, &screen);
-        const char *extensions = queryExtensions(display, int(screen));
+        int screen = 0;
+        if (queryContext(display, currentContext, kGlxScreen, &screen) != 0) return;
+        const char *extensions = queryExtensions(display, screen);
         if (!hasSpaceDelimitedToken(extensions, "GLX_EXT_buffer_age")) return;
         glxGetCurrentDisplay = getDisplay;
         glxGetCurrentDrawable = getDrawable;
@@ -2196,7 +2185,7 @@ struct RsWindow {
                 texture->lastUseEpoch.store(epoch, std::memory_order_release);
         }
         const bool notifyPainted = current->notifyPainted || wasCaptured;
-        current->notifyPainted = false;
+        current->notifyPainted = current->repeatPainted;
         renderedSerial.store(current->serial,std::memory_order_relaxed);
         renderedNotifyPainted.store(notifyPainted,std::memory_order_relaxed);
         submissionFrame = frameSerial.load(std::memory_order_relaxed);
@@ -2244,6 +2233,16 @@ void rs_window_wake(RsWindow *window) {
 void rs_window_animate(RsWindow *window,bool active) {
     window->setAnimationActive(active);
 }
+bool rs_swaps_outpace_refresh(RsSwapCadence *cadence, int64_t begin, int64_t end, uint32_t refresh) {
+    if (cadence->frames == 0) cadence->start_micros = begin;
+    ++cadence->frames;
+    const double elapsedRefreshes = double(end - cadence->start_micros)
+        * std::max<uint32_t>(refresh, 1000) / 1000000000.0;
+    // Allow a triple-buffered queue and sub-refresh jitter before latching.
+    const double lead = double(cadence->frames) - elapsedRefreshes;
+    if (lead <= 0.0) cadence->frames = 0;
+    return cadence->frames >= 8 && lead > 3.0;
+}
 void rs_window_render_animate(RsWindow *window,bool active) {
     window->setAnimationActive(active);
 }
@@ -2279,7 +2278,7 @@ void rs_window_watch(RsWindow *window,int fd,int32_t event) {
         window->scheduleGuiUpdate();
     });
 }
-uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graphicCount,const RsSprite *sprites,size_t spriteCount,bool direct,bool notify_painted) {
+uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graphicCount,const RsSprite *sprites,size_t spriteCount,bool direct,bool notify_painted, bool repeat_painted) {
     std::shared_ptr<Scene> scene;
     if (direct && window->spareScene && window->spareScene.use_count() == 1) {
         scene = std::move(window->spareScene);
@@ -2296,6 +2295,7 @@ uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graph
     const uint64_t serial = window->nextSerial.fetch_add(1, std::memory_order_relaxed) + 1;
     scene->serial = serial;
     scene->notifyPainted = notify_painted;
+    scene->repeatPainted = repeat_painted;
     const auto retain = [&](const RsTexture *texture) -> GLuint {
         if (!texture) return 0;
         scene->textures.push_back(texture->texture);

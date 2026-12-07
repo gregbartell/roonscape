@@ -518,6 +518,7 @@ unsafe extern "C" {
         sprite_count: usize,
         direct: bool,
         notify_painted: bool,
+        repeat_painted: bool,
     ) -> u64;
     fn rs_clock_micros() -> i64;
     fn rs_texture_upload(
@@ -788,7 +789,13 @@ impl Window {
     #[cfg(test)]
     pub fn submit(&self, scene: &Scene<'_>) -> u64 {
         let mut scratch = RawSceneScratch::default();
-        submit_scene(self.native, scene, false, true, &mut scratch)
+        submit_scene(
+            self.native,
+            scene,
+            false,
+            PaintNotification::Once,
+            &mut scratch,
+        )
     }
 
     #[cfg(test)]
@@ -813,6 +820,13 @@ struct RawSceneScratch {
     sprites: Vec<RawSprite>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaintNotification {
+    None,
+    Once,
+    EverySwap,
+}
+
 /// Available only for the duration of Qt's render callback. It exposes immutable
 /// frame properties, immediate scene adoption, and queued GUI requests.
 pub(crate) struct RenderFrame<'a> {
@@ -827,14 +841,14 @@ pub(crate) struct RenderFrame<'a> {
 impl RenderFrame<'_> {
     #[allow(dead_code)]
     pub fn submit(&self, scene: &Scene<'_>) -> u64 {
-        self.submit_with_notify(scene, true)
+        self.submit_with_notify(scene, PaintNotification::Once)
     }
-    pub fn submit_with_notify(&self, scene: &Scene<'_>, notify_painted: bool) -> u64 {
+    pub fn submit_with_notify(&self, scene: &Scene<'_>, notification: PaintNotification) -> u64 {
         submit_scene(
             self.native,
             scene,
             true,
-            notify_painted,
+            notification,
             &mut self.scratch.borrow_mut(),
         )
     }
@@ -856,7 +870,7 @@ fn submit_scene(
     native: NonNull<NativeWindow>,
     scene: &Scene<'_>,
     direct: bool,
-    notify_painted: bool,
+    notification: PaintNotification,
     scratch: &mut RawSceneScratch,
 ) -> u64 {
     let pointer = |texture: &Option<Texture<'_>>| {
@@ -926,7 +940,8 @@ fn submit_scene(
             scratch.sprites.as_ptr(),
             scratch.sprites.len(),
             direct,
-            notify_painted,
+            notification != PaintNotification::None,
+            notification == PaintNotification::EverySwap,
         )
     }
 }
@@ -1086,6 +1101,39 @@ impl<'window> Uploader<'window> {
         assert_eq!(noise.len(), 128 * 128);
         self.upload(128, 128, 4, noise.as_ptr().cast())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn swap_cadence_distinguishes_sustained_lead_from_buffered_refreshes() {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Cadence {
+        start_micros: i64,
+        frames: i64,
+    }
+    unsafe extern "C" {
+        fn rs_swaps_outpace_refresh(
+            cadence: &mut Cadence,
+            begin: i64,
+            end: i64,
+            refresh: u32,
+        ) -> bool;
+    }
+    let outpaces = |durations: &[i64]| {
+        let mut cadence = Cadence::default();
+        let mut end = 0;
+        durations.iter().cycle().take(1024).any(|duration| {
+            let begin = end;
+            end += duration;
+            unsafe { rs_swaps_outpace_refresh(&mut cadence, begin, end, 60_000) }
+        })
+    };
+    for micros in [9000, 11000, 14000, 16600] {
+        assert!(outpaces(&[micros]), "{micros} us nonblocking swaps");
+    }
+    assert!(!outpaces(&[16667, 16666, 16667]));
+    assert!(!outpaces(&[100, 100, 49800]));
 }
 
 #[cfg(test)]

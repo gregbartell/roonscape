@@ -26,7 +26,7 @@ use crate::native_view::NativeView;
 use crate::prepared_presentation::{
     PreparedPresentation, PresentationPreparation, preparation_key, preparation_key_matches,
 };
-use crate::qt_window::{PaintedFrame, RenderFrame, Scene, Window, WindowEvents};
+use crate::qt_window::{PaintNotification, PaintedFrame, RenderFrame, Scene, Window, WindowEvents};
 
 const PIXEL_SHIFT_EVENT: i32 = 5;
 
@@ -346,6 +346,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 }
 
 struct PaintedScene {
+    reported: bool,
     content: Option<crate::content_evidence::Drawing>,
     prepared_token: u64,
     serial: u64,
@@ -690,12 +691,17 @@ impl Runtime<'_> {
             } else {
                 self.reported_lyrics.is_some()
             };
-            let need_painted = content.is_some()
-                || values.is_some()
-                || self.capture.is_some()
+            let notification = if content.is_some() || values.is_some() {
+                PaintNotification::EverySwap
+            } else if self.capture.is_some()
                 || lyrics_report_needed
-                || (self.first_paint.is_some() && !self.first_paint_complete);
-            let serial = frame.submit_with_notify(&self.scene, need_painted);
+                || (self.first_paint.is_some() && !self.first_paint_complete)
+            {
+                PaintNotification::Once
+            } else {
+                PaintNotification::None
+            };
+            let serial = frame.submit_with_notify(&self.scene, notification);
             let continuous = match presentation.as_ref() {
                 Presentation::NowPlaying(value) => {
                     value.activity.is_some()
@@ -710,8 +716,9 @@ impl Runtime<'_> {
             };
             self.motion =
                 selected.frame.foreground_gliding || (animated && (continuous || view.active(now)));
-            if need_painted {
+            if notification != PaintNotification::None {
                 self.paint_records.push_back(PaintedScene {
+                    reported: false,
                     content,
                     prepared_token: self.installed_token,
                     serial,
@@ -960,7 +967,7 @@ impl WindowEvents for Runtime<'_> {
     fn painted(&mut self, window: &Window, frame: PaintedFrame) {
         let Some(painted) = self
             .paint_records
-            .iter()
+            .iter_mut()
             .find(|painted| painted.serial == frame.scene)
         else {
             return;
@@ -978,6 +985,9 @@ impl WindowEvents for Runtime<'_> {
                 painted.active,
                 values,
             );
+        }
+        if std::mem::replace(&mut painted.reported, true) {
+            return;
         }
         let revision = painted.revision;
         let visible_lyrics = painted.visible_lyrics;
