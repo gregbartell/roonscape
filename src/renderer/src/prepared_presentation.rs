@@ -752,7 +752,7 @@ impl<'window> PresentationPreparation<'window> {
 
     fn decode_image(&self, path: &Path, max_dim: u32) -> Result<PreparedArtwork<'window>, String> {
         if let Ok(image) = crate::qt_window::DecodedImage::open(path) {
-            let intrinsic_size = image.size;
+            let intrinsic_size = image.intrinsic_size;
             let downscaled = image.exceeds_cap(max_dim);
             let analyze = |image: &crate::qt_window::DecodedImage| {
                 let sample = image.palette_image()?;

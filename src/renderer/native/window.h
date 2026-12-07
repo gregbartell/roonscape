@@ -67,7 +67,7 @@ void rs_window_icon(RsWindow *, const uint8_t *, uint32_t, uint32_t);
 void rs_window_timer(RsWindow *, uint32_t, int32_t);
 void rs_window_timer_once(RsWindow *, uint32_t, int32_t);
 void rs_window_resize(RsWindow *, uint32_t, uint32_t);
-uint64_t rs_window_scene(RsWindow *, const RsGraphic *, size_t, const RsSprite *, size_t, bool direct, bool notify_painted, bool repeat_painted);
+uint64_t rs_window_scene(RsWindow *, const RsGraphic *, size_t, const RsSprite *, size_t, bool direct, uint8_t paint_notification);
 int64_t rs_clock_micros();
 // Read-only identities for associating external presentation observations.
 // Nonzero only on the thread that drew this frame, until its next frame begins.
@@ -83,7 +83,7 @@ RsUpload *rs_texture_upload_start(RsWindow *, uint32_t, uint32_t, uint32_t, cons
 RsTexture *rs_texture_upload_finish(RsUpload *);
 RsTexture *rs_texture_upload(RsWindow *, uint32_t, uint32_t, uint32_t, const void *);
 RsImage *rs_image_decode(const char *, uint32_t *, uint32_t *);
-bool rs_image_fit(RsImage *, int, uint32_t *, uint32_t *);
+bool rs_image_fit(RsImage *, uint32_t, uint32_t *, uint32_t *);
 RsImage *rs_image_palette(const RsImage *);
 uint32_t rs_image_channels(const RsImage *);
 uint32_t rs_image_stride(const RsImage *);

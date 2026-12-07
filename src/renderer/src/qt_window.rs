@@ -72,7 +72,7 @@ impl DecodedImage {
             if !unsafe {
                 rs_image_fit(
                     self.native.as_ptr(),
-                    max_dim as i32,
+                    max_dim,
                     &mut self.size.width_px,
                     &mut self.size.height_px,
                 )
@@ -517,8 +517,7 @@ unsafe extern "C" {
         sprites: *const RawSprite,
         sprite_count: usize,
         direct: bool,
-        notify_painted: bool,
-        repeat_painted: bool,
+        paint_notification: u8,
     ) -> u64;
     fn rs_clock_micros() -> i64;
     fn rs_texture_upload(
@@ -541,7 +540,7 @@ unsafe extern "C" {
     fn rs_image_decode(path: *const c_char, width: *mut u32, height: *mut u32) -> *mut NativeImage;
     fn rs_image_fit(
         image: *mut NativeImage,
-        max_dim: i32,
+        max_dim: u32,
         width: *mut u32,
         height: *mut u32,
     ) -> bool;
@@ -820,11 +819,12 @@ struct RawSceneScratch {
     sprites: Vec<RawSprite>,
 }
 
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PaintNotification {
-    None,
-    Once,
-    EverySwap,
+    None = 0,
+    Once = 1,
+    EverySwap = 2,
 }
 
 /// Available only for the duration of Qt's render callback. It exposes immutable
@@ -940,8 +940,7 @@ fn submit_scene(
             scratch.sprites.as_ptr(),
             scratch.sprites.len(),
             direct,
-            notification != PaintNotification::None,
-            notification == PaintNotification::EverySwap,
+            notification as u8,
         )
     }
 }
@@ -1120,20 +1119,32 @@ fn swap_cadence_distinguishes_sustained_lead_from_buffered_refreshes() {
             refresh: u32,
         ) -> bool;
     }
-    let outpaces = |durations: &[i64]| {
+    let outpaces_seq = |durations: &[i64]| {
         let mut cadence = Cadence::default();
         let mut end = 0;
-        durations.iter().cycle().take(1024).any(|duration| {
+        durations.iter().any(|duration| {
             let begin = end;
             end += duration;
             unsafe { rs_swaps_outpace_refresh(&mut cadence, begin, end, 60_000) }
         })
     };
-    for micros in [9000, 11000, 14000, 16600] {
+    let outpaces = |durations: &[i64]| {
+        let repeated: Vec<i64> = durations.iter().copied().cycle().take(4096).collect();
+        outpaces_seq(&repeated)
+    };
+    for micros in [100, 9000, 11000, 14000, 15000] {
         assert!(outpaces(&[micros]), "{micros} us nonblocking swaps");
     }
+    // Steady vsync, small positive crystal/EDID refresh offsets (+0.4% and +1.7%),
+    // and periodic triple-buffered bursts must never falsely latch software pacing.
     assert!(!outpaces(&[16667, 16666, 16667]));
+    assert!(!outpaces(&[16600]));
+    assert!(!outpaces(&[16393]));
     assert!(!outpaces(&[100, 100, 49800]));
+    // Triple-buffered startup queue fill followed by steady 60 Hz vsync.
+    let mut triple_startup = vec![100, 100, 100, 8000];
+    triple_startup.resize(256, 16667);
+    assert!(!outpaces_seq(&triple_startup));
 }
 
 #[cfg(test)]

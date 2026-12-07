@@ -654,10 +654,13 @@ public:
     explicit RenderThread(std::function<void()> fn) : body(std::move(fn)) {}
     void run() override { body(); }
 };
+constexpr uint8_t kPaintNotificationNone = 0;
+constexpr uint8_t kPaintNotificationOnce = 1;
+constexpr uint8_t kPaintNotificationEverySwap = 2;
+
 struct Scene {
     uint64_t serial = 0;
-    bool notifyPainted = true;
-    bool repeatPainted = false;
+    uint8_t paintNotification = kPaintNotificationOnce;
     std::vector<RsGraphic> graphics;
     std::vector<RsSprite> sprites;
     std::vector<std::shared_ptr<Texture>> textures;
@@ -2184,8 +2187,10 @@ struct RsWindow {
             for (auto &texture : current->textures)
                 texture->lastUseEpoch.store(epoch, std::memory_order_release);
         }
-        const bool notifyPainted = current->notifyPainted || wasCaptured;
-        current->notifyPainted = current->repeatPainted;
+        const bool notifyPainted = current->paintNotification != kPaintNotificationNone || wasCaptured;
+        if (current->paintNotification == kPaintNotificationOnce) {
+            current->paintNotification = kPaintNotificationNone;
+        }
         renderedSerial.store(current->serial,std::memory_order_relaxed);
         renderedNotifyPainted.store(notifyPainted,std::memory_order_relaxed);
         submissionFrame = frameSerial.load(std::memory_order_relaxed);
@@ -2234,14 +2239,28 @@ void rs_window_animate(RsWindow *window,bool active) {
     window->setAnimationActive(active);
 }
 bool rs_swaps_outpace_refresh(RsSwapCadence *cadence, int64_t begin, int64_t end, uint32_t refresh) {
-    if (cadence->frames == 0) cadence->start_micros = begin;
+    constexpr int64_t kWarmupFrames = 4;
+    constexpr int64_t kMinWindowFrames = 6;
+    constexpr int64_t kMaxWindowFrames = 32;
+    if (cadence->frames < kWarmupFrames) {
+        ++cadence->frames;
+        return false;
+    }
+    const int64_t windowFrames = cadence->frames - kWarmupFrames;
+    if (windowFrames == 0) cadence->start_micros = begin;
     ++cadence->frames;
-    const double elapsedRefreshes = double(end - cadence->start_micros)
-        * std::max<uint32_t>(refresh, 1000) / 1000000000.0;
-    // Allow a triple-buffered queue and sub-refresh jitter before latching.
-    const double lead = double(cadence->frames) - elapsedRefreshes;
-    if (lead <= 0.0) cadence->frames = 0;
-    return cadence->frames >= 8 && lead > 3.0;
+    const int64_t measured = windowFrames + 1;
+    const int64_t elapsedMicros = std::max<int64_t>(0, end - cadence->start_micros);
+    const double elapsedRefreshes = double(elapsedMicros)
+        * double(std::max<uint32_t>(refresh, 1000)) / 1000000000.0;
+    // Measure over a bounded post-warmup window so startup queue fills and
+    // small crystal/EDID refresh offsets cannot accumulate into false latches.
+    const double lead = double(measured) - elapsedRefreshes;
+    if (measured >= kMinWindowFrames && lead > 3.0) return true;
+    if (lead <= 0.0 || measured >= kMaxWindowFrames) {
+        cadence->frames = kWarmupFrames;
+    }
+    return false;
 }
 void rs_window_render_animate(RsWindow *window,bool active) {
     window->setAnimationActive(active);
@@ -2278,7 +2297,7 @@ void rs_window_watch(RsWindow *window,int fd,int32_t event) {
         window->scheduleGuiUpdate();
     });
 }
-uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graphicCount,const RsSprite *sprites,size_t spriteCount,bool direct,bool notify_painted, bool repeat_painted) {
+uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graphicCount,const RsSprite *sprites,size_t spriteCount,bool direct,uint8_t paint_notification) {
     std::shared_ptr<Scene> scene;
     if (direct && window->spareScene && window->spareScene.use_count() == 1) {
         scene = std::move(window->spareScene);
@@ -2294,8 +2313,9 @@ uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graph
     }
     const uint64_t serial = window->nextSerial.fetch_add(1, std::memory_order_relaxed) + 1;
     scene->serial = serial;
-    scene->notifyPainted = notify_painted;
-    scene->repeatPainted = repeat_painted;
+    scene->paintNotification = paint_notification <= kPaintNotificationEverySwap
+        ? paint_notification
+        : kPaintNotificationOnce;
     const auto retain = [&](const RsTexture *texture) -> GLuint {
         if (!texture) return 0;
         scene->textures.push_back(texture->texture);
@@ -2364,9 +2384,10 @@ RsImage *rs_image_decode(const char *path, uint32_t *width, uint32_t *height) {
     *height = uint32_t(pixels.height());
     return new RsImage{std::move(pixels), hasAlpha};
 }
-bool rs_image_fit(RsImage *image, int maxDim, uint32_t *width, uint32_t *height) {
+bool rs_image_fit(RsImage *image, uint32_t maxDim, uint32_t *width, uint32_t *height) {
     const auto &source = image->pixels;
-    QSize target = source.size().scaled(maxDim, maxDim, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+    const int capped = int(std::min<uint32_t>(maxDim, uint32_t(std::numeric_limits<int>::max())));
+    QSize target = source.size().scaled(capped, capped, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
     auto pixels = source.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
         .convertToFormat(source.format());
     if (pixels.isNull()) return false;
