@@ -111,7 +111,7 @@ pub enum LayoutFlip {
     ArtworkRight,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct LyricPresentation {
     pub timeline_signature: u64,
     pub timeline: Arc<[String]>,
@@ -120,6 +120,18 @@ pub struct LyricPresentation {
     /// Playback-relative phase of the handoff into the next timed cue.
     pub handoff: Option<LyricHandoff>,
 }
+
+impl PartialEq for LyricPresentation {
+    fn eq(&self, other: &Self) -> bool {
+        self.timeline_signature == other.timeline_signature
+            && self.current_index == other.current_index
+            && self.preparing == other.preparing
+            && self.handoff == other.handoff
+            && (Arc::ptr_eq(&self.timeline, &other.timeline) || self.timeline == other.timeline)
+    }
+}
+
+impl Eq for LyricPresentation {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LyricHandoff {
@@ -1106,30 +1118,45 @@ pub fn classify_presentation_update(
     previous: &Presentation,
     next: &Presentation,
 ) -> PresentationUpdate {
-    let mut comparable = previous.clone();
-    match (&mut comparable, next) {
+    let in_place = match (previous, next) {
         (Presentation::NowPlaying(previous), Presentation::NowPlaying(next)) => {
-            if previous.has_compatible_metadata(next) {
-                previous.title.clone_from(&next.title);
-                previous.artist.clone_from(&next.artist);
-                previous.album.clone_from(&next.album);
-            }
-            previous.status = next.status;
-            previous.playback_position_seconds = next.playback_position_seconds;
-            previous.timing_grace_active = next.timing_grace_active;
-            previous.progress.clone_from(&next.progress);
-            previous.activity.clone_from(&next.activity);
-            previous.lyrics.clone_from(&next.lyrics);
-            previous.lyrics_known = next.lyrics_known;
-            previous.artwork_path.clone_from(&next.artwork_path);
-            previous.artwork_revision = next.artwork_revision;
+            let NowPlayingPresentation {
+                layout_flip,
+                title,
+                artist,
+                album,
+                tracked_output,
+                tracked_zone,
+                status: _,
+                progress: _,
+                playback_position_seconds: _,
+                timing_grace_active: _,
+                activity: _,
+                artwork_revision: _,
+                artwork_path: _,
+                lyrics: _,
+                lyrics_known: _,
+            } = previous;
+            *layout_flip == next.layout_flip
+                && *tracked_output == next.tracked_output
+                && *tracked_zone == next.tracked_zone
+                && ((*title == next.title && *artist == next.artist && *album == next.album)
+                    || previous.has_compatible_metadata(next))
         }
         (Presentation::StatusScreen(previous), Presentation::StatusScreen(next)) => {
-            previous.status = next.status;
+            let StatusScreen {
+                status: _,
+                heading,
+                explanation,
+                identity,
+            } = previous;
+            *heading == next.heading
+                && *explanation == next.explanation
+                && *identity == next.identity
         }
-        _ => return PresentationUpdate::TransitionRequired,
-    }
-    if comparable == *next {
+        _ => false,
+    };
+    if in_place {
         PresentationUpdate::InPlace
     } else {
         PresentationUpdate::TransitionRequired
@@ -1505,13 +1532,70 @@ fn status_indicator_for_availability(availability: RoonAvailability) -> StatusIn
     }
 }
 
+struct CachedProgressStrings {
+    elapsed_seconds: u64,
+    elapsed: String,
+    remaining_seconds: u64,
+    remaining: String,
+}
+
+thread_local! {
+    static PROGRESS_STRINGS: std::cell::RefCell<Option<CachedProgressStrings>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn presentation_progress(position_seconds: f64, duration_seconds: f64) -> PresentationProgress {
+    use std::fmt::Write;
+
     let remaining = duration_seconds - position_seconds;
+    let elapsed_seconds = position_seconds.round() as u64;
+    let remaining_seconds = remaining.round() as u64;
+    let (elapsed, remaining) = PROGRESS_STRINGS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let cache = slot.get_or_insert_with(|| {
+            let mut elapsed = String::with_capacity(8);
+            let _ = write!(elapsed, "{}:{:02}", elapsed_seconds / 60, elapsed_seconds % 60);
+            let mut remaining = String::with_capacity(11);
+            let _ = write!(
+                remaining,
+                "−{}:{:02}",
+                remaining_seconds / 60,
+                remaining_seconds % 60
+            );
+            CachedProgressStrings {
+                elapsed_seconds,
+                elapsed,
+                remaining_seconds,
+                remaining,
+            }
+        });
+        if cache.elapsed_seconds != elapsed_seconds {
+            cache.elapsed_seconds = elapsed_seconds;
+            cache.elapsed.clear();
+            let _ = write!(
+                cache.elapsed,
+                "{}:{:02}",
+                elapsed_seconds / 60,
+                elapsed_seconds % 60
+            );
+        }
+        if cache.remaining_seconds != remaining_seconds {
+            cache.remaining_seconds = remaining_seconds;
+            cache.remaining.clear();
+            let _ = write!(
+                cache.remaining,
+                "−{}:{:02}",
+                remaining_seconds / 60,
+                remaining_seconds % 60
+            );
+        }
+        (cache.elapsed.clone(), cache.remaining.clone())
+    });
 
     PresentationProgress {
         fraction: position_seconds / duration_seconds,
-        elapsed: format_duration(position_seconds),
-        remaining: format!("−{}", format_duration(remaining)),
+        elapsed,
+        remaining,
     }
 }
 

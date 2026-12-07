@@ -953,6 +953,7 @@ fn composition_keeps_shared_metadata_visible(
             timing_lowering: 0.0,
             persistent_progress: false,
             lyrics: Some(&frame),
+            timing_override: None,
         },
     );
     // Title remains legible throughout travel, even before the reel arrives.
@@ -1044,6 +1045,7 @@ fn composition_preserves_clipped_title_at_motion_boundary(
                 timing_lowering: 0.0,
                 persistent_progress: false,
                 lyrics: Some(&frame),
+                timing_override: None,
             },
         );
         let moving = &scene
@@ -1122,6 +1124,7 @@ fn composition_reel_translation_and_clipping(
                     timing_lowering: 0.0,
                     persistent_progress: false,
                     lyrics: Some(frame),
+                    timing_override: None,
                 },
             );
             result
@@ -1334,6 +1337,7 @@ fn wrapping_words_do_not_collide_during_composition(
                 timing_lowering: 0.0,
                 persistent_progress: false,
                 lyrics: Some(&frame),
+                timing_override: None,
             },
         );
         let bounds: Vec<_> = textures
@@ -1431,6 +1435,7 @@ fn partially_retained_words_follow_native_ellipsis(
             timing_lowering: 0.0,
             persistent_progress: false,
             lyrics: Some(&frame),
+            timing_override: None,
         },
     );
     let sprite = scene

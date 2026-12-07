@@ -68,7 +68,7 @@ pub use presentation::{
 };
 pub use resolution::{
     ArtworkResolutionError, ResolvedPresentation, resolve_capture_presentation,
-    resolve_presentation, resolve_presentation_with_palette,
+    resolve_presentation, resolve_presentation_ref, resolve_presentation_with_palette,
 };
 pub use transition::{PresentationRevision, PresentationTransition, ReplacementFade};
 pub use typography::{

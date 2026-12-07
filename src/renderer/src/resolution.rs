@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -88,37 +89,49 @@ fn resolve_without_artwork_palette(presentation: &Presentation) -> ResolvedPrese
     resolve_presentation_with_palette(presentation, None)
 }
 
-/// Apply a prepared artwork palette to the latest content, retaining the
-/// ordinary missing/unusable-artwork fallback contract.
-pub fn resolve_presentation_with_palette(
-    presentation: &Presentation,
+/// Apply a prepared artwork palette to the latest content without cloning when
+/// the presentation already satisfies the palette contract.
+pub fn resolve_presentation_ref<'a>(
+    presentation: &'a Presentation,
     palette: Option<PresentationPalette>,
-) -> ResolvedPresentation {
+) -> (Cow<'a, Presentation>, PresentationPalette) {
     if let Some(palette) = palette {
-        return ResolvedPresentation {
-            presentation: presentation.clone(),
-            palette,
-        };
+        return (Cow::Borrowed(presentation), palette);
     }
     let Presentation::NowPlaying(now_playing) = presentation else {
-        return ResolvedPresentation {
-            presentation: presentation.clone(),
-            palette: PresentationPalette::fallback(),
-        };
+        return (Cow::Borrowed(presentation), PresentationPalette::fallback());
     };
     if !now_playing.has_usable_metadata() {
-        return ResolvedPresentation {
-            presentation: Presentation::StatusScreen(trackless_status_screen(now_playing)),
-            palette: PresentationPalette::fallback(),
-        };
+        return (
+            Cow::Owned(Presentation::StatusScreen(trackless_status_screen(
+                now_playing,
+            ))),
+            PresentationPalette::fallback(),
+        );
+    }
+    if now_playing.artwork_revision.is_none() && now_playing.artwork_path.is_none() {
+        return (Cow::Borrowed(presentation), PresentationPalette::fallback());
     }
 
     let mut now_playing = now_playing.clone();
     now_playing.artwork_revision = None;
     now_playing.artwork_path = None;
 
+    (
+        Cow::Owned(Presentation::NowPlaying(now_playing)),
+        PresentationPalette::fallback(),
+    )
+}
+
+/// Apply a prepared artwork palette to the latest content, retaining the
+/// ordinary missing/unusable-artwork fallback contract.
+pub fn resolve_presentation_with_palette(
+    presentation: &Presentation,
+    palette: Option<PresentationPalette>,
+) -> ResolvedPresentation {
+    let (presentation, palette) = resolve_presentation_ref(presentation, palette);
     ResolvedPresentation {
-        presentation: Presentation::NowPlaying(now_playing),
-        palette: PresentationPalette::fallback(),
+        presentation: presentation.into_owned(),
+        palette,
     }
 }

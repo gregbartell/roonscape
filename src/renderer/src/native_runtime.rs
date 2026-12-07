@@ -174,11 +174,12 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             "ROONSCAPE_TEST_FIRST_REVEALED_PAINT_CONTROL requires fullscreen operation".into(),
         );
     }
+    let initial_presentation = Arc::new(initial.presentation);
     let mut runtime = Runtime {
         state,
         displayed,
-        shown: initial.presentation.clone(),
-        rendered: initial.presentation,
+        shown: Arc::clone(&initial_presentation),
+        rendered: initial_presentation,
         generation,
         revision,
         view: None,
@@ -193,6 +194,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         latest,
         key: None,
         installed_key: None,
+        installed_matches_key: true,
         token: 0,
         snapshots,
         capture,
@@ -352,8 +354,8 @@ struct PaintedScene {
 struct Runtime<'window> {
     state: PresentationState,
     displayed: DisplayedState,
-    rendered: Presentation,
-    shown: Presentation,
+    rendered: Arc<Presentation>,
+    shown: Arc<Presentation>,
     installed_palette: Option<roonscape_renderer::PresentationPalette>,
     installed_token: u64,
     installed_artwork: Option<u64>,
@@ -368,6 +370,7 @@ struct Runtime<'window> {
     latest: Arc<AtomicU64>,
     key: Option<PreparationKey>,
     installed_key: Option<PreparationKey>,
+    installed_matches_key: bool,
     token: u64,
     snapshots: Option<SnapshotSubscription>,
     capture: Option<CaptureControl>,
@@ -510,6 +513,7 @@ impl Runtime<'_> {
             })))
             .map_err(|e| e.to_string())?;
         self.key = Some(key);
+        self.installed_matches_key = self.installed_key == self.key;
         self.ready = None;
         Ok(())
     }
@@ -551,7 +555,7 @@ impl Runtime<'_> {
         }
         let incoming_palette = if let Some(ready) = &self.ready {
             ready.artwork.as_ref().map(|_| ready.palette)
-        } else if self.installed_key == self.key {
+        } else if self.installed_matches_key {
             self.installed_palette
         } else if matches!(&incoming_frame.presentation, Presentation::NowPlaying(value) if value.artwork_path.is_some())
         {
@@ -560,11 +564,14 @@ impl Runtime<'_> {
         } else {
             None
         };
-        let destination = roonscape_renderer::resolve_presentation_with_palette(
+        let (destination, _) = roonscape_renderer::resolve_presentation_ref(
             &incoming_frame.presentation,
             incoming_palette,
-        )
-        .presentation;
+        );
+        let destination_lyrics_known = matches!(
+            destination.as_ref(),
+            Presentation::NowPlaying(incoming) if incoming.lyrics_known
+        );
         let replacement = self.generation != self.state.now_playing_generation()
             || classify_presentation_update(&self.shown, &destination)
                 == PresentationUpdate::TransitionRequired
@@ -575,7 +582,8 @@ impl Runtime<'_> {
         if replacement && let Some(view) = &mut self.view {
             view.begin_departure(&destination, now, animated);
         }
-        let reveal_ready = (self.ready.is_some() || self.installed_key == self.key)
+        drop(destination);
+        let reveal_ready = (self.ready.is_some() || self.installed_matches_key)
             && (!replacement
                 || self
                     .view
@@ -595,7 +603,7 @@ impl Runtime<'_> {
         let mut presentation = selected.frame.presentation;
         if !reveal_ready
             && let (Presentation::NowPlaying(value), Presentation::NowPlaying(old)) =
-                (&mut presentation, &self.rendered)
+                (&mut presentation, self.rendered.as_ref())
         {
             value.layout_flip = old.layout_flip;
             value.title.clone_from(&old.title);
@@ -604,7 +612,8 @@ impl Runtime<'_> {
             value.tracked_output.clone_from(&old.tracked_output);
             value.tracked_zone.clone_from(&old.tracked_zone);
         }
-        let resolved = roonscape_renderer::resolve_presentation_with_palette(
+        let presentation = Arc::new(presentation);
+        let resolved = match roonscape_renderer::resolve_presentation_ref(
             &presentation,
             if reveal_ready {
                 incoming_palette
@@ -612,10 +621,15 @@ impl Runtime<'_> {
                 self.installed_palette
             },
         )
-        .presentation;
+        .0
+        {
+            std::borrow::Cow::Borrowed(_) => Arc::clone(&presentation),
+            std::borrow::Cow::Owned(owned) => Arc::new(owned),
+        };
         if reveal_ready && let Some(prepared) = self.ready.take() {
             self.state.observe_displayed(&resolved, now);
             self.installed_key = self.key.clone();
+            self.installed_matches_key = true;
             self.installed_token = self.token;
             self.installed_artwork = prepared.artwork.as_ref().map(|texture| texture.identity());
             self.installed_palette = prepared.artwork.as_ref().map(|_| prepared.palette);
@@ -639,8 +653,11 @@ impl Runtime<'_> {
             self.generation = selected.generation;
         }
         if let Some(view) = &mut self.view {
-            view.update(&resolved, selected.revision);
-            view.observe_lyric_preparation(&destination, replacement && !reveal_ready);
+            view.update_shared(&resolved, selected.revision);
+            view.observe_lyric_preparation_known(
+                destination_lyrics_known,
+                replacement && !reveal_ready,
+            );
             view.render_into(&mut self.scene, now, animated);
             let wakeup = view.wakeup();
             if self.wakeup != wakeup {
@@ -657,7 +674,7 @@ impl Runtime<'_> {
             self.revision = selected.revision;
             let content = crate::content_evidence::Drawing::capture(
                 &self.scene,
-                self.installed_key == self.key
+                self.installed_matches_key
                     && self.generation == self.state.now_playing_generation(),
                 self.installed_artwork,
             );
@@ -674,7 +691,7 @@ impl Runtime<'_> {
                 || lyrics_report_needed
                 || (self.first_paint.is_some() && !self.first_paint_complete);
             let serial = frame.submit_with_notify(&self.scene, need_painted);
-            let continuous = match &presentation {
+            let continuous = match presentation.as_ref() {
                 Presentation::NowPlaying(value) => {
                     value.activity.is_some()
                         || value.status.motion != roonscape_renderer::StatusIndicatorMotion::Static
@@ -699,7 +716,7 @@ impl Runtime<'_> {
                     active: self.motion,
                     capture_ready: self.configuration.behavior
                         == PresentationBehavior::StaticFixture
-                        && self.installed_key == self.key
+                        && self.installed_matches_key
                         && self.generation == self.state.now_playing_generation(),
                 });
                 while self.paint_records.len() > 16 {
@@ -855,7 +872,7 @@ impl WindowEvents for Runtime<'_> {
                     .state
                     .frame_at(self.clock.elapsed())
                     .is_ok_and(|frame| {
-                        frame.presentation == self.rendered
+                        frame.presentation == *self.rendered
                             && frame.inactivity_opacity == self.last_inactivity_opacity
                     })
             {

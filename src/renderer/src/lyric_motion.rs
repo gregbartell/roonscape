@@ -1,6 +1,8 @@
+use std::cmp::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
-use roonscape_renderer::LyricPresentation;
+use roonscape_renderer::{LyricHandoff, LyricPresentation};
 
 const COMPOSITION_TRANSITION_DURATION: Duration = Duration::from_millis(580);
 const LYRIC_DISCOVERY_GRACE: Duration = Duration::from_secs(3);
@@ -105,32 +107,110 @@ impl ScalarMotion {
 }
 
 #[derive(Clone, Debug)]
+struct MergedCue {
+    role: LyricColorRole,
+    index: i64,
+    is_blank: bool,
+    text: String,
+    from_emphasis: f64,
+    to_emphasis: f64,
+    from_opacity: f64,
+    to_opacity: f64,
+    from_extent: f64,
+    to_extent: f64,
+    from_color_weights: [f64; 3],
+    to_color_weights: [f64; 3],
+}
+
+#[derive(Clone, Debug)]
 struct CueMotion {
+    id: u64,
     source: LyricPresentation,
     target: LyricPresentation,
+    source_anchor: i64,
+    target_anchor: i64,
+    cause: LyricMotionCause,
+    merged: Vec<MergedCue>,
     elapsed: Duration,
     duration: Duration,
 }
 
 impl CueMotion {
-    fn from_presentation(lyrics: &LyricPresentation) -> Option<Self> {
+    fn from_presentation(id: u64, lyrics: &LyricPresentation) -> Option<Self> {
         let handoff = lyrics.handoff.as_ref()?;
         let mut source = lyrics.clone();
         source.handoff = None;
         let mut target = source.clone();
         target.current_index = handoff.target_index;
         target.preparing = false;
+        let source_anchor = anchor_index(&source);
+        let target_anchor = anchor_index(&target);
         // Consecutive blanks share one anchor and require no visible handoff.
-        if anchor_index(&source) == anchor_index(&target) && !source.preparing {
+        if source_anchor == target_anchor && !source.preparing {
             return None;
         }
+        let cause = cue_change_cause(&source, &target);
+        let source_cues = stable_cues(Some(&source));
+        let target_cues = stable_cues(Some(&target));
+        let merged = merge_cues(&source_cues, &target_cues);
         Some(Self {
+            id,
             source,
             target,
+            source_anchor,
+            target_anchor,
+            cause,
+            merged,
             elapsed: handoff.elapsed,
             duration: handoff.duration,
         })
     }
+
+    fn matches_presentation(&self, lyrics: &LyricPresentation, handoff: &LyricHandoff) -> bool {
+        self.source.timeline_signature == lyrics.timeline_signature
+            && self.source.current_index == lyrics.current_index
+            && self.source.preparing == lyrics.preparing
+            && self.target.current_index == handoff.target_index
+            && (Arc::ptr_eq(&self.source.timeline, &lyrics.timeline)
+                || self.source.timeline == lyrics.timeline)
+    }
+
+    fn progress(&self) -> f64 {
+        smoothstep(self.elapsed.as_secs_f64() / self.duration.as_secs_f64())
+    }
+}
+
+#[derive(Clone, Debug)]
+enum CachedFrameSource {
+    Unset,
+    Empty,
+    Stable {
+        timeline_signature: u64,
+        timeline: Arc<[String]>,
+        current_index: usize,
+        preparing: bool,
+    },
+    Motion {
+        id: u64,
+    },
+}
+
+fn empty_lyric_frame() -> LyricFrame {
+    LyricFrame {
+        composition_progress: 0.0,
+        cause: LyricMotionCause::Settled,
+        cues: Vec::new(),
+        anchors: Vec::new(),
+        cue_motion_active: false,
+        composition_motion_active: false,
+    }
+}
+
+fn same_lyric_base(a: &LyricPresentation, b: &LyricPresentation) -> bool {
+    a.timeline_signature == b.timeline_signature
+        && a.current_index == b.current_index
+        && a.preparing == b.preparing
+        && (Arc::ptr_eq(&a.timeline, &b.timeline) || a.timeline == b.timeline)
 }
 
 pub(crate) struct LyricMotion {
@@ -139,11 +219,15 @@ pub(crate) struct LyricMotion {
     displayed: Option<LyricPresentation>,
     cause: LyricMotionCause,
     cue_motion: Option<CueMotion>,
+    next_motion_id: u64,
     composition: ScalarMotion,
     playback_sample: Option<PlaybackSample>,
     timing_discontinuity: bool,
     discovery_started_at: Option<Duration>,
     pub(crate) discovery_expiry_deferred: bool,
+    cached_frame: LyricFrame,
+    cached_source: CachedFrameSource,
+    cached_has_visible_cue: bool,
 }
 
 struct PlaybackSample {
@@ -155,6 +239,12 @@ struct PlaybackSample {
 
 impl LyricMotion {
     pub(crate) fn new(revision: u64, lyrics: Option<&LyricPresentation>) -> Self {
+        let mut next_motion_id = 1;
+        let cue_motion = lyrics.and_then(|lyrics| {
+            let id = next_motion_id;
+            next_motion_id += 1;
+            CueMotion::from_presentation(id, lyrics)
+        });
         Self {
             revision,
             semantic: lyrics.cloned().map(|mut lyrics| {
@@ -163,12 +253,16 @@ impl LyricMotion {
             }),
             displayed: lyrics.cloned(),
             cause: LyricMotionCause::Settled,
-            cue_motion: lyrics.and_then(CueMotion::from_presentation),
+            cue_motion,
+            next_motion_id,
             composition: ScalarMotion::settled(f64::from(lyrics.is_some())),
             playback_sample: None,
             timing_discontinuity: false,
             discovery_started_at: None,
             discovery_expiry_deferred: false,
+            cached_frame: empty_lyric_frame(),
+            cached_source: CachedFrameSource::Unset,
+            cached_has_visible_cue: false,
         }
     }
 
@@ -291,16 +385,73 @@ impl LyricMotion {
         now: Duration,
         animations_enabled: bool,
     ) {
+        let revision_changed = revision != self.revision;
+        let external_seek = revision_changed && self.timing_discontinuity;
+        // Fast path: steady-state or ongoing cue handoff on unchanged base lyrics.
+        if !external_seek {
+            match (self.semantic.as_ref(), lyrics) {
+                (None, None) => {
+                    self.revision = revision;
+                    self.cue_motion = None;
+                    if !animations_enabled {
+                        self.composition = ScalarMotion::settled(0.0);
+                    }
+                    return;
+                }
+                (Some(semantic), Some(incoming))
+                    if same_lyric_base(semantic, incoming)
+                        && self
+                            .displayed
+                            .as_ref()
+                            .is_some_and(|displayed| same_lyric_base(displayed, incoming)) =>
+                {
+                    self.revision = revision;
+                    if animations_enabled {
+                        if let Some(handoff) = &incoming.handoff {
+                            if let Some(existing) = &mut self.cue_motion
+                                && existing.matches_presentation(incoming, handoff)
+                            {
+                                existing.elapsed = handoff.elapsed;
+                                existing.duration = handoff.duration;
+                                self.cause = existing.cause;
+                                return;
+                            }
+                            let id = self.next_motion_id;
+                            self.next_motion_id += 1;
+                            self.cue_motion = CueMotion::from_presentation(id, incoming);
+                            if let Some(motion) = &self.cue_motion {
+                                self.cause = motion.cause;
+                            }
+                        } else {
+                            self.cue_motion = None;
+                        }
+                    } else {
+                        self.cue_motion = None;
+                        self.composition = ScalarMotion::settled(1.0);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         let mut next = lyrics.cloned();
-        self.cue_motion = lyrics
-            .filter(|_| animations_enabled)
-            .and_then(CueMotion::from_presentation);
+        self.cue_motion = lyrics.filter(|_| animations_enabled).and_then(|incoming| {
+            let handoff = incoming.handoff.as_ref()?;
+            if let Some(mut existing) = self.cue_motion.take()
+                && existing.matches_presentation(incoming, handoff)
+            {
+                existing.elapsed = handoff.elapsed;
+                existing.duration = handoff.duration;
+                return Some(existing);
+            }
+            let id = self.next_motion_id;
+            self.next_motion_id += 1;
+            CueMotion::from_presentation(id, incoming)
+        });
         if let Some(next) = &mut next {
             next.handoff = None;
         }
-        let revision_changed = revision != self.revision;
         self.revision = revision;
-        let external_seek = revision_changed && self.timing_discontinuity;
         let timeline_changed = self
             .semantic
             .as_ref()
@@ -327,9 +478,9 @@ impl LyricMotion {
             self.cause = LyricMotionCause::ExternalSeek;
         } else {
             if let Some(motion) = &self.cue_motion {
-                self.cause = cue_change_cause(&motion.source, &motion.target);
+                self.cause = motion.cause;
             } else if let Some((source, target)) = self.semantic.as_ref().zip(next.as_ref())
-                && source != target
+                && !same_lyric_base(source, target)
             {
                 self.cause = cue_change_cause(source, target);
             }
@@ -341,6 +492,100 @@ impl LyricMotion {
         if !animations_enabled {
             self.composition = ScalarMotion::settled(f64::from(self.semantic.is_some()));
         }
+    }
+
+    pub(crate) fn prepare_frame(&mut self, now: Duration) -> f64 {
+        let composition_progress = self.composition.value_at(now);
+        let composition_motion_active = self.composition.is_active_at(now);
+        self.cached_frame.composition_progress = composition_progress;
+        self.cached_frame.cause = self.cause;
+        self.cached_frame.composition_motion_active = composition_motion_active;
+        if let Some(motion) = &self.cue_motion {
+            self.cached_frame.cue_motion_active = true;
+            let progress = motion.progress();
+            let same_motion = matches!(self.cached_source, CachedFrameSource::Motion { id } if id == motion.id);
+            if same_motion && self.cached_frame.cues.len() == motion.merged.len() {
+                let mut has_visible = false;
+                for (cue, entry) in self.cached_frame.cues.iter_mut().zip(&motion.merged) {
+                    apply_merged_cue(cue, entry, progress);
+                    if !entry.is_blank && cue.opacity > 0.0 {
+                        has_visible = true;
+                    }
+                }
+                self.cached_has_visible_cue = has_visible;
+            } else {
+                self.cached_frame.cues.clear();
+                self.cached_frame.cues.reserve(motion.merged.len());
+                let mut has_visible = false;
+                for entry in &motion.merged {
+                    let cue = materialize_merged_cue(entry, progress);
+                    if !entry.is_blank && cue.opacity > 0.0 {
+                        has_visible = true;
+                    }
+                    self.cached_frame.cues.push(cue);
+                }
+                self.cached_has_visible_cue = has_visible;
+                self.cached_source = CachedFrameSource::Motion { id: motion.id };
+            }
+            self.cached_frame.anchors.clear();
+            self.cached_frame
+                .anchors
+                .push((motion.source_anchor, 1.0 - progress));
+            self.cached_frame
+                .anchors
+                .push((motion.target_anchor, progress));
+        } else {
+            self.cached_frame.cue_motion_active = false;
+            match self.displayed.as_ref() {
+                None => {
+                    if !matches!(self.cached_source, CachedFrameSource::Empty) {
+                        self.cached_frame.cues.clear();
+                        self.cached_frame.anchors.clear();
+                        self.cached_has_visible_cue = false;
+                        self.cached_source = CachedFrameSource::Empty;
+                    }
+                }
+                Some(lyrics) => {
+                    let matches_cache = matches!(
+                        &self.cached_source,
+                        CachedFrameSource::Stable {
+                            timeline_signature,
+                            timeline,
+                            current_index,
+                            preparing,
+                        } if *timeline_signature == lyrics.timeline_signature
+                            && *current_index == lyrics.current_index
+                            && *preparing == lyrics.preparing
+                            && Arc::ptr_eq(timeline, &lyrics.timeline)
+                    );
+                    if !matches_cache {
+                        self.cached_frame.cues = stable_cues(Some(lyrics));
+                        self.cached_frame.anchors.clear();
+                        self.cached_frame.anchors.push((anchor_index(lyrics), 1.0));
+                        self.cached_has_visible_cue = self
+                            .cached_frame
+                            .cues
+                            .iter()
+                            .any(|cue| !cue.text.trim().is_empty() && cue.opacity > 0.0);
+                        self.cached_source = CachedFrameSource::Stable {
+                            timeline_signature: lyrics.timeline_signature,
+                            timeline: Arc::clone(&lyrics.timeline),
+                            current_index: lyrics.current_index,
+                            preparing: lyrics.preparing,
+                        };
+                    }
+                }
+            }
+        }
+        composition_progress
+    }
+
+    pub(crate) fn cached_frame(&self) -> &LyricFrame {
+        &self.cached_frame
+    }
+
+    pub(crate) fn cached_has_visible_cue(&self) -> bool {
+        self.cached_has_visible_cue
     }
 
     pub(crate) fn frame_at(&self, now: Duration) -> LyricFrame {
@@ -412,51 +657,103 @@ fn cue_change_cause(source: &LyricPresentation, target: &LyricPresentation) -> L
     }
 }
 
-fn cue_motion_frame(motion: &CueMotion) -> (Vec<LyricCueFrame>, Vec<(i64, f64)>) {
-    let progress = smoothstep(motion.elapsed.as_secs_f64() / motion.duration.as_secs_f64());
-    let source = stable_cues(Some(&motion.source));
-    let target = stable_cues(Some(&motion.target));
-    let mut indices: Vec<_> = source.iter().chain(&target).map(|cue| cue.index).collect();
-    indices.sort_unstable();
-    indices.dedup();
-    let cues = indices
-        .into_iter()
-        .map(|index| {
-            let before = source.iter().find(|cue| cue.index == index);
-            let after = target.iter().find(|cue| cue.index == index);
-            let mut cue = after.or(before).unwrap().clone();
-            cue.emphasis = mix(
-                before.map_or(0.0, |cue| cue.emphasis),
-                after.map_or(0.0, |cue| cue.emphasis),
-                progress,
-            );
-            cue.opacity = mix(
-                before.map_or(0.0, |cue| cue.opacity),
-                after.map_or(0.0, |cue| cue.opacity),
-                progress,
-            );
+fn merge_cues(source: &[LyricCueFrame], target: &[LyricCueFrame]) -> Vec<MergedCue> {
+    let mut merged = Vec::with_capacity(source.len().max(target.len()) + 1);
+    let (mut i, mut j) = (0, 0);
+    while i < source.len() || j < target.len() {
+        let (before, after) = match (source.get(i), target.get(j)) {
+            (Some(s), Some(t)) => match s.index.cmp(&t.index) {
+                Ordering::Less => {
+                    i += 1;
+                    (Some(s), None)
+                }
+                Ordering::Greater => {
+                    j += 1;
+                    (None, Some(t))
+                }
+                Ordering::Equal => {
+                    i += 1;
+                    j += 1;
+                    (Some(s), Some(t))
+                }
+            },
+            (Some(s), None) => {
+                i += 1;
+                (Some(s), None)
+            }
+            (None, Some(t)) => {
+                j += 1;
+                (None, Some(t))
+            }
+            (None, None) => break,
+        };
+        let base = after.or(before).unwrap();
+        let is_blank = base.text.trim().is_empty();
+        merged.push(MergedCue {
+            role: base.role,
+            index: base.index,
+            is_blank,
+            text: base.text.clone(),
+            from_emphasis: before.map_or(0.0, |cue| cue.emphasis),
+            to_emphasis: after.map_or(0.0, |cue| cue.emphasis),
+            from_opacity: before.map_or(0.0, |cue| cue.opacity),
+            to_opacity: after.map_or(0.0, |cue| cue.opacity),
             // Timed blank rows keep their extent in both endpoints. Only the
             // synthetic preparation anchor yields its space as lyrics begin.
-            cue.extent = if cue.text.trim().is_empty() {
-                mix(
-                    before.map_or(0.0, |cue| cue.extent),
-                    after.map_or(0.0, |cue| cue.extent),
-                    progress,
-                )
+            from_extent: if is_blank {
+                before.map_or(0.0, |cue| cue.extent)
             } else {
                 1.0
-            };
-            let from = before.map_or(cue.color_weights, |cue| cue.color_weights);
-            let to = after.map_or(cue.color_weights, |cue| cue.color_weights);
-            cue.color_weights = std::array::from_fn(|index| mix(from[index], to[index], progress));
-            cue
-        })
-        .collect();
-    let mut anchors = vec![(anchor_index(&motion.source), 1.0)];
-    for (_, weight) in &mut anchors {
-        *weight *= 1.0 - progress;
+            },
+            to_extent: if is_blank {
+                after.map_or(0.0, |cue| cue.extent)
+            } else {
+                1.0
+            },
+            from_color_weights: before.map_or(base.color_weights, |cue| cue.color_weights),
+            to_color_weights: after.map_or(base.color_weights, |cue| cue.color_weights),
+        });
     }
-    anchors.push((anchor_index(&motion.target), progress));
+    merged
+}
+
+fn apply_merged_cue(cue: &mut LyricCueFrame, entry: &MergedCue, progress: f64) {
+    cue.emphasis = mix(entry.from_emphasis, entry.to_emphasis, progress);
+    cue.opacity = mix(entry.from_opacity, entry.to_opacity, progress);
+    cue.extent = if entry.is_blank {
+        mix(entry.from_extent, entry.to_extent, progress)
+    } else {
+        1.0
+    };
+    cue.color_weights =
+        std::array::from_fn(|index| mix(entry.from_color_weights[index], entry.to_color_weights[index], progress));
+}
+
+fn materialize_merged_cue(entry: &MergedCue, progress: f64) -> LyricCueFrame {
+    let mut cue = LyricCueFrame {
+        role: entry.role,
+        index: entry.index,
+        extent: 1.0,
+        text: entry.text.clone(),
+        emphasis: 0.0,
+        opacity: 0.0,
+        color_weights: entry.to_color_weights,
+    };
+    apply_merged_cue(&mut cue, entry, progress);
+    cue
+}
+
+fn cue_motion_frame(motion: &CueMotion) -> (Vec<LyricCueFrame>, Vec<(i64, f64)>) {
+    let progress = motion.progress();
+    let cues = motion
+        .merged
+        .iter()
+        .map(|entry| materialize_merged_cue(entry, progress))
+        .collect();
+    let anchors = vec![
+        (motion.source_anchor, 1.0 - progress),
+        (motion.target_anchor, progress),
+    ];
     (cues, anchors)
 }
 
