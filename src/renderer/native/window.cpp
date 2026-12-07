@@ -514,7 +514,7 @@ struct RsWindow {
                 const auto &g=current->graphics[i];
                 animated=animated || (g.has_pigment_currents && g.weight>0);
                 if (current->graphicTextures[i][2]) noiseTexture=current->graphicTextures[i][2];
-                shared=shared && current->opaqueArtwork[i]
+                shared=shared && current->opaqueArtwork[i] && g.artwork_opacity==1.0f
                     && vector(g.artwork_bounds)==vector(first.artwork_bounds)
                     && vector(g.plate_bounds)==vector(first.plate_bounds)
                     && g.border_width==first.border_width
@@ -546,7 +546,11 @@ struct RsWindow {
                 }
                 set("background",vector(g.background)); set("border",vector(g.border));
                 set("plate",vector(g.plate)); set("quiet",vector(g.quiet));
-                if (!shared) { set("muted",vector(g.muted)); set("hasArtwork",textures[0]!=0); }
+                if (!shared) {
+                    set("muted",vector(g.muted));
+                    set("hasArtwork",textures[0]!=0);
+                    set("artworkOpacity",g.artwork_opacity);
+                }
                 set("shadowAlpha",g.shadow_alpha); set("weight",g.weight);
                 set("hasGradient",textures[1]!=0);
                 if (animated) {

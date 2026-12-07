@@ -141,43 +141,50 @@ fn write(output: &mut impl Write, entry: &Value) -> io::Result<()> {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Drawing {
-    target_artwork: Option<u64>,
-    artwork: Vec<(u64, f32)>,
-    progress: Option<f32>,
-    ready: bool,
+    pub(crate) target_artwork: Option<u64>,
+    pub(crate) artwork: Vec<(u64, f32)>,
+    pub(crate) progress: Option<f32>,
+    pub(crate) ready: bool,
 }
 impl Drawing {
+    pub(crate) fn from_scene(
+        scene: &crate::qt_window::Scene<'_>,
+        ready: bool,
+        target: Option<u64>,
+    ) -> Self {
+        let artwork: Vec<_> = scene
+            .graphics
+            .iter()
+            .filter_map(|graphic| {
+                let effective_weight =
+                    graphic.geometry.weight * graphic.geometry.artwork_opacity;
+                graphic
+                    .artwork
+                    .as_ref()
+                    .filter(|_| effective_weight > 0.0)
+                    .map(|texture| (texture.identity(), effective_weight))
+            })
+            .collect();
+        let ready = ready
+            && target.is_none_or(|target| artwork.iter().any(|(resource, _)| *resource == target));
+        let progress = scene
+            .sprites
+            .iter()
+            .find(|sprite| sprite.geometry.kind == crate::qt_window::SpriteKind::Progress)
+            .map(|sprite| sprite.geometry.uv.x);
+        Self {
+            target_artwork: target,
+            artwork,
+            progress,
+            ready,
+        }
+    }
+
     pub(crate) fn capture(
         scene: &crate::qt_window::Scene<'_>,
         ready: bool,
         target: Option<u64>,
     ) -> Option<Self> {
-        enabled().then(|| {
-            let artwork: Vec<_> = scene
-                .graphics
-                .iter()
-                .filter_map(|graphic| {
-                    graphic
-                        .artwork
-                        .as_ref()
-                        .filter(|_| graphic.geometry.weight > 0.0)
-                        .map(|texture| (texture.identity(), graphic.geometry.weight))
-                })
-                .collect();
-            let ready = ready
-                && target
-                    .is_none_or(|target| artwork.iter().any(|(resource, _)| *resource == target));
-            let progress = scene
-                .sprites
-                .iter()
-                .find(|sprite| sprite.geometry.kind == crate::qt_window::SpriteKind::Progress)
-                .map(|sprite| sprite.geometry.uv.x);
-            Self {
-                target_artwork: target,
-                artwork,
-                progress,
-                ready,
-            }
-        })
+        enabled().then(|| Self::from_scene(scene, ready, target))
     }
 }

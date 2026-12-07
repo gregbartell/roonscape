@@ -324,7 +324,7 @@ fn layout_flip_fades_the_whole_foreground(
             .graphics
             .iter()
             .filter(|graphic| graphic.geometry.artwork_bounds.width > 0.0)
-            .map(|graphic| graphic.geometry.weight)
+            .map(|graphic| graphic.geometry.weight * graphic.geometry.artwork_opacity)
             .sum()
     };
     let assert_whole_fade = |scene: &Scene<'_>, full: &Scene<'_>| {
@@ -342,13 +342,24 @@ fn layout_flip_fades_the_whole_foreground(
         }
         assert_eq!(scene.sprites.len(), full.sprites.len());
     };
+    let art_id = before.graphics[0].artwork.as_ref().unwrap().identity();
     let departing = view.render(ms(122), true);
+    assert_eq!(departing.graphics.len(), 1);
     assert_whole_fade(&departing, &before);
+    let departing_evidence = content_evidence::Drawing::from_scene(&departing, true, Some(art_id));
+    assert_eq!(departing_evidence.artwork.len(), 1);
+    assert_eq!(departing_evidence.artwork[0].0, art_id);
+    close(departing_evidence.artwork[0].1, art_weight(&departing));
+    assert!(departing_evidence.ready);
     assert!(!view.departure_complete(ms(234), true));
     assert!(view.departure_complete(ms(235), true));
     let invisible = view.render(ms(235), true);
+    assert_eq!(invisible.graphics.len(), 1);
     graphics_complete(&invisible);
     close(art_weight(&invisible), 0.0);
+    let invisible_evidence = content_evidence::Drawing::from_scene(&invisible, true, Some(art_id));
+    assert!(invisible_evidence.artwork.is_empty());
+    assert!(!invisible_evidence.ready);
     assert!(
         invisible
             .sprites
@@ -423,10 +434,12 @@ fn layout_flip_fades_the_whole_foreground(
     }
     interrupted_reveal.begin_departure(&next, ms(347), true);
     let retargeted = interrupted_reveal.render(ms(347), true);
+    assert!(retargeted.graphics.len() <= 2);
     assert_whole_fade(&retargeted, &settled);
     close(progress_alpha(&retargeted), progress_alpha(&revealing));
     close(art_weight(&retargeted), art_weight(&revealing));
     let retiring = interrupted_reveal.render(ms(430), true);
+    assert!(retiring.graphics.len() <= 2);
     assert!(progress_alpha(&retiring) < progress_alpha(&retargeted));
     assert!(art_weight(&retiring) < art_weight(&retargeted));
 

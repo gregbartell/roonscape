@@ -9,7 +9,7 @@ struct Graphic {
     vec4 bounds, plateBounds;
     vec4 background, border, plate, quiet, muted;
     uvec3 steps;
-    float borderWidth, shadowRadius, shadowY, shadowAlpha, weight;
+    float borderWidth, shadowRadius, shadowY, shadowAlpha, weight, artworkOpacity;
     bool hasArtwork, hasGradient;
 #ifdef PIGMENT_CURRENTS
     bool hasPigmentCurrents;
@@ -234,23 +234,25 @@ vec3 drawGraphic(int slot, sampler2D artwork, isampler2D lookup) {
     g.shadowRadius = graphics[0].shadowRadius;
     g.shadowY = graphics[0].shadowY;
     g.hasArtwork = true;
+    g.artworkOpacity = 1.0;
 #endif
     vec2 p = position * viewport;
     vec4 inside = g.bounds + vec4(g.borderWidth, g.borderWidth, -2*g.borderWidth, -2*g.borderWidth);
     float inner = coverage(p, inside);
     vec4 texel = vec4(0);
-    if (g.hasArtwork && inner > 0.0) {
+    if (g.hasArtwork && g.artworkOpacity > 0.0 && inner > 0.0) {
         texel = texture(artwork, (p-inside.xy)/inside.zw);
         // Opaque artwork completely covers the backdrop and decorations.
-        if (inner == 1.0 && texel.a == 1.0) return texel.rgb;
+        if (g.artworkOpacity == 1.0 && inner == 1.0 && texel.a == 1.0) return texel.rgb;
     }
-    vec3 result;
+    vec3 background;
 #ifdef PIGMENT_CURRENTS
-    if (g.hasPigmentCurrents) result = pigmentColor(pigmentCurrents[slot]);
+    if (g.hasPigmentCurrents) background = pigmentColor(pigmentCurrents[slot]);
     else
 #endif
-    result = g.hasGradient ? gradientColor(g, lookup) : g.background.rgb;
-    if (g.bounds.z <= 0.0 || g.bounds.w <= 0.0) return result;
+    background = g.hasGradient ? gradientColor(g, lookup) : g.background.rgb;
+    if (g.bounds.z <= 0.0 || g.bounds.w <= 0.0 || g.artworkOpacity <= 0.0) return background;
+    vec3 result = background;
     vec4 shadowBounds = g.bounds + vec4(0, g.shadowY, 0, 0);
     result = mix(result, g.background.rgb, shadow(p, shadowBounds, g.shadowRadius)*g.shadowAlpha);
     result = mix(result, g.plate.rgb, coverage(p, g.plateBounds)*g.plate.a);
@@ -273,7 +275,7 @@ vec3 drawGraphic(int slot, sampler2D artwork, isampler2D lookup) {
     if (g.hasArtwork) {
         result = mix(result, texel.rgb, inner*texel.a);
     }
-    return result;
+    return mix(background, result, g.artworkOpacity);
 }
 void main() {
     vec3 result = vec3(0);

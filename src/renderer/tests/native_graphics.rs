@@ -202,6 +202,8 @@ fn add_pigment_currents_cases<'a>(
     cases: &mut VecDeque<GradientCase<'a>>,
     uploader: Uploader<'a>,
     noise: &Texture<'a>,
+    opaque_artwork: &Texture<'a>,
+    rgba_artwork: &Texture<'a>,
 ) -> [PresentationPalette; 2] {
     let mut capture = |name, graphics, sprites| {
         cases.push_back(GradientCase {
@@ -308,9 +310,108 @@ fn add_pigment_currents_cases<'a>(
     }
     let (name, [static_weight, vivid_weight, _]) = MIXED_BLEND;
     static_frame.geometry.weight = static_weight;
-    let mut vivid_frame = vivid_frame;
-    vivid_frame.geometry.weight = vivid_weight;
-    capture(name, vec![static_frame, vivid_frame], vec![]);
+    let mut vivid_mixed = vivid_frame.clone();
+    vivid_mixed.geometry.weight = vivid_weight;
+    capture(name, vec![static_frame, vivid_mixed], vec![]);
+
+    // Scene::fade_artwork() must match explicit two-slot blending for opaque
+    // RGB artwork, RGBA artwork, quiet fields, and OLED protection without
+    // cloning background slots.
+    let make_decorated_currents = |artwork: Option<Texture<'a>>| {
+        let mut frame = vivid_frame.clone();
+        let bounds = Rect::new(80.25, 92.5, 220.75, 180.125);
+        frame.artwork = artwork;
+        frame.geometry.artwork_bounds = bounds;
+        frame.geometry.border = Color::new(vivid_palette.primary_text, 0.25);
+        frame.geometry.border_width = 2.0;
+        frame.geometry.plate_bounds = Rect::new(
+            bounds.x + 12.0,
+            bounds.y + 8.0,
+            bounds.width,
+            bounds.height,
+        );
+        frame.geometry.plate = Color::new(vivid_palette.accent, 1.0);
+        frame.geometry.quiet = Color::new(vivid_palette.artwork_field, 1.0);
+        frame.geometry.muted = Color::new(vivid_palette.muted_text, 1.0);
+        frame.geometry.shadow_radius = 14.0;
+        frame.geometry.shadow_y = 4.0;
+        frame.geometry.shadow_alpha = 0.45;
+        frame
+    };
+    let explicit_fade = |base: &Graphic<'a>, opacity: f32| {
+        if opacity == 0.0 {
+            let mut bg = base.clone();
+            bg.clear_artwork();
+            return Scene {
+                graphics: vec![bg],
+                sprites: vec![],
+            };
+        }
+        if opacity == 1.0 {
+            return Scene {
+                graphics: vec![base.clone()],
+                sprites: vec![],
+            };
+        }
+        let mut full = base.clone();
+        full.geometry.weight *= opacity;
+        let mut bg = base.clone();
+        bg.clear_artwork();
+        bg.geometry.weight *= 1.0 - opacity;
+        Scene {
+            graphics: vec![full, bg],
+            sprites: vec![],
+        }
+    };
+    for artwork in [
+        Some(opaque_artwork.clone()),
+        Some(rgba_artwork.clone()),
+        None,
+    ] {
+        let base = make_decorated_currents(artwork);
+        for opacity in [0.0_f32, 0.37, 0.5, 1.0] {
+            let reference = explicit_fade(&base, opacity);
+            let mut faded = Scene {
+                graphics: vec![base.clone()],
+                sprites: vec![],
+            };
+            faded.fade_artwork(opacity);
+            assert_eq!(faded.graphics.len(), 1);
+            cases.push_back(GradientCase {
+                scene: reference,
+                expected: ExpectedPixels::SaveReference,
+                viewport: CURRENTS_VIEWPORT,
+            });
+            cases.push_back(GradientCase {
+                scene: faded,
+                expected: if opacity == 0.0 || opacity == 1.0 {
+                    ExpectedPixels::SavedReference
+                } else {
+                    ExpectedPixels::SavedReferenceWithin(1)
+                },
+                viewport: CURRENTS_VIEWPORT,
+            });
+        }
+        let mut reference_oled = explicit_fade(&base, 0.5);
+        reference_oled.apply_oled_protection(LayoutOffset { x: 12.0, y: -8.0 }, 1.0, 0.6);
+        let mut faded_oled = Scene {
+            graphics: vec![base],
+            sprites: vec![],
+        };
+        faded_oled.fade_artwork(0.5);
+        faded_oled.apply_oled_protection(LayoutOffset { x: 12.0, y: -8.0 }, 1.0, 0.6);
+        assert_eq!(faded_oled.graphics.len(), 1);
+        cases.push_back(GradientCase {
+            scene: reference_oled,
+            expected: ExpectedPixels::SaveReference,
+            viewport: CURRENTS_VIEWPORT,
+        });
+        cases.push_back(GradientCase {
+            scene: faded_oled,
+            expected: ExpectedPixels::SavedReferenceWithin(1),
+            viewport: CURRENTS_VIEWPORT,
+        });
+    }
     [bright_palette, vivid_palette]
 }
 
@@ -833,6 +934,7 @@ fn main() {
                 shadow_y: 6.0,
                 shadow_alpha: 0.38,
                 weight,
+                artwork_opacity: 1.0,
             },
             ..Graphic::default()
         }
@@ -1132,7 +1234,8 @@ fn main() {
             viewport,
         });
     }
-    let [bright_palette, vivid_palette] = add_pigment_currents_cases(&mut cases, uploader, &noise);
+    let [bright_palette, vivid_palette] =
+        add_pigment_currents_cases(&mut cases, uploader, &noise, &opaque_images[0], &rgba_images[0]);
     let case_count = cases.len();
     let mut check = GradientCheck {
         cases,
@@ -1141,7 +1244,7 @@ fn main() {
         reference: None,
         captures: HashMap::new(),
     };
-    window.timer(30000, 99);
+    window.timer(120000, 99);
     window.run(&mut check).unwrap();
     assert_eq!(
         check.passed, case_count,

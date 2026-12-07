@@ -28,7 +28,7 @@ struct RsGraphic {
     RsRect plate_bounds;
     RsColor background, border, plate, quiet, muted;
     uint32_t origin, step_x, step_y;
-    float border_width, shadow_radius, shadow_y, shadow_alpha, weight;
+    float border_width, shadow_radius, shadow_y, shadow_alpha, weight, artwork_opacity;
     RsPigmentCurrents pigment_currents;
     bool has_pigment_currents;
 };

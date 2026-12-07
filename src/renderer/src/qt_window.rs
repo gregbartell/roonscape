@@ -146,7 +146,7 @@ impl Color {
     }
 }
 
-#[derive(Clone, Copy, Default, serde::Serialize)]
+#[derive(Clone, Copy, serde::Serialize)]
 #[repr(C)]
 pub(crate) struct GraphicGeometry {
     pub artwork_bounds: Rect,
@@ -164,6 +164,30 @@ pub(crate) struct GraphicGeometry {
     pub shadow_y: f32,
     pub shadow_alpha: f32,
     pub weight: f32,
+    pub artwork_opacity: f32,
+}
+
+impl Default for GraphicGeometry {
+    fn default() -> Self {
+        Self {
+            artwork_bounds: Rect::default(),
+            plate_bounds: Rect::default(),
+            background: Color::default(),
+            border: Color::default(),
+            plate: Color::default(),
+            quiet: Color::default(),
+            muted: Color::default(),
+            origin: 0,
+            step_x: 0,
+            step_y: 0,
+            border_width: 0.0,
+            shadow_radius: 0.0,
+            shadow_y: 0.0,
+            shadow_alpha: 0.0,
+            weight: 0.0,
+            artwork_opacity: 1.0,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -274,6 +298,7 @@ impl Graphic<'_> {
         self.artwork = None;
         self.geometry.artwork_bounds = Rect::default();
         self.geometry.plate_bounds = Rect::default();
+        self.geometry.artwork_opacity = 0.0;
     }
 }
 
@@ -367,22 +392,16 @@ impl Scene<'_> {
         if opacity == 1.0 {
             return;
         }
-        let mut backgrounds = Vec::new();
         for graphic in &mut self.graphics {
             if graphic.geometry.artwork_bounds.width == 0.0 {
                 continue;
             }
-            if opacity == 0.0 {
+            if opacity <= 0.0 {
                 graphic.clear_artwork();
             } else {
-                let mut background = graphic.clone();
-                background.clear_artwork();
-                background.geometry.weight *= 1.0 - opacity;
-                backgrounds.push(background);
-                graphic.geometry.weight *= opacity;
+                graphic.geometry.artwork_opacity *= opacity;
             }
         }
-        self.graphics.extend(backgrounds);
     }
 
     pub fn apply_oled_protection(
