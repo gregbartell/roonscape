@@ -10,6 +10,7 @@
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
 #include <QOpenGLShaderProgram>
+#include <QQuickGraphicsConfiguration>
 #include <QQuickWindow>
 #include <QQuickItem>
 #include <QSGRenderNode>
@@ -399,6 +400,8 @@ struct RsWindow {
         format.setVersion(3,3);
         format.setProfile(QSurfaceFormat::CoreProfile);
         format.setAlphaBufferSize(0);
+        format.setDepthBufferSize(0);
+        format.setStencilBufferSize(0);
         format.setSwapInterval(1);
         QSurfaceFormat::setDefaultFormat(format);
         QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
@@ -411,6 +414,9 @@ struct RsWindow {
         renderWake->setSingleShot(true);
         renderWake->setTimerType(Qt::PreciseTimer);
         QObject::connect(renderWake,&QTimer::timeout,window.get(),[this] { window->update(); });
+        QQuickGraphicsConfiguration graphicsConfig;
+        graphicsConfig.setDepthBufferFor2D(false);
+        window->setGraphicsConfiguration(graphicsConfig);
         window->setTitle("RoonScape");
         window->setColor(Qt::black);
         window->resize(int(width),int(height));
@@ -573,8 +579,19 @@ struct RsWindow {
             if (callbacks.render) callbacks.render(callbacks.context,frameTime.load(std::memory_order_relaxed),
                 renderSize.width(),renderSize.height(),renderRate,renderScale);
         }
-        if (!current || !graphicsSingle || !pigment || !sprites) return;
-        auto *gl = QOpenGLContext::currentContext()->extraFunctions();
+        auto *context = QOpenGLContext::currentContext();
+        if (!context) return;
+        auto *gl = context->extraFunctions();
+        const QSize physical = renderSize*renderScale;
+        if (physical.width()<=0 || physical.height()<=0 || renderSize.width()<=0 || renderSize.height()<=0) return;
+        if (!current || !graphicsSingle || !pigment || !sprites) {
+            gl->glViewport(0,0,physical.width(),physical.height());
+            gl->glDisable(GL_SCISSOR_TEST);
+            gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+            gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
+            gl->glClear(GL_COLOR_BUFFER_BIT);
+            return;
+        }
         for (auto &texture : current->textures) {
             if (texture->ready) {
                 // Order the first draw after upload without blocking either
@@ -583,8 +600,6 @@ struct RsWindow {
                 texture->ready.reset();
             }
         }
-        const QSize physical = renderSize*renderScale;
-        if (physical.width()<=0 || physical.height()<=0 || renderSize.width()<=0 || renderSize.height()<=0) return;
         const int fboHeight = std::min(physical.height(), 360);
         const int fboWidth = std::max(1, std::min(physical.width(),
             int(std::lround(double(physical.width()) * double(fboHeight) / double(physical.height())))));
@@ -596,6 +611,10 @@ struct RsWindow {
         gl->glDisable(GL_CULL_FACE);
         gl->glDisable(GL_BLEND);
         gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        if (current->graphics.empty()) {
+            gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
+            gl->glClear(GL_COLOR_BUFFER_BIT);
+        }
         gl->glBindVertexArray(vao);
         ++pigmentCacheTick;
         for (size_t batch=0;batch<current->graphics.size();batch+=3) {
