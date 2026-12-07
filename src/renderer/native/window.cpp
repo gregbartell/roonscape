@@ -314,6 +314,87 @@ struct PixelRect {
     }
 };
 
+PixelRect unionPixelRect(const PixelRect &a, const PixelRect &b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    return {
+        std::min(a.x0, b.x0),
+        std::min(a.y0, b.y0),
+        std::max(a.x1, b.x1),
+        std::max(a.y1, b.y1),
+    };
+}
+
+PixelRect intersectPixelRect(const PixelRect &a, const PixelRect &b) {
+    if (a.empty() || b.empty()) return {};
+    PixelRect r{
+        std::max(a.x0, b.x0),
+        std::max(a.y0, b.y0),
+        std::min(a.x1, b.x1),
+        std::min(a.y1, b.y1),
+    };
+    return r.empty() ? PixelRect{} : r;
+}
+
+struct SlotRegions {
+    PixelRect halo{};
+    PixelRect inner{};
+    float insideX = 0.0f, insideY = 0.0f, insideW = 0.0f, insideH = 0.0f;
+};
+
+SlotRegions computeSlotRegions(const RsGraphic &g, bool opaqueArtwork, QSize renderSize, QSize physical) {
+    SlotRegions out{};
+    out.insideX = g.artwork_bounds.x + g.border_width;
+    out.insideY = g.artwork_bounds.y + g.border_width;
+    out.insideW = g.artwork_bounds.width - 2.0f * g.border_width;
+    out.insideH = g.artwork_bounds.height - 2.0f * g.border_width;
+    const bool hasDecorations = g.weight > 0.0f && g.artwork_bounds.width > 0.0f
+        && g.artwork_bounds.height > 0.0f && g.artwork_opacity > 0.0f;
+    if (!hasDecorations) return out;
+    const double sx = double(physical.width()) / double(renderSize.width());
+    const double sy = double(physical.height()) / double(renderSize.height());
+    double hx0_l = double(g.artwork_bounds.x) - 0.5;
+    double hy0_l = double(g.artwork_bounds.y) - 0.5;
+    double hx1_l = double(g.artwork_bounds.x) + double(g.artwork_bounds.width) + 0.5;
+    double hy1_l = double(g.artwork_bounds.y) + double(g.artwork_bounds.height) + 0.5;
+    if (out.insideW > 0.0f && out.insideH > 0.0f) {
+        hx0_l = std::min(hx0_l, double(out.insideX) - 0.5);
+        hy0_l = std::min(hy0_l, double(out.insideY) - 0.5);
+        hx1_l = std::max(hx1_l, double(out.insideX) + double(out.insideW) + 0.5);
+        hy1_l = std::max(hy1_l, double(out.insideY) + double(out.insideH) + 0.5);
+    }
+    if (g.shadow_alpha > 0.0f) {
+        const double sigma = std::max(double(g.shadow_radius) * 0.5, 0.01);
+        const double pad = 6.0 * sigma;
+        hx0_l = std::min(hx0_l, double(g.artwork_bounds.x) - pad);
+        hy0_l = std::min(hy0_l, double(g.artwork_bounds.y) + double(g.shadow_y) - pad);
+        hx1_l = std::max(hx1_l, double(g.artwork_bounds.x) + double(g.artwork_bounds.width) + pad);
+        hy1_l = std::max(hy1_l, double(g.artwork_bounds.y) + double(g.shadow_y) + double(g.artwork_bounds.height) + pad);
+    }
+    if (g.plate_bounds.width > 0.0f && g.plate_bounds.height > 0.0f && g.plate.alpha > 0.0f) {
+        hx0_l = std::min(hx0_l, double(g.plate_bounds.x) - 0.5);
+        hy0_l = std::min(hy0_l, double(g.plate_bounds.y) - 0.5);
+        hx1_l = std::max(hx1_l, double(g.plate_bounds.x) + double(g.plate_bounds.width) + 0.5);
+        hy1_l = std::max(hy1_l, double(g.plate_bounds.y) + double(g.plate_bounds.height) + 0.5);
+    }
+    out.halo = {
+        std::clamp(int(std::floor(hx0_l * sx - 0.5 - 1e-3)), 0, physical.width()),
+        std::clamp(int(std::floor(hy0_l * sy - 0.5 - 1e-3)), 0, physical.height()),
+        std::clamp(int(std::ceil(hx1_l * sx - 0.5 + 1e-3)) + 1, 0, physical.width()),
+        std::clamp(int(std::ceil(hy1_l * sy - 0.5 + 1e-3)) + 1, 0, physical.height()),
+    };
+    if (opaqueArtwork && g.artwork_opacity == 1.0f
+        && out.insideW > 0.0f && out.insideH > 0.0f && !out.halo.empty()) {
+        out.inner = {
+            std::clamp(int(std::ceil((double(out.insideX) + 0.5) * sx - 0.5 + 1e-3)), out.halo.x0, out.halo.x1),
+            std::clamp(int(std::ceil((double(out.insideY) + 0.5) * sy - 0.5 + 1e-3)), out.halo.y0, out.halo.y1),
+            std::clamp(int(std::floor((double(out.insideX) + double(out.insideW) - 0.5) * sx - 0.5 - 1e-3)) + 1, out.halo.x0, out.halo.x1),
+            std::clamp(int(std::floor((double(out.insideY) + double(out.insideH) - 0.5) * sy - 0.5 - 1e-3)) + 1, out.halo.y0, out.halo.y1),
+        };
+    }
+    return out;
+}
+
 struct CanonicalPigmentKey {
     int width;
     int height;
@@ -440,6 +521,26 @@ struct BackgroundAnimatedLocations {
     GLint pigmentMirrored = -1, weight = -1;
 };
 
+struct ArtworkOnly2Locations {
+    GLint viewport = -1, physicalViewport = -1, outerRect = -1, innerRect = -1;
+    GLint inside0 = -1, inside1 = -1, weight0 = -1, weight1 = -1;
+};
+
+struct BackgroundAnimated2Locations {
+    GLint physicalViewport = -1, outerRect = -1, innerRect = -1;
+    GLint mirrored0 = -1, mirrored1 = -1, weight0 = -1, weight1 = -1;
+};
+
+struct BackgroundMixed2Locations {
+    GLint physicalViewport = -1, outerRect = -1, innerRect = -1;
+    GLint background0 = -1, background1 = -1;
+    GLint steps0 = -1, steps1 = -1;
+    GLint hasGradient0 = -1, hasGradient1 = -1;
+    GLint hasPigment0 = -1, hasPigment1 = -1;
+    GLint mirrored0 = -1, mirrored1 = -1;
+    GLint weight0 = -1, weight1 = -1;
+};
+
 struct GraphicSlotLocations {
     GLint bounds = -1, plateBounds = -1;
     GLint background = -1, border = -1, plate = -1, quiet = -1, muted = -1;
@@ -551,14 +652,18 @@ struct RsWindow {
     SceneItem *item = nullptr;
     std::shared_ptr<UploadWorker> worker;
     std::shared_ptr<Scene> pending, current;
-    GraphicsProgram graphicsSingle, graphicsMulti, sharedGraphics;
-    GraphicsProgram animatedGraphicsSingle, animatedGraphicsMulti;
+    GraphicsProgram graphicsSingle, graphicsPair, graphicsMulti, sharedGraphics;
+    GraphicsProgram animatedGraphicsSingle, animatedGraphicsPair, animatedGraphicsMulti;
     std::unique_ptr<QOpenGLShaderProgram> pigment, sprites;
     std::unique_ptr<QOpenGLShaderProgram> artworkOnly, backgroundOnlyStatic, backgroundOnlyAnimated;
+    std::unique_ptr<QOpenGLShaderProgram> artworkOnly2, backgroundOnlyAnimated2, backgroundOnlyMixed2;
     PigmentLocations pigmentLoc{};
     ArtworkOnlyLocations artworkOnlyLoc{};
     BackgroundStaticLocations backgroundStaticLoc{};
     BackgroundAnimatedLocations backgroundAnimatedLoc{};
+    ArtworkOnly2Locations artworkOnly2Loc{};
+    BackgroundAnimated2Locations backgroundAnimated2Loc{};
+    BackgroundMixed2Locations backgroundMixed2Loc{};
     SpriteLocations spriteLoc{};
     std::array<PigmentFbo, 4> pigmentFbos{};
     std::array<PaletteLut, 4> paletteLuts{};
@@ -808,15 +913,109 @@ struct RsWindow {
                 color = vec4(bg * weight, 1.0);
             }
         )GLSL";
+        const char *artworkOnly2Fragment=R"GLSL(#version 330 core
+            out vec4 color;
+            uniform vec2 viewport, physicalViewport;
+            uniform vec4 inside0, inside1;
+            uniform float weight0, weight1;
+            uniform sampler2D art0, art1;
+            void main() {
+                ivec2 pixel = ivec2(gl_FragCoord.xy);
+                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+                vec2 p = (vec2(pixel) + 0.5) * (viewport / physicalViewport);
+                vec3 result = vec3(0.0);
+                if (weight0 > 0.0) result += texture(art0, (p - inside0.xy) / inside0.zw).rgb * weight0;
+                if (weight1 > 0.0) result += texture(art1, (p - inside1.xy) / inside1.zw).rgb * weight1;
+                color = vec4(result, 1.0);
+            }
+        )GLSL";
+        const char *backgroundOnlyAnimated2Fragment=R"GLSL(#version 330 core
+            out vec4 color;
+            uniform vec2 physicalViewport;
+            uniform isampler2D noise;
+            uniform sampler2D pigment0, pigment1;
+            uniform bool mirrored0, mirrored1;
+            uniform float weight0, weight1;
+            vec3 blueNoiseDither(ivec2 pixel) {
+                return vec3(texelFetch(noise, ivec2(uvec2(pixel) & uvec2(127u)), 0).rgb)
+                     * (1.0 / (16384.0 * 255.0));
+            }
+            vec3 samplePigment(sampler2D tex, bool mirrored) {
+                ivec2 pixel = ivec2(gl_FragCoord.xy);
+                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+                if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
+                vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
+                return clamp(texture(tex, uv).rgb + blueNoiseDither(pixel), 0.0, 1.0);
+            }
+            void main() {
+                vec3 result = vec3(0.0);
+                if (weight0 > 0.0) result += samplePigment(pigment0, mirrored0) * weight0;
+                if (weight1 > 0.0) result += samplePigment(pigment1, mirrored1) * weight1;
+                color = vec4(result, 1.0);
+            }
+        )GLSL";
+        const char *backgroundOnlyMixed2Fragment=R"GLSL(#version 330 core
+            out vec4 color;
+            uniform vec2 physicalViewport;
+            uniform isampler2D noise;
+            uniform isampler2D gradient0, gradient1;
+            uniform sampler2D pigment0, pigment1;
+            uniform vec4 background0, background1;
+            uniform uvec3 steps0, steps1;
+            uniform bool hasGradient0, hasGradient1;
+            uniform bool hasPigment0, hasPigment1;
+            uniform bool mirrored0, mirrored1;
+            uniform float weight0, weight1;
+            ivec2 fragPixel() {
+                ivec2 pixel = ivec2(gl_FragCoord.xy);
+                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+                return pixel;
+            }
+            vec3 blueNoiseDither(ivec2 pixel) {
+                return vec3(texelFetch(noise, ivec2(uvec2(pixel) & uvec2(127u)), 0).rgb)
+                     * (1.0 / (16384.0 * 255.0));
+            }
+            vec3 samplePigment(sampler2D tex, bool mirrored) {
+                ivec2 pixel = fragPixel();
+                if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
+                vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
+                return clamp(texture(tex, uv).rgb + blueNoiseDither(pixel), 0.0, 1.0);
+            }
+            vec3 sampleGradient(uvec3 steps, isampler2D lookup) {
+                uvec2 pixel = uvec2(fragPixel());
+                uint index = (steps.x + pixel.x*steps.y + pixel.y*steps.z) >> 16;
+                ivec4 entry = texelFetch(lookup, ivec2(index & 255u, index >> 8), 0);
+                ivec3 value = entry.rgb;
+                if (entry.a != 0) value += texelFetch(noise, ivec2(pixel & uvec2(127u)), 0).rgb;
+                ivec3 rounded = (max(value, ivec3(0)) + 8192) >> 14;
+                return vec3(min(rounded, ivec3(255))) / 255.0;
+            }
+            void main() {
+                vec3 result = vec3(0.0);
+                if (weight0 > 0.0) {
+                    vec3 bg0 = hasPigment0 ? samplePigment(pigment0, mirrored0)
+                             : (hasGradient0 ? sampleGradient(steps0, gradient0) : background0.rgb);
+                    result += bg0 * weight0;
+                }
+                if (weight1 > 0.0) {
+                    vec3 bg1 = hasPigment1 ? samplePigment(pigment1, mirrored1)
+                             : (hasGradient1 ? sampleGradient(steps1, gradient1) : background1.rgb);
+                    result += bg1 * weight1;
+                }
+                color = vec4(result, 1.0);
+            }
+        )GLSL";
         const auto graphicsVariant = [](const char *defines) {
             QByteArray source(graphics_shader);
             source.replace("#version 330 core\n", QByteArray("#version 330 core\n") + defines);
             return source;
         };
         graphicsSingle = initGraphicsProgram(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n").constData(), 1, false);
+        graphicsPair = initGraphicsProgram(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 2\n").constData(), 2, false);
         graphicsMulti = initGraphicsProgram(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n").constData(), 3, false);
         sharedGraphics = initGraphicsProgram(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define SHARED_GEOMETRY\n").constData(), 3, false);
         animatedGraphicsSingle = initGraphicsProgram(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n#define PIGMENT_CURRENTS\n").constData(), 1, true);
+        animatedGraphicsPair = initGraphicsProgram(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 2\n#define PIGMENT_CURRENTS\n").constData(), 2, true);
         animatedGraphicsMulti = initGraphicsProgram(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define PIGMENT_CURRENTS\n").constData(), 3, true);
 
         artworkOnly = program(regionVertex, artworkOnlyFragment);
@@ -853,6 +1052,58 @@ struct RsWindow {
         backgroundAnimatedLoc.pigmentMirrored = backgroundOnlyAnimated->uniformLocation("pigmentMirrored");
         backgroundAnimatedLoc.weight = backgroundOnlyAnimated->uniformLocation("weight");
         backgroundOnlyAnimated->release();
+
+        artworkOnly2 = program(regionVertex, artworkOnly2Fragment);
+        artworkOnly2->bind();
+        artworkOnly2->setUniformValue("art0", 0);
+        artworkOnly2->setUniformValue("art1", 2);
+        artworkOnly2Loc.viewport = artworkOnly2->uniformLocation("viewport");
+        artworkOnly2Loc.physicalViewport = artworkOnly2->uniformLocation("physicalViewport");
+        artworkOnly2Loc.outerRect = artworkOnly2->uniformLocation("outerRect");
+        artworkOnly2Loc.innerRect = artworkOnly2->uniformLocation("innerRect");
+        artworkOnly2Loc.inside0 = artworkOnly2->uniformLocation("inside0");
+        artworkOnly2Loc.inside1 = artworkOnly2->uniformLocation("inside1");
+        artworkOnly2Loc.weight0 = artworkOnly2->uniformLocation("weight0");
+        artworkOnly2Loc.weight1 = artworkOnly2->uniformLocation("weight1");
+        artworkOnly2->release();
+
+        backgroundOnlyAnimated2 = program(regionVertex, backgroundOnlyAnimated2Fragment);
+        backgroundOnlyAnimated2->bind();
+        backgroundOnlyAnimated2->setUniformValue("noise", 6);
+        backgroundOnlyAnimated2->setUniformValue("pigment0", 7);
+        backgroundOnlyAnimated2->setUniformValue("pigment1", 8);
+        backgroundAnimated2Loc.physicalViewport = backgroundOnlyAnimated2->uniformLocation("physicalViewport");
+        backgroundAnimated2Loc.outerRect = backgroundOnlyAnimated2->uniformLocation("outerRect");
+        backgroundAnimated2Loc.innerRect = backgroundOnlyAnimated2->uniformLocation("innerRect");
+        backgroundAnimated2Loc.mirrored0 = backgroundOnlyAnimated2->uniformLocation("mirrored0");
+        backgroundAnimated2Loc.mirrored1 = backgroundOnlyAnimated2->uniformLocation("mirrored1");
+        backgroundAnimated2Loc.weight0 = backgroundOnlyAnimated2->uniformLocation("weight0");
+        backgroundAnimated2Loc.weight1 = backgroundOnlyAnimated2->uniformLocation("weight1");
+        backgroundOnlyAnimated2->release();
+
+        backgroundOnlyMixed2 = program(regionVertex, backgroundOnlyMixed2Fragment);
+        backgroundOnlyMixed2->bind();
+        backgroundOnlyMixed2->setUniformValue("noise", 6);
+        backgroundOnlyMixed2->setUniformValue("gradient0", 1);
+        backgroundOnlyMixed2->setUniformValue("gradient1", 3);
+        backgroundOnlyMixed2->setUniformValue("pigment0", 7);
+        backgroundOnlyMixed2->setUniformValue("pigment1", 8);
+        backgroundMixed2Loc.physicalViewport = backgroundOnlyMixed2->uniformLocation("physicalViewport");
+        backgroundMixed2Loc.outerRect = backgroundOnlyMixed2->uniformLocation("outerRect");
+        backgroundMixed2Loc.innerRect = backgroundOnlyMixed2->uniformLocation("innerRect");
+        backgroundMixed2Loc.background0 = backgroundOnlyMixed2->uniformLocation("background0");
+        backgroundMixed2Loc.background1 = backgroundOnlyMixed2->uniformLocation("background1");
+        backgroundMixed2Loc.steps0 = backgroundOnlyMixed2->uniformLocation("steps0");
+        backgroundMixed2Loc.steps1 = backgroundOnlyMixed2->uniformLocation("steps1");
+        backgroundMixed2Loc.hasGradient0 = backgroundOnlyMixed2->uniformLocation("hasGradient0");
+        backgroundMixed2Loc.hasGradient1 = backgroundOnlyMixed2->uniformLocation("hasGradient1");
+        backgroundMixed2Loc.hasPigment0 = backgroundOnlyMixed2->uniformLocation("hasPigment0");
+        backgroundMixed2Loc.hasPigment1 = backgroundOnlyMixed2->uniformLocation("hasPigment1");
+        backgroundMixed2Loc.mirrored0 = backgroundOnlyMixed2->uniformLocation("mirrored0");
+        backgroundMixed2Loc.mirrored1 = backgroundOnlyMixed2->uniformLocation("mirrored1");
+        backgroundMixed2Loc.weight0 = backgroundOnlyMixed2->uniformLocation("weight0");
+        backgroundMixed2Loc.weight1 = backgroundOnlyMixed2->uniformLocation("weight1");
+        backgroundOnlyMixed2->release();
 
         pigment = program(fullscreenVertex, pigment_shader);
         pigment->bind();
@@ -991,15 +1242,20 @@ struct RsWindow {
     }
     void cleanup() {
         graphicsSingle.reset();
+        graphicsPair.reset();
         graphicsMulti.reset();
         sharedGraphics.reset();
         animatedGraphicsSingle.reset();
+        animatedGraphicsPair.reset();
         animatedGraphicsMulti.reset();
         pigment.reset();
         sprites.reset();
         artworkOnly.reset();
         backgroundOnlyStatic.reset();
         backgroundOnlyAnimated.reset();
+        artworkOnly2.reset();
+        backgroundOnlyAnimated2.reset();
+        backgroundOnlyMixed2.reset();
         if (auto *context = QOpenGLContext::currentContext()) {
             auto *gl = context->extraFunctions();
             gl->glFinish();
@@ -1159,57 +1415,13 @@ struct RsWindow {
                     gl->glClear(GL_COLOR_BUFFER_BIT);
                     continue;
                 }
-                const double sx = double(physical.width()) / double(renderSize.width());
-                const double sy = double(physical.height()) / double(renderSize.height());
-                const bool hasDecorations = g.artwork_bounds.width > 0.0f
-                    && g.artwork_bounds.height > 0.0f && g.artwork_opacity > 0.0f;
-                PixelRect haloRect{};
-                PixelRect innerRect{};
-                const float insideX = g.artwork_bounds.x + g.border_width;
-                const float insideY = g.artwork_bounds.y + g.border_width;
-                const float insideW = g.artwork_bounds.width - 2.0f * g.border_width;
-                const float insideH = g.artwork_bounds.height - 2.0f * g.border_width;
-                if (hasDecorations) {
-                    double hx0_l = double(g.artwork_bounds.x) - 0.5;
-                    double hy0_l = double(g.artwork_bounds.y) - 0.5;
-                    double hx1_l = double(g.artwork_bounds.x) + double(g.artwork_bounds.width) + 0.5;
-                    double hy1_l = double(g.artwork_bounds.y) + double(g.artwork_bounds.height) + 0.5;
-                    if (insideW > 0.0f && insideH > 0.0f) {
-                        hx0_l = std::min(hx0_l, double(insideX) - 0.5);
-                        hy0_l = std::min(hy0_l, double(insideY) - 0.5);
-                        hx1_l = std::max(hx1_l, double(insideX) + double(insideW) + 0.5);
-                        hy1_l = std::max(hy1_l, double(insideY) + double(insideH) + 0.5);
-                    }
-                    if (g.shadow_alpha > 0.0f) {
-                        const double sigma = std::max(double(g.shadow_radius) * 0.5, 0.01);
-                        const double pad = 6.0 * sigma;
-                        hx0_l = std::min(hx0_l, double(g.artwork_bounds.x) - pad);
-                        hy0_l = std::min(hy0_l, double(g.artwork_bounds.y) + double(g.shadow_y) - pad);
-                        hx1_l = std::max(hx1_l, double(g.artwork_bounds.x) + double(g.artwork_bounds.width) + pad);
-                        hy1_l = std::max(hy1_l, double(g.artwork_bounds.y) + double(g.shadow_y) + double(g.artwork_bounds.height) + pad);
-                    }
-                    if (g.plate_bounds.width > 0.0f && g.plate_bounds.height > 0.0f && g.plate.alpha > 0.0f) {
-                        hx0_l = std::min(hx0_l, double(g.plate_bounds.x) - 0.5);
-                        hy0_l = std::min(hy0_l, double(g.plate_bounds.y) - 0.5);
-                        hx1_l = std::max(hx1_l, double(g.plate_bounds.x) + double(g.plate_bounds.width) + 0.5);
-                        hy1_l = std::max(hy1_l, double(g.plate_bounds.y) + double(g.plate_bounds.height) + 0.5);
-                    }
-                    haloRect = {
-                        std::clamp(int(std::floor(hx0_l * sx - 0.5 - 1e-3)), 0, physical.width()),
-                        std::clamp(int(std::floor(hy0_l * sy - 0.5 - 1e-3)), 0, physical.height()),
-                        std::clamp(int(std::ceil(hx1_l * sx - 0.5 + 1e-3)) + 1, 0, physical.width()),
-                        std::clamp(int(std::ceil(hy1_l * sy - 0.5 + 1e-3)) + 1, 0, physical.height()),
-                    };
-                    if (current->opaqueArtwork[0] && g.artwork_opacity == 1.0f
-                        && insideW > 0.0f && insideH > 0.0f && !haloRect.empty()) {
-                        innerRect = {
-                            std::clamp(int(std::ceil((double(insideX) + 0.5) * sx - 0.5 + 1e-3)), haloRect.x0, haloRect.x1),
-                            std::clamp(int(std::ceil((double(insideY) + 0.5) * sy - 0.5 + 1e-3)), haloRect.y0, haloRect.y1),
-                            std::clamp(int(std::floor((double(insideX) + double(insideW) - 0.5) * sx - 0.5 - 1e-3)) + 1, haloRect.x0, haloRect.x1),
-                            std::clamp(int(std::floor((double(insideY) + double(insideH) - 0.5) * sy - 0.5 - 1e-3)) + 1, haloRect.y0, haloRect.y1),
-                        };
-                    }
-                }
+                const SlotRegions reg = computeSlotRegions(g, current->opaqueArtwork[0], renderSize, physical);
+                const PixelRect haloRect = reg.halo;
+                const PixelRect innerRect = reg.inner;
+                const float insideX = reg.insideX;
+                const float insideY = reg.insideY;
+                const float insideW = reg.insideW;
+                const float insideH = reg.insideH;
                 const auto drawBackground = [&](const PixelRect &outer, const PixelRect &inner, bool ring) {
                     if (animated) {
                         backgroundOnlyAnimated->bind();
@@ -1306,15 +1518,158 @@ struct RsWindow {
                 }
                 continue;
             }
-            shared=shared && !animated && count>1;
-            const size_t slotCapacity = (count==1) ? 1 : 3;
-            auto &prog = (count==1)
+            if (batch == 0 && current->graphics.size() == 2) {
+                const auto &g0 = current->graphics[0];
+                const auto &g1 = current->graphics[1];
+                const auto &tex0 = current->graphicTextures[0];
+                const auto &tex1 = current->graphicTextures[1];
+                gl->glDisable(GL_BLEND);
+                gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+                const bool active0 = g0.weight > 0.0f;
+                const bool active1 = g1.weight > 0.0f;
+                if (!active0 && !active1) {
+                    gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
+                    gl->glClear(GL_COLOR_BUFFER_BIT);
+                    continue;
+                }
+                const SlotRegions reg0 = computeSlotRegions(g0, current->opaqueArtwork[0], renderSize, physical);
+                const SlotRegions reg1 = computeSlotRegions(g1, current->opaqueArtwork[1], renderSize, physical);
+                const PixelRect haloRect = unionPixelRect(reg0.halo, reg1.halo);
+                PixelRect innerRect{};
+                if (active0 && active1) innerRect = intersectPixelRect(reg0.inner, reg1.inner);
+                else if (active0) innerRect = reg0.inner;
+                else if (active1) innerRect = reg1.inner;
+                const bool bothPigment = (!active0 || g0.has_pigment_currents)
+                    && (!active1 || g1.has_pigment_currents);
+                const auto drawBackground2 = [&](const PixelRect &outer, const PixelRect &inner, bool ring) {
+                    if (bothPigment) {
+                        backgroundOnlyAnimated2->bind();
+                        gl->glUniform2f(backgroundAnimated2Loc.physicalViewport, physicalW, physicalH);
+                        uniformPixelRect(gl, backgroundAnimated2Loc.outerRect, outer);
+                        uniformPixelRect(gl, backgroundAnimated2Loc.innerRect, inner);
+                        gl->glUniform1i(backgroundAnimated2Loc.mirrored0, g0.pigment_currents.mirrored ? 1 : 0);
+                        gl->glUniform1i(backgroundAnimated2Loc.mirrored1, g1.pigment_currents.mirrored ? 1 : 0);
+                        gl->glUniform1f(backgroundAnimated2Loc.weight0, g0.weight);
+                        gl->glUniform1f(backgroundAnimated2Loc.weight1, g1.weight);
+                        gl->glActiveTexture(GL_TEXTURE6);
+                        gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                        gl->glActiveTexture(GL_TEXTURE7);
+                        gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
+                        gl->glActiveTexture(GL_TEXTURE8);
+                        gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[1]);
+                        gl->glDrawArrays(GL_TRIANGLES, ring ? 0 : 6, ring ? 24 : 6);
+                        backgroundOnlyAnimated2->release();
+                    } else {
+                        backgroundOnlyMixed2->bind();
+                        gl->glUniform2f(backgroundMixed2Loc.physicalViewport, physicalW, physicalH);
+                        uniformPixelRect(gl, backgroundMixed2Loc.outerRect, outer);
+                        uniformPixelRect(gl, backgroundMixed2Loc.innerRect, inner);
+                        uniformColor(gl, backgroundMixed2Loc.background0, g0.background);
+                        uniformColor(gl, backgroundMixed2Loc.background1, g1.background);
+                        gl->glUniform3ui(backgroundMixed2Loc.steps0, g0.origin, g0.step_x, g0.step_y);
+                        gl->glUniform3ui(backgroundMixed2Loc.steps1, g1.origin, g1.step_x, g1.step_y);
+                        gl->glUniform1i(backgroundMixed2Loc.hasGradient0, tex0[1] != 0 ? 1 : 0);
+                        gl->glUniform1i(backgroundMixed2Loc.hasGradient1, tex1[1] != 0 ? 1 : 0);
+                        gl->glUniform1i(backgroundMixed2Loc.hasPigment0, g0.has_pigment_currents ? 1 : 0);
+                        gl->glUniform1i(backgroundMixed2Loc.hasPigment1, g1.has_pigment_currents ? 1 : 0);
+                        gl->glUniform1i(backgroundMixed2Loc.mirrored0, g0.pigment_currents.mirrored ? 1 : 0);
+                        gl->glUniform1i(backgroundMixed2Loc.mirrored1, g1.pigment_currents.mirrored ? 1 : 0);
+                        gl->glUniform1f(backgroundMixed2Loc.weight0, g0.weight);
+                        gl->glUniform1f(backgroundMixed2Loc.weight1, g1.weight);
+                        gl->glActiveTexture(GL_TEXTURE6);
+                        gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                        gl->glActiveTexture(GL_TEXTURE1);
+                        gl->glBindTexture(GL_TEXTURE_2D, tex0[1]);
+                        gl->glActiveTexture(GL_TEXTURE3);
+                        gl->glBindTexture(GL_TEXTURE_2D, tex1[1]);
+                        gl->glActiveTexture(GL_TEXTURE7);
+                        gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
+                        gl->glActiveTexture(GL_TEXTURE8);
+                        gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[1]);
+                        gl->glDrawArrays(GL_TRIANGLES, ring ? 0 : 6, ring ? 24 : 6);
+                        backgroundOnlyMixed2->release();
+                    }
+                };
+                // Region 1: outer pure background ring outside the union of both decoration halos.
+                if (haloRect.empty()) {
+                    drawBackground2(fullRect, {0, 0, 0, 0}, false);
+                } else if (!haloRect.equals(fullRect)) {
+                    drawBackground2(fullRect, haloRect, true);
+                }
+                // Region 2: inner strictly-opaque artwork box covered by every active slot's opaque artwork.
+                if (!innerRect.empty()) {
+                    artworkOnly2->bind();
+                    gl->glUniform2f(artworkOnly2Loc.viewport, logicalW, logicalH);
+                    gl->glUniform2f(artworkOnly2Loc.physicalViewport, physicalW, physicalH);
+                    uniformPixelRect(gl, artworkOnly2Loc.outerRect, innerRect);
+                    gl->glUniform4f(artworkOnly2Loc.innerRect, float(innerRect.x0), float(innerRect.y0), float(innerRect.x0), float(innerRect.y0));
+                    gl->glUniform4f(artworkOnly2Loc.inside0, reg0.insideX, reg0.insideY, reg0.insideW, reg0.insideH);
+                    gl->glUniform4f(artworkOnly2Loc.inside1, reg1.insideX, reg1.insideY, reg1.insideW, reg1.insideH);
+                    gl->glUniform1f(artworkOnly2Loc.weight0, g0.weight);
+                    gl->glUniform1f(artworkOnly2Loc.weight1, g1.weight);
+                    gl->glActiveTexture(GL_TEXTURE0);
+                    gl->glBindTexture(GL_TEXTURE_2D, tex0[0]);
+                    gl->glActiveTexture(GL_TEXTURE2);
+                    gl->glBindTexture(GL_TEXTURE_2D, tex1[0]);
+                    gl->glDrawArrays(GL_TRIANGLES, 6, 6);
+                    artworkOnly2->release();
+                }
+                // Region 3: decoration halo ring using dedicated GRAPHIC_COUNT = 2 specialization.
+                if (!haloRect.empty() && !innerRect.equals(haloRect)) {
+                    auto &prog = animated ? animatedGraphicsPair : graphicsPair;
+                    prog.shader->bind();
+                    gl->glUniform2f(prog.viewport, logicalW, logicalH);
+                    gl->glUniform2f(prog.physicalViewport, physicalW, physicalH);
+                    uniformPixelRect(gl, prog.outerRect, haloRect);
+                    uniformPixelRect(gl, prog.innerRect, innerRect.empty()
+                        ? PixelRect{haloRect.x0, haloRect.y0, haloRect.x0, haloRect.y0}
+                        : innerRect);
+                    gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                    for (size_t i = 0; i < 2; ++i) {
+                        const auto &s = prog.graphics[i];
+                        const auto &g = current->graphics[i];
+                        const auto &textures = current->graphicTextures[i];
+                        uniformRect(gl, s.bounds, g.artwork_bounds);
+                        uniformRect(gl, s.plateBounds, g.plate_bounds);
+                        gl->glUniform1f(s.borderWidth, g.border_width);
+                        gl->glUniform1f(s.shadowRadius, g.shadow_radius);
+                        gl->glUniform1f(s.shadowY, g.shadow_y);
+                        uniformColor(gl, s.background, g.background);
+                        uniformColor(gl, s.border, g.border);
+                        uniformColor(gl, s.plate, g.plate);
+                        uniformColor(gl, s.quiet, g.quiet);
+                        uniformColor(gl, s.muted, g.muted);
+                        gl->glUniform1i(s.hasArtwork, textures[0] != 0 ? 1 : 0);
+                        gl->glUniform1f(s.artworkOpacity, g.artwork_opacity);
+                        gl->glUniform1f(s.shadowAlpha, g.shadow_alpha);
+                        gl->glUniform1f(s.weight, g.weight);
+                        gl->glUniform1i(s.hasGradient, textures[1] != 0 ? 1 : 0);
+                        if (animated) {
+                            gl->glUniform1i(s.hasPigmentCurrents, g.has_pigment_currents ? 1 : 0);
+                            gl->glUniform1i(s.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
+                            gl->glActiveTexture(GL_TEXTURE7 + i);
+                            gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[i]);
+                        }
+                        gl->glUniform3ui(s.steps, g.origin, g.step_x, g.step_y);
+                        gl->glActiveTexture(GL_TEXTURE0 + i * 2); gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
+                        gl->glActiveTexture(GL_TEXTURE0 + i * 2 + 1); gl->glBindTexture(GL_TEXTURE_2D, textures[1]);
+                    }
+                    gl->glDrawArrays(GL_TRIANGLES, innerRect.empty() ? 6 : 0, innerRect.empty() ? 6 : 24);
+                    prog.shader->release();
+                }
+                continue;
+            }
+            shared=shared && !animated && count==3;
+            const size_t slotCapacity = (count == 1) ? 1 : ((count == 2) ? 2 : 3);
+            auto &prog = (count == 1)
                 ? (animated ? animatedGraphicsSingle : graphicsSingle)
-                : (animated ? animatedGraphicsMulti : (shared ? sharedGraphics : graphicsMulti));
+                : ((count == 2)
+                    ? (animated ? animatedGraphicsPair : graphicsPair)
+                    : (animated ? animatedGraphicsMulti : (shared ? sharedGraphics : graphicsMulti)));
             prog.shader->bind();
             gl->glUniform2f(prog.viewport, logicalW, logicalH);
             gl->glUniform2f(prog.physicalViewport, physicalW, physicalH);
-            if (count == 1) {
+            if (count < 3) {
                 uniformPixelRect(gl, prog.outerRect, fullRect);
                 gl->glUniform4f(prog.innerRect, 0.0f, 0.0f, 0.0f, 0.0f);
             }
@@ -1361,7 +1716,7 @@ struct RsWindow {
                 gl->glDisable(GL_BLEND);
                 gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
             }
-            gl->glDrawArrays(GL_TRIANGLES, count == 1 ? 6 : 0, count == 1 ? 6 : 3);
+            gl->glDrawArrays(GL_TRIANGLES, count < 3 ? 6 : 0, count < 3 ? 6 : 3);
             prog.shader->release();
         }
         gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);

@@ -717,14 +717,23 @@ fn add_pigment_currents_cases<'a>(
             weight * 0.5,
             art_opacity,
         );
-        // Save monolithic 2-slot fullscreen reference, then verify BOTH 1-slot
-        // RGBA (2-region) and 1-slot opaque RGB (3-region) match to 0 LSB!
+        // Save monolithic 3-slot fullscreen reference, then verify 2-slot ring,
+        // 1-slot RGBA (2-region), and 1-slot opaque RGB (3-region) all match to 0 LSB!
+        let zero_slot = Graphic::default();
+        cases.push_back(GradientCase {
+            scene: Scene {
+                graphics: vec![half_opaque.clone(), half_opaque.clone(), zero_slot],
+                sprites: vec![],
+            },
+            expected: ExpectedPixels::SaveReference,
+            viewport: odd,
+        });
         cases.push_back(GradientCase {
             scene: Scene {
                 graphics: vec![half_opaque.clone(), half_opaque],
                 sprites: vec![],
             },
-            expected: ExpectedPixels::SaveReference,
+            expected: ExpectedPixels::SavedReference,
             viewport: odd,
         });
         cases.push_back(GradientCase {
@@ -743,6 +752,129 @@ fn add_pigment_currents_cases<'a>(
             expected: ExpectedPixels::SavedReference,
             viewport: odd,
         });
+    }
+
+    // 2-slot ring-decomposed parity vs monolithic 3-slot (0 LSB exact):
+    // same-geometry opaque RGB & RGBA crossfades, mismatched overlapping
+    // geometry, Layout Flip reveal (slot 0 no-art + slot 1 opaque art),
+    // mixed static+animated, static+static, ArtworkLeft & ArtworkRight,
+    // across both odd 1291x733 and 1920x1080 viewports.
+    let push_pair_parity = |cases: &mut VecDeque<GradientCase<'a>>,
+                            viewport: Viewport,
+                            slot0: Graphic<'a>,
+                            slot1: Graphic<'a>| {
+        cases.push_back(GradientCase {
+            scene: Scene {
+                graphics: vec![slot0.clone(), slot1.clone(), Graphic::default()],
+                sprites: vec![],
+            },
+            expected: ExpectedPixels::SaveReference,
+            viewport,
+        });
+        cases.push_back(GradientCase {
+            scene: Scene {
+                graphics: vec![slot0, slot1],
+                sprites: vec![],
+            },
+            expected: ExpectedPixels::SavedReference,
+            viewport,
+        });
+    };
+    let make_pair_slot = |viewport: Viewport,
+                          flip: LayoutFlip,
+                          currents_kind: Option<bool>,
+                          static_lookup: Option<(&Texture<'a>, [u32; 3])>,
+                          artwork: Option<Texture<'a>>,
+                          bounds: Rect,
+                          plate_bounds: Rect,
+                          weight: f32,
+                          artwork_opacity: f32| {
+        let mut frame = match currents_kind {
+            Some(true) => currents_graphic_at(viewport, &bright, bright_palette, balanced, flip, 0, 1.0),
+            Some(false) => currents_graphic_at(viewport, &vivid, vivid_palette, balanced, flip, 5000, 1.0),
+            None => {
+                let mut g = Graphic {
+                    geometry: GraphicGeometry {
+                        background: Color::new(bright_palette.background, 1.0),
+                        weight: 1.0,
+                        ..GraphicGeometry::default()
+                    },
+                    ..Graphic::default()
+                };
+                if let Some((grad, steps)) = static_lookup {
+                    g.gradient = Some(grad.clone());
+                    g.noise = Some(noise.clone());
+                    g.geometry.origin = steps[0];
+                    g.geometry.step_x = steps[1];
+                    g.geometry.step_y = steps[2];
+                }
+                g
+            }
+        };
+        frame.artwork = artwork;
+        frame.geometry.artwork_bounds = bounds;
+        frame.geometry.border = Color::new(vivid_palette.primary_text, 0.2);
+        frame.geometry.border_width = 2.0;
+        frame.geometry.plate_bounds = plate_bounds;
+        frame.geometry.plate = Color::new(vivid_palette.accent, 1.0);
+        frame.geometry.shadow_radius = 28.0;
+        frame.geometry.shadow_y = 6.0;
+        frame.geometry.shadow_alpha = 0.38;
+        frame.geometry.weight = weight;
+        frame.geometry.artwork_opacity = artwork_opacity;
+        frame
+    };
+
+    let hd = UPSCALED_HD_VIEWPORT;
+    let hd_lookup = NowPlayingGradientLookup::new(bright_palette, hd);
+    let hd_gradient = uploader.lookup(&hd_lookup.colors).unwrap();
+    for (vp, grad_tex) in [(odd, &odd_gradient), (hd, &hd_gradient)] {
+        let vp_w = vp.width_px as f32;
+        let left_bounds = Rect::new(160.25, 150.5, 320.75, 320.125);
+        let left_plate = Rect::new(left_bounds.x + 12.0, left_bounds.y + 8.0, left_bounds.width, left_bounds.height);
+        let right_bounds = Rect::new(vp_w - 160.25 - 320.75, 150.5, 320.75, 320.125);
+        let right_plate = Rect::new(right_bounds.x + 12.0, right_bounds.y + 8.0, right_bounds.width, right_bounds.height);
+        let compact_bounds = Rect::new(190.5, 180.25, 250.5, 250.5);
+        let compact_plate = Rect::new(compact_bounds.x + 10.0, compact_bounds.y + 6.0, compact_bounds.width, compact_bounds.height);
+        let left_steps = NowPlayingGradientLookup::position_steps(vp, left);
+        let right_steps = NowPlayingGradientLookup::position_steps(vp, right);
+
+        // 1. Same-geometry 2-slot animated crossfade: opaque RGB (ArtworkLeft & ArtworkRight).
+        for (flip, b, p) in [(left, left_bounds, left_plate), (right, right_bounds, right_plate)] {
+            let s0 = make_pair_slot(vp, flip, Some(true), None, Some(opaque_artwork.clone()), b, p, 0.37, 1.0);
+            let s1 = make_pair_slot(vp, flip, Some(false), None, Some(sym_opaque.clone()), b, p, 0.63, 1.0);
+            push_pair_parity(cases, vp, s0, s1);
+        }
+        // 2. Same-geometry 2-slot animated crossfade: RGBA artwork (no inner box).
+        let s0_rgba = make_pair_slot(vp, left, Some(true), None, Some(rgba_artwork.clone()), left_bounds, left_plate, 0.41, 1.0);
+        let s1_rgba = make_pair_slot(vp, left, Some(false), None, Some(opaque_artwork.clone()), left_bounds, left_plate, 0.59, 1.0);
+        push_pair_parity(cases, vp, s0_rgba, s1_rgba);
+
+        // 3. Layout Flip reveal: slot 0 cleared artwork (ArtworkLeft) + slot 1 opaque RGB (ArtworkRight).
+        let mut flip_s0 = make_pair_slot(vp, left, Some(true), None, Some(opaque_artwork.clone()), left_bounds, left_plate, 0.43, 1.0);
+        flip_s0.clear_artwork();
+        let flip_s1 = make_pair_slot(vp, right, Some(false), None, Some(opaque_artwork.clone()), right_bounds, right_plate, 0.57, 1.0);
+        push_pair_parity(cases, vp, flip_s0, flip_s1);
+
+        // 4. Mismatched overlapping geometry (e.g. Lyrics Layout + track change).
+        let mis_s0 = make_pair_slot(vp, left, Some(true), None, Some(opaque_artwork.clone()), left_bounds, left_plate, 0.45, 1.0);
+        let mis_s1 = make_pair_slot(vp, left, Some(false), None, Some(sym_opaque.clone()), compact_bounds, compact_plate, 0.55, 1.0);
+        push_pair_parity(cases, vp, mis_s0, mis_s1);
+
+        // 5. Mixed static + animated 2-slot (both same-geometry opaque art & no-art reveal).
+        let mix_s0 = make_pair_slot(vp, left, None, Some((grad_tex, left_steps)), Some(opaque_artwork.clone()), left_bounds, left_plate, 0.37, 1.0);
+        let mix_s1 = make_pair_slot(vp, left, Some(false), None, Some(sym_opaque.clone()), left_bounds, left_plate, 0.63, 1.0);
+        push_pair_parity(cases, vp, mix_s0, mix_s1);
+
+        let mut mix_noart_s0 = make_pair_slot(vp, right, None, Some((grad_tex, right_steps)), None, Rect::default(), Rect::default(), 0.35, 0.0);
+        mix_noart_s0.clear_artwork();
+        let mix_noart_s1 = make_pair_slot(vp, right, Some(false), None, Some(opaque_artwork.clone()), right_bounds, right_plate, 0.65, 1.0);
+        push_pair_parity(cases, vp, mix_noart_s0, mix_noart_s1);
+
+        // 6. Static + static 2-slot crossfade.
+        let stat_s0 = make_pair_slot(vp, left, None, Some((grad_tex, left_steps)), Some(opaque_artwork.clone()), left_bounds, left_plate, 0.48, 1.0);
+        let stat_s1 = make_pair_slot(vp, right, None, Some((grad_tex, right_steps)), Some(sym_opaque.clone()), right_bounds, right_plate, 0.52, 1.0);
+        push_pair_parity(cases, vp, stat_s0, stat_s1);
     }
 
     // Mirrored ArtworkLeft vs ArtworkRight with opaque RGB artwork present at odd 1291x733.
@@ -799,17 +931,24 @@ fn add_pigment_currents_cases<'a>(
     );
 
     // Upscaled 1920x1080 captures (also exercises viewport resize invalidation).
-    let hd = UPSCALED_HD_VIEWPORT;
     let hd_bounds = Rect::new(220.25, 180.5, 520.75, 520.25);
     let hd_plate = Rect::new(hd_bounds.x + 16.0, hd_bounds.y + 10.0, hd_bounds.width, hd_bounds.height);
     let hd_half = ring_scene(hd, left, true, opaque_artwork.clone(), hd_bounds, hd_plate, 0.5, 1.0);
     let hd_single = ring_scene(hd, left, true, opaque_artwork.clone(), hd_bounds, hd_plate, 1.0, 1.0);
     cases.push_back(GradientCase {
         scene: Scene {
-            graphics: vec![hd_half.clone(), hd_half],
+            graphics: vec![hd_half.clone(), hd_half.clone(), Graphic::default()],
             sprites: vec![],
         },
         expected: ExpectedPixels::SaveReference,
+        viewport: hd,
+    });
+    cases.push_back(GradientCase {
+        scene: Scene {
+            graphics: vec![hd_half.clone(), hd_half],
+            sprites: vec![],
+        },
+        expected: ExpectedPixels::SavedReference,
         viewport: hd,
     });
     cases.push_back(GradientCase {

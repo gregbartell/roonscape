@@ -11,10 +11,17 @@ uniform isampler2D gradient0;
 uniform sampler2D pigment0;
 #endif
 #if GRAPHIC_COUNT > 1
-uniform sampler2D art1, art2;
-uniform isampler2D gradient1, gradient2;
+uniform sampler2D art1;
+uniform isampler2D gradient1;
 #ifdef PIGMENT_CURRENTS
-uniform sampler2D pigment1, pigment2;
+uniform sampler2D pigment1;
+#endif
+#endif
+#if GRAPHIC_COUNT > 2
+uniform sampler2D art2;
+uniform isampler2D gradient2;
+#ifdef PIGMENT_CURRENTS
+uniform sampler2D pigment2;
 #endif
 #endif
 struct Graphic {
@@ -145,12 +152,16 @@ void main() {
     if (graphics[0].weight > 0.0) result += drawGraphic(0,art0,gradient0,pigment0)*graphics[0].weight;
 #if GRAPHIC_COUNT > 1
     if (graphics[1].weight > 0.0) result += drawGraphic(1,art1,gradient1,pigment1)*graphics[1].weight;
+#endif
+#if GRAPHIC_COUNT > 2
     if (graphics[2].weight > 0.0) result += drawGraphic(2,art2,gradient2,pigment2)*graphics[2].weight;
 #endif
 #else
     if (graphics[0].weight > 0.0) result += drawGraphic(0,art0,gradient0)*graphics[0].weight;
 #if GRAPHIC_COUNT > 1
     if (graphics[1].weight > 0.0) result += drawGraphic(1,art1,gradient1)*graphics[1].weight;
+#endif
+#if GRAPHIC_COUNT > 2
     if (graphics[2].weight > 0.0) result += drawGraphic(2,art2,gradient2)*graphics[2].weight;
 #endif
 #endif
