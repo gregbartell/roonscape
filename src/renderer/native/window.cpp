@@ -56,10 +56,11 @@ TextureFormat textureFormat(uint32_t format) {
     }
 }
 
-struct UploadedTexture { GLuint id; std::shared_ptr<GLsync> ready; };
+struct UploadedTexture { GLuint id; GLsync ready; };
 
 class UploadWorker {
     struct Allocation { GLuint id; uint32_t width, height, format; };
+    struct FenceEntry { uint64_t epoch; GLsync sync; };
     std::unique_ptr<QOffscreenSurface> surface;
     std::thread thread;
     std::mutex mutex;
@@ -69,6 +70,9 @@ class UploadWorker {
     size_t retiredBytes = 0;
     bool stopping = false;
     GLint textureLimit = 0;
+    std::mutex fenceMutex;
+    std::deque<FenceEntry> fenceRing;
+    uint64_t signaledEpoch = 0;
     static constexpr size_t poolLimit = 128 * 1024 * 1024;
 public:
     explicit UploadWorker(QOpenGLContext *share) : surface(new QOffscreenSurface) {
@@ -99,6 +103,11 @@ public:
                 request(gl);
             }
             gl->glFinish();
+            {
+                std::lock_guard lock(fenceMutex);
+                for (const auto &entry : fenceRing) gl->glDeleteSync(entry.sync);
+                fenceRing.clear();
+            }
             for (auto &allocation : retired) gl->glDeleteTextures(1, &allocation.id);
             context.doneCurrent();
         });
@@ -130,7 +139,7 @@ public:
                 const QImage source(static_cast<const uint8_t *>(pixels),int(width),int(height),
                                     int((width*3+3)&~3u),QImage::Format_RGB888);
                 expanded=source.convertToFormat(QImage::Format_RGBA8888);
-                if (expanded.isNull()) { ready->set_value({0,{}}); return; }
+                if (expanded.isNull()) { ready->set_value({0,nullptr}); return; }
                 uploadPixels=expanded.constBits();
             }
             GLuint id = 0;
@@ -154,17 +163,74 @@ public:
             if (reused) gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, spec.format, spec.type, uploadPixels);
             else gl->glTexImage2D(GL_TEXTURE_2D, 0, spec.internal, width, height, 0, spec.format, spec.type, uploadPixels);
             if (gl->glGetError() != GL_NO_ERROR) {
-                gl->glDeleteTextures(1,&id); ready->set_value({0,{}}); return;
+                gl->glDeleteTextures(1,&id); ready->set_value({0,nullptr}); return;
             }
-            try { ready->set_value({id,fence(gl)}); }
-            catch (...) { gl->glDeleteTextures(1,&id); ready->set_value({0,{}}); }
+            // Flush upload context so the fence is visible to glWaitSync on the render context.
+            GLsync sync = gl->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if (!sync) { gl->glDeleteTextures(1,&id); ready->set_value({0,nullptr}); return; }
+            gl->glFlush();
+            ready->set_value({id,sync});
         });
         return result;
     }
+    void recordPaintFence(Gl *gl, uint64_t epoch) {
+        GLsync sync = gl->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!sync) throw std::runtime_error("Cannot fence rendered textures");
+        // No mid-frame glFlush(): Qt Quick flushes on swap while current still
+        // retains every texture referenced by this frame.
+        std::lock_guard lock(fenceMutex);
+        fenceRing.push_back({epoch, sync});
+    }
+    void retirePaintFences(Gl *gl) {
+        for (;;) {
+            FenceEntry front{};
+            {
+                std::lock_guard lock(fenceMutex);
+                if (fenceRing.empty()) return;
+                front = fenceRing.front();
+            }
+            const GLenum status = gl->glClientWaitSync(front.sync, 0, 0);
+            if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) return;
+            {
+                std::lock_guard lock(fenceMutex);
+                if (!fenceRing.empty() && fenceRing.front().epoch == front.epoch) {
+                    fenceRing.pop_front();
+                    if (front.epoch > signaledEpoch) signaledEpoch = front.epoch;
+                }
+            }
+            gl->glDeleteSync(front.sync);
+        }
+    }
+    void clearPaintFences(Gl *gl) {
+        std::deque<FenceEntry> remaining;
+        {
+            std::lock_guard lock(fenceMutex);
+            if (!fenceRing.empty() && fenceRing.back().epoch > signaledEpoch)
+                signaledEpoch = fenceRing.back().epoch;
+            remaining.swap(fenceRing);
+        }
+        if (gl) {
+            for (const auto &entry : remaining) gl->glDeleteSync(entry.sync);
+        }
+    }
     void release(GLuint id, uint32_t width, uint32_t height, uint32_t format,
-                 std::shared_ptr<GLsync> fence) {
-        enqueue([this, id, width, height, format, fence=std::move(fence)](Gl *gl) {
-            if (fence && *fence) gl->glWaitSync(*fence, 0, GL_TIMEOUT_IGNORED);
+                 uint64_t lastUseEpoch, GLsync ready) {
+        enqueue([this, id, width, height, format, lastUseEpoch, ready](Gl *gl) {
+            if (lastUseEpoch > 0) {
+                std::lock_guard lock(fenceMutex);
+                if (lastUseEpoch > signaledEpoch) {
+                    for (const auto &entry : fenceRing) {
+                        if (entry.epoch >= lastUseEpoch) {
+                            gl->glWaitSync(entry.sync, 0, GL_TIMEOUT_IGNORED);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (ready) {
+                gl->glWaitSync(ready, 0, GL_TIMEOUT_IGNORED);
+                gl->glDeleteSync(ready);
+            }
             const size_t bytes = size_t(width)*height*textureFormat(format).bytes;
             if (retiredBytes+bytes <= poolLimit) {
                 retired.push_back({id,width,height,format});
@@ -172,27 +238,17 @@ public:
             } else gl->glDeleteTextures(1,&id);
         });
     }
-    std::shared_ptr<GLsync> fence(Gl *gl) {
-        auto sync = gl->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (!sync) throw std::runtime_error("Cannot fence rendered textures");
-        gl->glFlush();
-        // External fence owners also own this worker through their texture or
-        // upload. During teardown, queued owners are drained before join ends.
-        // Taking another shared worker reference here could otherwise destroy
-        // the worker on its own thread when the GUI drops its final reference.
-        return {new GLsync(sync), [this](GLsync *value) {
-            enqueue([sync=*value](Gl *gl) { gl->glDeleteSync(sync); });
-            delete value;
-        }};
-    }
 };
 
 struct Texture {
-    GLuint id;
-    uint32_t width, height, format;
+    GLuint id = 0;
+    uint32_t width = 0, height = 0, format = 0;
     std::shared_ptr<UploadWorker> worker;
-    std::shared_ptr<GLsync> ready, lastUse;
-    ~Texture() { worker->release(id,width,height,format,lastUse ? std::move(lastUse) : std::move(ready)); }
+    GLsync ready = nullptr;
+    std::atomic<uint64_t> lastUseEpoch{0};
+    ~Texture() {
+        worker->release(id,width,height,format,lastUseEpoch.load(std::memory_order_acquire),ready);
+    }
 };
 
 struct JpegError { jpeg_error_mgr base; jmp_buf jump; };
@@ -236,7 +292,6 @@ bool decodeJpeg(const QByteArray &bytes, QSize size, QImage &pixels) {
 }
 
 QVector4D vector(RsRect r) { return {r.x,r.y,r.width,r.height}; }
-QVector4D vector(RsColor c) { return {c.red,c.green,c.blue,c.alpha}; }
 
 struct PixelRect {
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -244,7 +299,6 @@ struct PixelRect {
     bool equals(const PixelRect &other) const {
         return x0 == other.x0 && y0 == other.y0 && x1 == other.x1 && y1 == other.y1;
     }
-    QVector4D vec4() const { return {float(x0), float(y0), float(x1), float(y1)}; }
 };
 
 struct CanonicalPigmentKey {
@@ -296,17 +350,72 @@ struct PigmentFbo {
     uint64_t lastUsed = 0;
 };
 
-void setPigmentCurrents(QOpenGLShaderProgram &shader, Gl &gl, const RsPigmentCurrents &frame) {
-    gl.glUniform4fv(shader.uniformLocation("poolMotion[0]"),static_cast<GLsizei>(std::size(frame.pool_motion)),frame.pool_motion[0]);
-    gl.glUniform4fv(shader.uniformLocation("poolColorRadius[0]"),static_cast<GLsizei>(std::size(frame.pool_color_radius)),frame.pool_color_radius[0]);
-    gl.glUniform3fv(shader.uniformLocation("palette[0]"),static_cast<GLsizei>(std::size(frame.palette)),frame.palette[0]);
-    gl.glUniform4fv(shader.uniformLocation("flowBroad"),1,frame.flow_broad);
-    gl.glUniform4fv(shader.uniformLocation("flowDetail"),1,frame.flow_detail);
-    gl.glUniform2fv(shader.uniformLocation("railBounds"),1,frame.rail_bounds);
-    shader.setUniformValue("railLuminance",frame.rail_luminance);
-    shader.setUniformValue("live",frame.live);
-    shader.setUniformValue("lightPalette",frame.light_palette);
-    shader.setUniformValue("darkPaletteOnly",frame.dark_palette_only);
+void uniformRect(Gl *gl, GLint loc, RsRect r) {
+    if (loc >= 0) gl->glUniform4f(loc, r.x, r.y, r.width, r.height);
+}
+void uniformColor(Gl *gl, GLint loc, RsColor c) {
+    if (loc >= 0) gl->glUniform4f(loc, c.red, c.green, c.blue, c.alpha);
+}
+void uniformPixelRect(Gl *gl, GLint loc, PixelRect r) {
+    if (loc >= 0) gl->glUniform4f(loc, float(r.x0), float(r.y0), float(r.x1), float(r.y1));
+}
+
+struct PigmentLocations {
+    GLint fboSize = -1, aspect = -1;
+    GLint poolMotion = -1, poolColorRadius = -1, palette = -1;
+    GLint flowBroad = -1, flowDetail = -1, railBounds = -1;
+    GLint railLuminance = -1, live = -1, lightPalette = -1, darkPaletteOnly = -1;
+};
+
+struct ArtworkOnlyLocations {
+    GLint viewport = -1, physicalViewport = -1, outerRect = -1, innerRect = -1;
+    GLint inside = -1, weight = -1;
+};
+
+struct BackgroundStaticLocations {
+    GLint physicalViewport = -1, outerRect = -1, innerRect = -1;
+    GLint background = -1, steps = -1, hasGradient = -1, weight = -1;
+};
+
+struct BackgroundAnimatedLocations {
+    GLint physicalViewport = -1, outerRect = -1, innerRect = -1;
+    GLint pigmentMirrored = -1, weight = -1;
+};
+
+struct GraphicSlotLocations {
+    GLint bounds = -1, plateBounds = -1;
+    GLint background = -1, border = -1, plate = -1, quiet = -1, muted = -1;
+    GLint steps = -1;
+    GLint borderWidth = -1, shadowRadius = -1, shadowY = -1, shadowAlpha = -1;
+    GLint weight = -1, artworkOpacity = -1;
+    GLint hasArtwork = -1, hasGradient = -1;
+    GLint hasPigmentCurrents = -1, pigmentMirrored = -1;
+};
+
+struct GraphicsProgram {
+    std::unique_ptr<QOpenGLShaderProgram> shader;
+    GLint viewport = -1, physicalViewport = -1, outerRect = -1, innerRect = -1;
+    std::array<GraphicSlotLocations, 3> graphics{};
+    void reset() { shader.reset(); }
+};
+
+struct SpriteLocations {
+    GLint viewport = -1, bounds = -1, uv = -1, clip = -1, tint = -1, secondary = -1;
+    GLint radius = -1, angle = -1, fadeTop = -1, fadeTopOrigin = -1, fadeBottom = -1;
+    GLint dimming = -1, kind = -1;
+};
+
+void setPigmentCurrents(const PigmentLocations &loc, Gl &gl, const RsPigmentCurrents &frame) {
+    gl.glUniform4fv(loc.poolMotion, static_cast<GLsizei>(std::size(frame.pool_motion)), frame.pool_motion[0]);
+    gl.glUniform4fv(loc.poolColorRadius, static_cast<GLsizei>(std::size(frame.pool_color_radius)), frame.pool_color_radius[0]);
+    gl.glUniform3fv(loc.palette, static_cast<GLsizei>(std::size(frame.palette)), frame.palette[0]);
+    gl.glUniform4fv(loc.flowBroad, 1, frame.flow_broad);
+    gl.glUniform4fv(loc.flowDetail, 1, frame.flow_detail);
+    gl.glUniform2fv(loc.railBounds, 1, frame.rail_bounds);
+    gl.glUniform1f(loc.railLuminance, frame.rail_luminance);
+    gl.glUniform1f(loc.live, frame.live);
+    gl.glUniform1i(loc.lightPalette, frame.light_palette ? 1 : 0);
+    gl.glUniform1i(loc.darkPaletteOnly, frame.dark_palette_only ? 1 : 0);
 }
 class Window : public QQuickWindow {
 public:
@@ -384,11 +493,18 @@ struct RsWindow {
     SceneItem *item = nullptr;
     std::shared_ptr<UploadWorker> worker;
     std::shared_ptr<Scene> pending, current;
-    std::unique_ptr<QOpenGLShaderProgram> graphicsSingle, graphicsMulti, sharedGraphics;
-    std::unique_ptr<QOpenGLShaderProgram> animatedGraphicsSingle, animatedGraphicsMulti, pigment, sprites;
+    GraphicsProgram graphicsSingle, graphicsMulti, sharedGraphics;
+    GraphicsProgram animatedGraphicsSingle, animatedGraphicsMulti;
+    std::unique_ptr<QOpenGLShaderProgram> pigment, sprites;
     std::unique_ptr<QOpenGLShaderProgram> artworkOnly, backgroundOnlyStatic, backgroundOnlyAnimated;
+    PigmentLocations pigmentLoc{};
+    ArtworkOnlyLocations artworkOnlyLoc{};
+    BackgroundStaticLocations backgroundStaticLoc{};
+    BackgroundAnimatedLocations backgroundAnimatedLoc{};
+    SpriteLocations spriteLoc{};
     std::array<PigmentFbo, 4> pigmentFbos{};
     uint64_t pigmentCacheTick = 0;
+    uint64_t paintEpoch = 0;
     GLuint vao = 0;
     QByteArray error;
     bool capturePending = false;
@@ -503,8 +619,48 @@ struct RsWindow {
             throw std::runtime_error(result->log().toStdString());
         return result;
     }
+    GraphicsProgram initGraphicsProgram(const char *vertex, const char *fragment, size_t slotCapacity, bool animated) {
+        GraphicsProgram p;
+        p.shader = program(vertex, fragment);
+        p.shader->bind();
+        p.viewport = p.shader->uniformLocation("viewport");
+        p.physicalViewport = p.shader->uniformLocation("physicalViewport");
+        p.outerRect = p.shader->uniformLocation("outerRect");
+        p.innerRect = p.shader->uniformLocation("innerRect");
+        p.shader->setUniformValue("noise", 6);
+        for (size_t i = 0; i < slotCapacity; ++i) {
+            p.shader->setUniformValue(("art" + QByteArray::number(i)).constData(), int(i * 2));
+            p.shader->setUniformValue(("gradient" + QByteArray::number(i)).constData(), int(i * 2 + 1));
+            if (animated) p.shader->setUniformValue(("pigment" + QByteArray::number(i)).constData(), int(7 + i));
+            const QByteArray prefix = "graphics[" + QByteArray::number(i) + "].";
+            const auto loc = [&](const char *name) {
+                return p.shader->uniformLocation((prefix + name).constData());
+            };
+            auto &s = p.graphics[i];
+            s.bounds = loc("bounds");
+            s.plateBounds = loc("plateBounds");
+            s.background = loc("background");
+            s.border = loc("border");
+            s.plate = loc("plate");
+            s.quiet = loc("quiet");
+            s.muted = loc("muted");
+            s.steps = loc("steps");
+            s.borderWidth = loc("borderWidth");
+            s.shadowRadius = loc("shadowRadius");
+            s.shadowY = loc("shadowY");
+            s.shadowAlpha = loc("shadowAlpha");
+            s.weight = loc("weight");
+            s.artworkOpacity = loc("artworkOpacity");
+            s.hasArtwork = loc("hasArtwork");
+            s.hasGradient = loc("hasGradient");
+            s.hasPigmentCurrents = loc("hasPigmentCurrents");
+            s.pigmentMirrored = loc("pigmentMirrored");
+        }
+        p.shader->release();
+        return p;
+    }
     void initialize() {
-        if (graphicsSingle) return;
+        if (graphicsSingle.shader) return;
         const char *fullscreenVertex=R"GLSL(#version 330 core
             void main() {
                 vec2 p = vec2((gl_VertexID << 1)&2,gl_VertexID&2);
@@ -601,28 +757,108 @@ struct RsWindow {
             source.replace("#version 330 core\n", QByteArray("#version 330 core\n") + defines);
             return source;
         };
-        graphicsSingle = program(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n").constData());
-        graphicsMulti = program(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n").constData());
-        sharedGraphics = program(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define SHARED_GEOMETRY\n").constData());
-        animatedGraphicsSingle = program(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n#define PIGMENT_CURRENTS\n").constData());
-        animatedGraphicsMulti = program(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define PIGMENT_CURRENTS\n").constData());
+        graphicsSingle = initGraphicsProgram(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n").constData(), 1, false);
+        graphicsMulti = initGraphicsProgram(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n").constData(), 3, false);
+        sharedGraphics = initGraphicsProgram(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define SHARED_GEOMETRY\n").constData(), 3, false);
+        animatedGraphicsSingle = initGraphicsProgram(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n#define PIGMENT_CURRENTS\n").constData(), 1, true);
+        animatedGraphicsMulti = initGraphicsProgram(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define PIGMENT_CURRENTS\n").constData(), 3, true);
+
         artworkOnly = program(regionVertex, artworkOnlyFragment);
+        artworkOnly->bind();
+        artworkOnly->setUniformValue("art0", 0);
+        artworkOnlyLoc.viewport = artworkOnly->uniformLocation("viewport");
+        artworkOnlyLoc.physicalViewport = artworkOnly->uniformLocation("physicalViewport");
+        artworkOnlyLoc.outerRect = artworkOnly->uniformLocation("outerRect");
+        artworkOnlyLoc.innerRect = artworkOnly->uniformLocation("innerRect");
+        artworkOnlyLoc.inside = artworkOnly->uniformLocation("inside");
+        artworkOnlyLoc.weight = artworkOnly->uniformLocation("weight");
+        artworkOnly->release();
+
         backgroundOnlyStatic = program(regionVertex, backgroundOnlyStaticFragment);
+        backgroundOnlyStatic->bind();
+        backgroundOnlyStatic->setUniformValue("noise", 6);
+        backgroundOnlyStatic->setUniformValue("gradient0", 1);
+        backgroundStaticLoc.physicalViewport = backgroundOnlyStatic->uniformLocation("physicalViewport");
+        backgroundStaticLoc.outerRect = backgroundOnlyStatic->uniformLocation("outerRect");
+        backgroundStaticLoc.innerRect = backgroundOnlyStatic->uniformLocation("innerRect");
+        backgroundStaticLoc.background = backgroundOnlyStatic->uniformLocation("background");
+        backgroundStaticLoc.steps = backgroundOnlyStatic->uniformLocation("steps");
+        backgroundStaticLoc.hasGradient = backgroundOnlyStatic->uniformLocation("hasGradient");
+        backgroundStaticLoc.weight = backgroundOnlyStatic->uniformLocation("weight");
+        backgroundOnlyStatic->release();
+
         backgroundOnlyAnimated = program(regionVertex, backgroundOnlyAnimatedFragment);
+        backgroundOnlyAnimated->bind();
+        backgroundOnlyAnimated->setUniformValue("pigment0", 7);
+        backgroundAnimatedLoc.physicalViewport = backgroundOnlyAnimated->uniformLocation("physicalViewport");
+        backgroundAnimatedLoc.outerRect = backgroundOnlyAnimated->uniformLocation("outerRect");
+        backgroundAnimatedLoc.innerRect = backgroundOnlyAnimated->uniformLocation("innerRect");
+        backgroundAnimatedLoc.pigmentMirrored = backgroundOnlyAnimated->uniformLocation("pigmentMirrored");
+        backgroundAnimatedLoc.weight = backgroundOnlyAnimated->uniformLocation("weight");
+        backgroundOnlyAnimated->release();
+
         pigment = program(fullscreenVertex, pigment_shader);
+        pigmentLoc.fboSize = pigment->uniformLocation("fboSize");
+        pigmentLoc.aspect = pigment->uniformLocation("aspect");
+        pigmentLoc.poolMotion = pigment->uniformLocation("poolMotion[0]");
+        pigmentLoc.poolColorRadius = pigment->uniformLocation("poolColorRadius[0]");
+        pigmentLoc.palette = pigment->uniformLocation("palette[0]");
+        pigmentLoc.flowBroad = pigment->uniformLocation("flowBroad");
+        pigmentLoc.flowDetail = pigment->uniformLocation("flowDetail");
+        pigmentLoc.railBounds = pigment->uniformLocation("railBounds");
+        pigmentLoc.railLuminance = pigment->uniformLocation("railLuminance");
+        pigmentLoc.live = pigment->uniformLocation("live");
+        pigmentLoc.lightPalette = pigment->uniformLocation("lightPalette");
+        pigmentLoc.darkPaletteOnly = pigment->uniformLocation("darkPaletteOnly");
+
         sprites = program(R"GLSL(#version 330 core
             uniform vec2 viewport;
             uniform vec4 bounds;
+            uniform vec4 clip;
             uniform float angle;
             out vec2 position;
+            out vec2 local;
             void main() {
-                vec2 corner = vec2((gl_VertexID&1)==1?1.0:-1.0,(gl_VertexID&2)==2?1.0:-1.0);
-                vec2 d = corner*(bounds.zw*0.5+vec2(1));
-                float c = cos(angle),s = sin(angle);
-                position = bounds.xy+bounds.zw*0.5+mat2(c,s,-s,c)*d;
-                gl_Position = vec4(position/viewport*vec2(2,-2)+vec2(-1,1),0,1);
+                if (angle == 0.0) {
+                    vec2 minP = max(bounds.xy - vec2(1.0), clip.xy - vec2(1.0));
+                    vec2 maxP = min(bounds.xy + bounds.zw + vec2(1.0), clip.xy + clip.zw + vec2(1.0));
+                    if (minP.x >= maxP.x || minP.y >= maxP.y) {
+                        position = vec2(0.0);
+                        local = vec2(0.0);
+                        gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
+                        return;
+                    }
+                    position = vec2((gl_VertexID & 1) == 1 ? maxP.x : minP.x,
+                                    (gl_VertexID & 2) == 2 ? maxP.y : minP.y);
+                    local = position - bounds.xy;
+                } else {
+                    vec2 corner = vec2((gl_VertexID & 1) == 1 ? 1.0 : -1.0,
+                                       (gl_VertexID & 2) == 2 ? 1.0 : -1.0);
+                    vec2 d = corner * (bounds.zw * 0.5 + vec2(1.0));
+                    float c = cos(angle), s = sin(angle);
+                    position = bounds.xy + bounds.zw * 0.5 + mat2(c, s, -s, c) * d;
+                    local = d + bounds.zw * 0.5;
+                }
+                gl_Position = vec4(position / viewport * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
             }
-        )GLSL",sprite_shader);
+        )GLSL", sprite_shader);
+        sprites->bind();
+        sprites->setUniformValue("image", 0);
+        sprites->setUniformValue("foreground", 1);
+        spriteLoc.viewport = sprites->uniformLocation("viewport");
+        spriteLoc.bounds = sprites->uniformLocation("bounds");
+        spriteLoc.uv = sprites->uniformLocation("uv");
+        spriteLoc.clip = sprites->uniformLocation("clip");
+        spriteLoc.tint = sprites->uniformLocation("tint");
+        spriteLoc.secondary = sprites->uniformLocation("secondary");
+        spriteLoc.radius = sprites->uniformLocation("radius");
+        spriteLoc.angle = sprites->uniformLocation("angle");
+        spriteLoc.fadeTop = sprites->uniformLocation("fadeTop");
+        spriteLoc.fadeTopOrigin = sprites->uniformLocation("fadeTopOrigin");
+        spriteLoc.fadeBottom = sprites->uniformLocation("fadeBottom");
+        spriteLoc.dimming = sprites->uniformLocation("dimming");
+        spriteLoc.kind = sprites->uniformLocation("kind");
+        sprites->release();
         QOpenGLContext::currentContext()->extraFunctions()->glGenVertexArrays(1,&vao);
     }
     void ensurePigmentFbo(Gl *gl, PigmentFbo &entry, int width, int height) {
@@ -648,7 +884,6 @@ struct RsWindow {
         entry.valid = false;
     }
     void cleanup() {
-        current.reset();
         graphicsSingle.reset();
         graphicsMulti.reset();
         sharedGraphics.reset();
@@ -661,6 +896,8 @@ struct RsWindow {
         backgroundOnlyAnimated.reset();
         if (auto *context = QOpenGLContext::currentContext()) {
             auto *gl = context->extraFunctions();
+            gl->glFinish();
+            if (worker) worker->clearPaintFences(gl);
             for (auto &entry : pigmentFbos) {
                 if (entry.fbo) gl->glDeleteFramebuffers(1, &entry.fbo);
                 if (entry.texture) gl->glDeleteTextures(1, &entry.texture);
@@ -670,6 +907,7 @@ struct RsWindow {
         } else {
             for (auto &entry : pigmentFbos) entry = {};
         }
+        current.reset();
         vao = 0;
     }
     void paint() {
@@ -681,9 +919,10 @@ struct RsWindow {
         auto *context = QOpenGLContext::currentContext();
         if (!context) return;
         auto *gl = context->extraFunctions();
+        if (worker) worker->retirePaintFences(gl);
         const QSize physical = renderSize*renderScale;
         if (physical.width()<=0 || physical.height()<=0 || renderSize.width()<=0 || renderSize.height()<=0) return;
-        if (!current || !graphicsSingle || !pigment || !sprites) {
+        if (!current || !graphicsSingle.shader || !pigment || !sprites) {
             gl->glViewport(0,0,physical.width(),physical.height());
             gl->glDisable(GL_SCISSOR_TEST);
             gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
@@ -695,8 +934,9 @@ struct RsWindow {
             if (texture->ready) {
                 // Order the first draw after upload without blocking either
                 // CPU thread or exposing partially uploaded image contents.
-                gl->glWaitSync(*texture->ready,0,GL_TIMEOUT_IGNORED);
-                texture->ready.reset();
+                gl->glWaitSync(texture->ready,0,GL_TIMEOUT_IGNORED);
+                gl->glDeleteSync(texture->ready);
+                texture->ready = nullptr;
             }
         }
         const int fboHeight = std::min(physical.height(), 360);
@@ -767,9 +1007,9 @@ struct RsWindow {
                 ensurePigmentFbo(gl, *victim, fboWidth, fboHeight);
                 gl->glBindFramebuffer(GL_FRAMEBUFFER, victim->fbo);
                 gl->glViewport(0, 0, fboWidth, fboHeight);
-                pigment->setUniformValue("fboSize", QVector2D(fboWidth, fboHeight));
-                pigment->setUniformValue("aspect", logicalAspect);
-                setPigmentCurrents(*pigment, *gl, g.pigment_currents);
+                gl->glUniform2f(pigmentLoc.fboSize, float(fboWidth), float(fboHeight));
+                gl->glUniform1f(pigmentLoc.aspect, logicalAspect);
+                setPigmentCurrents(pigmentLoc, *gl, g.pigment_currents);
                 gl->glDrawArrays(GL_TRIANGLES, 0, 3);
                 victim->key = key;
                 victim->valid = true;
@@ -783,6 +1023,10 @@ struct RsWindow {
                 gl->glViewport(0, 0, physical.width(), physical.height());
             }
             const PixelRect fullRect{0, 0, physical.width(), physical.height()};
+            const float logicalW = float(renderSize.width());
+            const float logicalH = float(renderSize.height());
+            const float physicalW = float(physical.width());
+            const float physicalH = float(physical.height());
             if (batch == 0 && current->graphics.size() == 1) {
                 const auto &g = current->graphics[0];
                 const auto &textures = current->graphicTextures[0];
@@ -793,8 +1037,6 @@ struct RsWindow {
                     gl->glClear(GL_COLOR_BUFFER_BIT);
                     continue;
                 }
-                const QVector2D logicalVec(renderSize.width(), renderSize.height());
-                const QVector2D physicalVec(physical.width(), physical.height());
                 const double sx = double(physical.width()) / double(renderSize.width());
                 const double sy = double(physical.height()) / double(renderSize.height());
                 const bool hasDecorations = g.artwork_bounds.width > 0.0f
@@ -849,27 +1091,24 @@ struct RsWindow {
                 const auto drawBackground = [&](const PixelRect &outer, const PixelRect &inner, bool ring) {
                     if (animated) {
                         backgroundOnlyAnimated->bind();
-                        backgroundOnlyAnimated->setUniformValue("physicalViewport", physicalVec);
-                        backgroundOnlyAnimated->setUniformValue("outerRect", outer.vec4());
-                        backgroundOnlyAnimated->setUniformValue("innerRect", inner.vec4());
-                        backgroundOnlyAnimated->setUniformValue("pigment0", 7);
-                        backgroundOnlyAnimated->setUniformValue("pigmentMirrored", g.pigment_currents.mirrored);
-                        backgroundOnlyAnimated->setUniformValue("weight", g.weight);
+                        gl->glUniform2f(backgroundAnimatedLoc.physicalViewport, physicalW, physicalH);
+                        uniformPixelRect(gl, backgroundAnimatedLoc.outerRect, outer);
+                        uniformPixelRect(gl, backgroundAnimatedLoc.innerRect, inner);
+                        gl->glUniform1i(backgroundAnimatedLoc.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
+                        gl->glUniform1f(backgroundAnimatedLoc.weight, g.weight);
                         gl->glActiveTexture(GL_TEXTURE7);
                         gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
                         gl->glDrawArrays(GL_TRIANGLES, ring ? 0 : 6, ring ? 24 : 6);
                         backgroundOnlyAnimated->release();
                     } else {
                         backgroundOnlyStatic->bind();
-                        backgroundOnlyStatic->setUniformValue("physicalViewport", physicalVec);
-                        backgroundOnlyStatic->setUniformValue("outerRect", outer.vec4());
-                        backgroundOnlyStatic->setUniformValue("innerRect", inner.vec4());
-                        backgroundOnlyStatic->setUniformValue("noise", 6);
-                        backgroundOnlyStatic->setUniformValue("gradient0", 1);
-                        backgroundOnlyStatic->setUniformValue("background", vector(g.background));
-                        gl->glUniform3ui(backgroundOnlyStatic->uniformLocation("steps"), g.origin, g.step_x, g.step_y);
-                        backgroundOnlyStatic->setUniformValue("hasGradient", textures[1] != 0);
-                        backgroundOnlyStatic->setUniformValue("weight", g.weight);
+                        gl->glUniform2f(backgroundStaticLoc.physicalViewport, physicalW, physicalH);
+                        uniformPixelRect(gl, backgroundStaticLoc.outerRect, outer);
+                        uniformPixelRect(gl, backgroundStaticLoc.innerRect, inner);
+                        uniformColor(gl, backgroundStaticLoc.background, g.background);
+                        gl->glUniform3ui(backgroundStaticLoc.steps, g.origin, g.step_x, g.step_y);
+                        gl->glUniform1i(backgroundStaticLoc.hasGradient, textures[1] != 0 ? 1 : 0);
+                        gl->glUniform1f(backgroundStaticLoc.weight, g.weight);
                         if (textures[1] != 0) {
                             gl->glActiveTexture(GL_TEXTURE6);
                             gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
@@ -889,13 +1128,12 @@ struct RsWindow {
                 // Region 2: inner strictly-opaque artwork interior.
                 if (!innerRect.empty()) {
                     artworkOnly->bind();
-                    artworkOnly->setUniformValue("viewport", logicalVec);
-                    artworkOnly->setUniformValue("physicalViewport", physicalVec);
-                    artworkOnly->setUniformValue("outerRect", innerRect.vec4());
-                    artworkOnly->setUniformValue("innerRect", QVector4D(innerRect.x0, innerRect.y0, innerRect.x0, innerRect.y0));
-                    artworkOnly->setUniformValue("inside", QVector4D(insideX, insideY, insideW, insideH));
-                    artworkOnly->setUniformValue("weight", g.weight);
-                    artworkOnly->setUniformValue("art0", 0);
+                    gl->glUniform2f(artworkOnlyLoc.viewport, logicalW, logicalH);
+                    gl->glUniform2f(artworkOnlyLoc.physicalViewport, physicalW, physicalH);
+                    uniformPixelRect(gl, artworkOnlyLoc.outerRect, innerRect);
+                    gl->glUniform4f(artworkOnlyLoc.innerRect, float(innerRect.x0), float(innerRect.y0), float(innerRect.x0), float(innerRect.y0));
+                    gl->glUniform4f(artworkOnlyLoc.inside, insideX, insideY, insideW, insideH);
+                    gl->glUniform1f(artworkOnlyLoc.weight, g.weight);
                     gl->glActiveTexture(GL_TEXTURE0);
                     gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
                     gl->glDrawArrays(GL_TRIANGLES, 6, 6);
@@ -903,94 +1141,89 @@ struct RsWindow {
                 }
                 // Region 3: thin decoration halo ring (shadow, plate, border, AA edges).
                 if (!haloRect.empty() && !innerRect.equals(haloRect)) {
-                    auto *shader = animated ? animatedGraphicsSingle.get() : graphicsSingle.get();
-                    shader->bind();
-                    shader->setUniformValue("viewport", logicalVec);
-                    shader->setUniformValue("physicalViewport", physicalVec);
-                    shader->setUniformValue("outerRect", haloRect.vec4());
-                    shader->setUniformValue("innerRect", innerRect.empty()
-                        ? QVector4D(haloRect.x0, haloRect.y0, haloRect.x0, haloRect.y0)
-                        : innerRect.vec4());
-                    shader->setUniformValue("noise", 6);
+                    auto &prog = animated ? animatedGraphicsSingle : graphicsSingle;
+                    const auto &s = prog.graphics[0];
+                    prog.shader->bind();
+                    gl->glUniform2f(prog.viewport, logicalW, logicalH);
+                    gl->glUniform2f(prog.physicalViewport, physicalW, physicalH);
+                    uniformPixelRect(gl, prog.outerRect, haloRect);
+                    uniformPixelRect(gl, prog.innerRect, innerRect.empty()
+                        ? PixelRect{haloRect.x0, haloRect.y0, haloRect.x0, haloRect.y0}
+                        : innerRect);
                     gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
-                    shader->setUniformValue("art0", 0);
-                    shader->setUniformValue("gradient0", 1);
-                    if (animated) shader->setUniformValue("pigment0", 7);
-                    shader->setUniformValue("graphics[0].bounds", vector(g.artwork_bounds));
-                    shader->setUniformValue("graphics[0].plateBounds", vector(g.plate_bounds));
-                    shader->setUniformValue("graphics[0].borderWidth", g.border_width);
-                    shader->setUniformValue("graphics[0].shadowRadius", g.shadow_radius);
-                    shader->setUniformValue("graphics[0].shadowY", g.shadow_y);
-                    shader->setUniformValue("graphics[0].background", vector(g.background));
-                    shader->setUniformValue("graphics[0].border", vector(g.border));
-                    shader->setUniformValue("graphics[0].plate", vector(g.plate));
-                    shader->setUniformValue("graphics[0].quiet", vector(g.quiet));
-                    shader->setUniformValue("graphics[0].muted", vector(g.muted));
-                    shader->setUniformValue("graphics[0].hasArtwork", textures[0] != 0);
-                    shader->setUniformValue("graphics[0].artworkOpacity", g.artwork_opacity);
-                    shader->setUniformValue("graphics[0].shadowAlpha", g.shadow_alpha);
-                    shader->setUniformValue("graphics[0].weight", g.weight);
-                    shader->setUniformValue("graphics[0].hasGradient", textures[1] != 0);
+                    uniformRect(gl, s.bounds, g.artwork_bounds);
+                    uniformRect(gl, s.plateBounds, g.plate_bounds);
+                    gl->glUniform1f(s.borderWidth, g.border_width);
+                    gl->glUniform1f(s.shadowRadius, g.shadow_radius);
+                    gl->glUniform1f(s.shadowY, g.shadow_y);
+                    uniformColor(gl, s.background, g.background);
+                    uniformColor(gl, s.border, g.border);
+                    uniformColor(gl, s.plate, g.plate);
+                    uniformColor(gl, s.quiet, g.quiet);
+                    uniformColor(gl, s.muted, g.muted);
+                    gl->glUniform1i(s.hasArtwork, textures[0] != 0 ? 1 : 0);
+                    gl->glUniform1f(s.artworkOpacity, g.artwork_opacity);
+                    gl->glUniform1f(s.shadowAlpha, g.shadow_alpha);
+                    gl->glUniform1f(s.weight, g.weight);
+                    gl->glUniform1i(s.hasGradient, textures[1] != 0 ? 1 : 0);
                     if (animated) {
-                        shader->setUniformValue("graphics[0].hasPigmentCurrents", g.has_pigment_currents);
-                        shader->setUniformValue("graphics[0].pigmentMirrored", g.pigment_currents.mirrored);
+                        gl->glUniform1i(s.hasPigmentCurrents, g.has_pigment_currents ? 1 : 0);
+                        gl->glUniform1i(s.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
                         gl->glActiveTexture(GL_TEXTURE7);
                         gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
                     }
-                    gl->glUniform3ui(shader->uniformLocation("graphics[0].steps"), g.origin, g.step_x, g.step_y);
+                    gl->glUniform3ui(s.steps, g.origin, g.step_x, g.step_y);
                     gl->glActiveTexture(GL_TEXTURE0); gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
                     gl->glActiveTexture(GL_TEXTURE1); gl->glBindTexture(GL_TEXTURE_2D, textures[1]);
                     gl->glDrawArrays(GL_TRIANGLES, innerRect.empty() ? 6 : 0, innerRect.empty() ? 6 : 24);
-                    shader->release();
+                    prog.shader->release();
                 }
                 continue;
             }
             shared=shared && !animated && count>1;
             const size_t slotCapacity = (count==1) ? 1 : 3;
-            auto *shader = (count==1)
-                ? (animated ? animatedGraphicsSingle.get() : graphicsSingle.get())
-                : (animated ? animatedGraphicsMulti.get() : (shared ? sharedGraphics.get() : graphicsMulti.get()));
-            shader->bind();
-            shader->setUniformValue("viewport",QVector2D(renderSize.width(),renderSize.height()));
-            shader->setUniformValue("physicalViewport",QVector2D(physical.width(),physical.height()));
+            auto &prog = (count==1)
+                ? (animated ? animatedGraphicsSingle : graphicsSingle)
+                : (animated ? animatedGraphicsMulti : (shared ? sharedGraphics : graphicsMulti));
+            prog.shader->bind();
+            gl->glUniform2f(prog.viewport, logicalW, logicalH);
+            gl->glUniform2f(prog.physicalViewport, physicalW, physicalH);
             if (count == 1) {
-                shader->setUniformValue("outerRect", fullRect.vec4());
-                shader->setUniformValue("innerRect", QVector4D(0, 0, 0, 0));
+                uniformPixelRect(gl, prog.outerRect, fullRect);
+                gl->glUniform4f(prog.innerRect, 0.0f, 0.0f, 0.0f, 0.0f);
             }
-            shader->setUniformValue("noise",6);
             gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D,noiseTexture);
             for (size_t i=0;i<slotCapacity;++i) {
-                shader->setUniformValue(("art"+QByteArray::number(i)).constData(),int(i*2));
-                shader->setUniformValue(("gradient"+QByteArray::number(i)).constData(),int(i*2+1));
-                if (animated) shader->setUniformValue(("pigment"+QByteArray::number(i)).constData(),int(7+i));
-                const QByteArray prefix = "graphics["+QByteArray::number(i)+"].";
-                const auto set = [&](const char *name,auto value) {
-                    shader->setUniformValue((prefix+name).constData(),value);
-                };
-                if (i>=count) { set("weight",0.f); continue; }
+                const auto &s = prog.graphics[i];
+                if (i>=count) { gl->glUniform1f(s.weight, 0.0f); continue; }
                 const auto &g = current->graphics[batch+i];
                 const auto &textures = current->graphicTextures[batch+i];
                 if (!shared || i==0) {
-                    set("bounds",vector(g.artwork_bounds)); set("plateBounds",vector(g.plate_bounds));
-                    set("borderWidth",g.border_width); set("shadowRadius",g.shadow_radius);
-                    set("shadowY",g.shadow_y);
+                    uniformRect(gl, s.bounds, g.artwork_bounds);
+                    uniformRect(gl, s.plateBounds, g.plate_bounds);
+                    gl->glUniform1f(s.borderWidth, g.border_width);
+                    gl->glUniform1f(s.shadowRadius, g.shadow_radius);
+                    gl->glUniform1f(s.shadowY, g.shadow_y);
                 }
-                set("background",vector(g.background)); set("border",vector(g.border));
-                set("plate",vector(g.plate)); set("quiet",vector(g.quiet));
+                uniformColor(gl, s.background, g.background);
+                uniformColor(gl, s.border, g.border);
+                uniformColor(gl, s.plate, g.plate);
+                uniformColor(gl, s.quiet, g.quiet);
                 if (!shared) {
-                    set("muted",vector(g.muted));
-                    set("hasArtwork",textures[0]!=0);
-                    set("artworkOpacity",g.artwork_opacity);
+                    uniformColor(gl, s.muted, g.muted);
+                    gl->glUniform1i(s.hasArtwork, textures[0]!=0 ? 1 : 0);
+                    gl->glUniform1f(s.artworkOpacity, g.artwork_opacity);
                 }
-                set("shadowAlpha",g.shadow_alpha); set("weight",g.weight);
-                set("hasGradient",textures[1]!=0);
+                gl->glUniform1f(s.shadowAlpha, g.shadow_alpha);
+                gl->glUniform1f(s.weight, g.weight);
+                gl->glUniform1i(s.hasGradient, textures[1]!=0 ? 1 : 0);
                 if (animated) {
-                    set("hasPigmentCurrents",g.has_pigment_currents);
-                    set("pigmentMirrored",g.pigment_currents.mirrored);
+                    gl->glUniform1i(s.hasPigmentCurrents, g.has_pigment_currents ? 1 : 0);
+                    gl->glUniform1i(s.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
                     gl->glActiveTexture(GL_TEXTURE7+i);
                     gl->glBindTexture(GL_TEXTURE_2D,batchPigmentTextures[i]);
                 }
-                gl->glUniform3ui(shader->uniformLocation((prefix+"steps").constData()),g.origin,g.step_x,g.step_y);
+                gl->glUniform3ui(s.steps, g.origin, g.step_x, g.step_y);
                 gl->glActiveTexture(GL_TEXTURE0+i*2); gl->glBindTexture(GL_TEXTURE_2D,textures[0]);
                 gl->glActiveTexture(GL_TEXTURE0+i*2+1); gl->glBindTexture(GL_TEXTURE_2D,textures[1]);
             }
@@ -1003,29 +1236,48 @@ struct RsWindow {
                 gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
             }
             gl->glDrawArrays(GL_TRIANGLES, count == 1 ? 6 : 0, count == 1 ? 6 : 3);
-            shader->release();
+            prog.shader->release();
         }
         gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
         gl->glEnable(GL_BLEND);
         gl->glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
         sprites->bind();
-        sprites->setUniformValue("viewport",QVector2D(renderSize.width(),renderSize.height()));
-        sprites->setUniformValue("image",0);
-        sprites->setUniformValue("foreground",1);
+        gl->glUniform2f(spriteLoc.viewport, float(renderSize.width()), float(renderSize.height()));
+        GLuint boundTex0 = 0, boundTex1 = 0;
+        bool tex0Bound = false, tex1Bound = false;
         for (size_t i=0;i<current->sprites.size();++i) {
             const auto &s = current->sprites[i];
             if (s.color.alpha<=0 || s.bounds.width<=0 || s.bounds.height<=0) continue;
-            gl->glActiveTexture(GL_TEXTURE0);
-            gl->glBindTexture(GL_TEXTURE_2D,current->spriteTextures[i][0]);
-            gl->glActiveTexture(GL_TEXTURE1);
-            gl->glBindTexture(GL_TEXTURE_2D,current->spriteTextures[i][1]);
-            sprites->setUniformValue("bounds",vector(s.bounds)); sprites->setUniformValue("uv",vector(s.uv));
-            sprites->setUniformValue("clip",vector(s.clip)); sprites->setUniformValue("tint",vector(s.color));
-            sprites->setUniformValue("secondary",vector(s.secondary));
-            sprites->setUniformValue("radius",s.radius); sprites->setUniformValue("angle",s.angle);
-            sprites->setUniformValue("fadeTop",s.fade_top); sprites->setUniformValue("fadeTopOrigin",s.fade_top_origin); sprites->setUniformValue("fadeBottom",s.fade_bottom);
-            sprites->setUniformValue("dimming",s.dimming);
-            sprites->setUniformValue("kind",GLint(s.kind));
+            if (s.angle == 0.0f && (s.bounds.x + s.bounds.width + 1.0f <= s.clip.x
+                || s.bounds.x - 1.0f >= s.clip.x + s.clip.width
+                || s.bounds.y + s.bounds.height + 1.0f <= s.clip.y
+                || s.bounds.y - 1.0f >= s.clip.y + s.clip.height)) continue;
+            const GLuint t0 = current->spriteTextures[i][0];
+            const GLuint t1 = current->spriteTextures[i][1];
+            if (t0 && (!tex0Bound || boundTex0 != t0)) {
+                gl->glActiveTexture(GL_TEXTURE0);
+                gl->glBindTexture(GL_TEXTURE_2D, t0);
+                boundTex0 = t0;
+                tex0Bound = true;
+            }
+            if (t1 && (!tex1Bound || boundTex1 != t1)) {
+                gl->glActiveTexture(GL_TEXTURE1);
+                gl->glBindTexture(GL_TEXTURE_2D, t1);
+                boundTex1 = t1;
+                tex1Bound = true;
+            }
+            uniformRect(gl, spriteLoc.bounds, s.bounds);
+            uniformRect(gl, spriteLoc.uv, s.uv);
+            uniformRect(gl, spriteLoc.clip, s.clip);
+            uniformColor(gl, spriteLoc.tint, s.color);
+            uniformColor(gl, spriteLoc.secondary, s.secondary);
+            gl->glUniform1f(spriteLoc.radius, s.radius);
+            gl->glUniform1f(spriteLoc.angle, s.angle);
+            gl->glUniform1f(spriteLoc.fadeTop, s.fade_top);
+            gl->glUniform1f(spriteLoc.fadeTopOrigin, s.fade_top_origin);
+            gl->glUniform1f(spriteLoc.fadeBottom, s.fade_bottom);
+            gl->glUniform1f(spriteLoc.dimming, s.dimming);
+            gl->glUniform1i(spriteLoc.kind, GLint(s.kind));
             gl->glDrawArrays(GL_TRIANGLE_STRIP,0,4);
         }
         sprites->release();
@@ -1041,8 +1293,12 @@ struct RsWindow {
             for (int y=0;y<physical.height();++y)
                 std::memcpy(captured.data()+size_t(y)*stride,pixels.data()+size_t(physical.height()-y-1)*stride,stride);
         }
-        auto fence = worker->fence(gl);
-        for (auto &texture : current->textures) texture->lastUse = fence;
+        if (!current->textures.empty()) {
+            const uint64_t epoch = ++paintEpoch;
+            worker->recordPaintFence(gl, epoch);
+            for (auto &texture : current->textures)
+                texture->lastUseEpoch.store(epoch, std::memory_order_release);
+        }
         renderedSerial.store(current->serial,std::memory_order_relaxed);
         submissionFrame = frameSerial.load(std::memory_order_relaxed);
         submissionScene = current->serial;
@@ -1162,7 +1418,7 @@ RsTexture *rs_texture_upload_finish(RsUpload *pending) {
     auto prepared = upload->ready.get();
     if (!prepared.id) return nullptr;
     auto texture = std::make_shared<Texture>();
-    texture->ready=std::move(prepared.ready);
+    texture->ready=prepared.ready;
     texture->id=prepared.id; texture->width=upload->width; texture->height=upload->height; texture->format=upload->format;
     texture->worker=upload->worker;
     return new RsTexture{std::move(texture)};
