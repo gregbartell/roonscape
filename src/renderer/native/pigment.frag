@@ -9,8 +9,10 @@ uniform vec4 poolColorRadius[poolCount];
 uniform sampler2D paletteLut;
 uniform vec4 flowBroad, flowDetail;
 uniform vec2 railBounds;
-uniform float railLuminance, live;
+uniform float contrastLuminance, live;
 uniform bool lightPalette, darkPaletteOnly;
+
+const vec3 luminanceWeights = vec3(0.2126, 0.7152, 0.0722);
 
 vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
 vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -79,18 +81,58 @@ vec3 linearToSrgb(vec3 linear) {
                step(vec3(0.0031308), linear));
 }
 
-vec3 anchorRailLuminance(vec3 linear, float rail) {
-    float luminance = dot(linear, vec3(0.2126, 0.7152, 0.0722));
-    if (lightPalette) {
-        const float ditherHeadroom = 0.010;
-        float minimum = min(1.0, railLuminance + ditherHeadroom);
-        float lift = max(minimum - luminance, 0.0)/max(1.0 - luminance, 0.00001);
-        return mix(linear, vec3(1), lift*rail);
+float smootherstep(float start, float end, float x) {
+    float t = clamp((x - start)/(end - start), 0.0, 1.0);
+    return t*t*t*(t*(t*6.0 - 15.0) + 10.0);
+}
+
+float softCeiling(float lightness, float ceiling, float knee) {
+    float below = clamp(0.5 + 0.5*(ceiling - lightness)/knee, 0.0, 1.0);
+    return mix(ceiling, lightness, below) - knee*below*(1.0 - below);
+}
+
+bool fitsGamut(vec3 linear, float minimumLuminance) {
+    return all(greaterThanEqual(linear, vec3(0.0))) && all(lessThanEqual(linear, vec3(1.0)))
+        && dot(linear, luminanceWeights) >= minimumLuminance;
+}
+
+vec3 oklabGamutFit(vec3 lab, float minimumLuminance) {
+    vec3 linear = oklabToLinear(lab);
+    if (fitsGamut(linear, minimumLuminance)) return linear;
+
+    float low = 0.0;
+    float high = 1.0;
+    vec3 fitted = vec3(lab.x*lab.x*lab.x);
+    for (int i = 0; i < 8; ++i) {
+        float mid = 0.5*(low + high);
+        vec3 candidate = oklabToLinear(vec3(lab.x, lab.yz*mid));
+        if (fitsGamut(candidate, minimumLuminance)) {
+            low = mid;
+            fitted = candidate;
+        } else {
+            high = mid;
+        }
     }
-    const float ditherHeadroom = 0.003;
-    float maximum = max(0.0, railLuminance - ditherHeadroom);
-    float attenuation = min(1.0, maximum/max(luminance, 0.00001));
-    return linear * mix(1.0, attenuation, rail);
+    return fitted;
+}
+
+vec3 applyContrastEnvelope(float lightness, vec2 chroma) {
+    float neutralLightness = pow(contrastLuminance, 1.0/3.0);
+    if (lightPalette) {
+        float floorLightness = neutralLightness + 0.012;
+        float lifted = min(1.0, -softCeiling(-lightness, -floorLightness, 0.055));
+        vec3 linear = oklabGamutFit(vec3(lifted, chroma), 0.0);
+        float luminance = dot(linear, luminanceWeights);
+        if (luminance >= contrastLuminance) return linear;
+
+        float lift = 1.15*(neutralLightness - pow(max(luminance, 0.0001), 1.0/3.0));
+        return oklabGamutFit(vec3(min(1.0, lifted + lift), chroma), contrastLuminance);
+    }
+
+    float lowered = max(0.0, softCeiling(lightness, neutralLightness - 0.004, 0.045));
+    vec3 linear = oklabGamutFit(vec3(lowered, chroma), 0.0);
+    float luminance = dot(linear, luminanceWeights);
+    return linear * min(1.0, contrastLuminance/max(luminance, 0.00001));
 }
 
 void main() {
@@ -99,8 +141,8 @@ void main() {
     // exact horizontal mirroring across even and odd viewports.
     vec2 uv = gl_FragCoord.xy / fboSize;
     vec2 stage = vec2(uv.x*aspect, uv.y);
-    float rail = smoothstep(railBounds.x, railBounds.y, uv.x);
-    vec2 warped = stage + flowWarp(stage)*mix(1.0, 0.5, rail);
+    float calm = smootherstep(railBounds.x, railBounds.y, uv.x);
+    vec2 warped = stage + flowWarp(stage)*mix(1.0, 0.80, calm);
     vec4 base = paletteGradient(warped);
 
     const float baseWeight = 0.22;
@@ -120,27 +162,19 @@ void main() {
     }
     pigment /= baseWeight + density;
 
-    float glow = overlap/(overlap + 0.6) * live * mix(1.0, 0.35, rail);
+    float glow = overlap/(overlap + 0.6) * live * mix(1.0, 0.65, calm);
     float deviation = 0.75*(pigment.x - base.x) + (lightPalette ? 0.03 : 0.055)*glow;
-    float limit = mix(0.13, 0.035, rail) * (lightPalette ? 0.8 : 1.0);
+    float limit = mix(0.115, 0.045, calm) * (lightPalette ? 0.8 : 1.0);
     float lightness = base.x + deviation*limit*inversesqrt(limit*limit + deviation*deviation);
     if (darkPaletteOnly) {
-        const float ceiling = 0.33;
-        const float knee = 0.04;
-        float below = clamp(0.5 + 0.5*(ceiling - lightness)/knee, 0.0, 1.0);
-        lightness = mix(ceiling, lightness, below) - knee*below*(1.0 - below);
+        lightness = softCeiling(lightness, 0.33, 0.04);
     }
-    vec2 chroma = mix(pigment.yz, base.yz, 0.50*rail);
+    vec2 chroma = mix(pigment.yz, base.yz, 0.18*calm);
     float chromaLimit = max(0.035 + 0.2*lightness, base.w);
     float chromaSq = dot(chroma, chroma);
     if (chromaSq > chromaLimit * chromaLimit) {
         chroma *= chromaLimit * inversesqrt(chromaSq);
     }
-    vec3 linear = clamp(oklabToLinear(vec3(lightness, chroma)), 0.0, 1.0);
-    linear = anchorRailLuminance(linear, rail);
-    if (darkPaletteOnly) {
-        float luminance = dot(linear, vec3(0.2126, 0.7152, 0.0722));
-        linear *= 0.04/max(0.04, luminance);
-    }
+    vec3 linear = applyContrastEnvelope(lightness, chroma);
     color = vec4(clamp(linearToSrgb(linear), 0.0, 1.0), 1.0);
 }

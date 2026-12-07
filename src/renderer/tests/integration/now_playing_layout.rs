@@ -8,7 +8,7 @@ use gtk::prelude::FontMapExt;
 use roonscape_renderer::{
     ArtworkContent, ArtworkDecoration, ArtworkDimensions, ArtworkLayout, ArtworkReference,
     LayoutFlip, NowPlayingFooterContent, NowPlayingLayout, NowPlayingRole, Presentation,
-    StatusIndicatorDecoration, parse_snapshot, presentation_from_snapshot,
+    StatusIndicatorDecoration, Viewport, parse_snapshot, presentation_from_snapshot,
     register_packaged_fallback_fonts, resolve_presentation,
 };
 
@@ -155,6 +155,44 @@ fn lyrics_layout_yields_artwork_space_at_every_peer_viewport() {
                 "status geometry should remain anchored: {fixture_name} at {viewport:?}"
             );
             assert!(lyrics.metadata_height_budget_px > 0);
+        }
+    }
+}
+
+#[test]
+fn lyrics_rail_transition_extends_into_artwork_and_lyric_reel() {
+    let mut presentation = now_playing("lyrics-one-line.json");
+    presentation.layout_flip = LayoutFlip::ArtworkLeft;
+    let full_hd = Viewport::new(1920, 1080);
+
+    for viewport in representative_viewports::REPRESENTATIVE_VIEWPORTS
+        .into_iter()
+        .chain([full_hd])
+    {
+        let lyrics = NowPlayingLayout::for_presentation(&presentation, viewport);
+        let transition = NowPlayingLayout::lyrics_rail_transition_px(viewport);
+        let artwork_left = lyrics.artwork_left_viewport_x_px;
+        let artwork_right = artwork_left + lyrics.artwork_field_width_px;
+        let rail_start = lyrics.information.left_viewport_x_px;
+        let rail_end = rail_start + lyrics.lyric_width_px;
+
+        assert!(
+            artwork_left < transition.start && transition.start < artwork_right,
+            "{viewport:?}: {transition:?} should start inside artwork {artwork_left}..{artwork_right}"
+        );
+        assert!(
+            rail_start < transition.end && transition.end < rail_end,
+            "{viewport:?}: {transition:?} should end inside the Lyric Reel {rail_start}..{rail_end}"
+        );
+
+        if viewport == full_hd {
+            let width = f64::from(viewport.width_px);
+            let start = f64::from(transition.start) / width;
+            let end = f64::from(transition.end) / width;
+            assert!(
+                (start - 0.20).abs() < 0.01 && (end - 0.56).abs() < 0.01,
+                "{viewport:?}: expected a normalized span near 0.20..0.56, got {start:.4}..{end:.4}"
+            );
         }
     }
 }

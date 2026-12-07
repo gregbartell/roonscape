@@ -234,7 +234,7 @@ struct RawPigmentCurrents {
     flow_broad: [f32; 4],
     flow_detail: [f32; 4],
     rail_bounds: [f32; 2],
-    rail_luminance: f32,
+    contrast_luminance: f32,
     live: f32,
     mirrored: bool,
     light_palette: bool,
@@ -272,17 +272,21 @@ impl PigmentCurrentsFrame {
             palette.background,
             palette.metadata_field,
         ];
-        let [artwork_luminance, background_luminance, metadata_luminance] =
-            stops.map(Rgb::relative_luminance);
-        let light_palette = palette.primary_text.relative_luminance() < background_luminance;
-        let rail_luminance = if light_palette {
-            artwork_luminance
-                .min(background_luminance)
-                .min(metadata_luminance)
+        let primary_luminance = palette.primary_text.relative_luminance();
+        let secondary_luminance = palette.secondary_text.relative_luminance();
+        let light_palette = primary_luminance < palette.background.relative_luminance();
+        let dark_palette_only = matches!(preference, PalettePreference::DarkOnly);
+        // Inset the WCAG bound for the half-float texture, sRGB interpolation,
+        // and up to 1.5 sRGB LSBs from compositing dither and output rounding.
+        let contrast_luminance = if light_palette {
+            let minimum = (7.0 * (primary_luminance + 0.05) - 0.05)
+                .max(3.5 * (secondary_luminance + 0.05) - 0.05);
+            (minimum + 0.014).min(1.0)
         } else {
-            artwork_luminance
-                .max(background_luminance)
-                .max(metadata_luminance)
+            let maximum = ((primary_luminance + 0.05) / 7.0 - 0.05)
+                .min((secondary_luminance + 0.05) / 3.5 - 0.05);
+            let ceiling = if dark_palette_only { 0.038 } else { 1.0 };
+            (maximum - 0.004).clamp(0.0, ceiling)
         };
         let live = live.clamp(0.0, 1.0);
         let mirrored = flip == LayoutFlip::ArtworkRight;
@@ -307,11 +311,11 @@ impl PigmentCurrentsFrame {
                 flow_broad,
                 flow_detail,
                 rail_bounds: [rail.start as f32 / width, rail.end as f32 / width],
-                rail_luminance: rail_luminance as f32,
+                contrast_luminance: contrast_luminance as f32,
                 live,
                 mirrored,
                 light_palette,
-                dark_palette_only: matches!(preference, PalettePreference::DarkOnly),
+                dark_palette_only,
             },
             seconds: time.as_secs_f64(),
             live,
@@ -1145,6 +1149,46 @@ fn swap_cadence_distinguishes_sustained_lead_from_buffered_refreshes() {
     let mut triple_startup = vec![100, 100, 100, 8000];
     triple_startup.resize(256, 16667);
     assert!(!outpaces_seq(&triple_startup));
+}
+
+#[test]
+fn pigment_contrast_bound_accounts_for_both_cue_colors_and_oled_protection() {
+    let cover = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, 64, 64).unwrap();
+    cover.fill(0x916346ff);
+    let (palette, currents) =
+        PigmentCurrents::prepare(&cover, PalettePreference::Balanced).unwrap();
+    let gray = |channel| Rgb {
+        red: channel,
+        green: channel,
+        blue: channel,
+    };
+    for (background, primary, secondary, preference, expected) in [
+        (235, 34, 55, PalettePreference::Balanced, 0.425974),
+        (235, 34, 89, PalettePreference::Balanced, 0.488646),
+        (30, 195, 180, PalettePreference::Balanced, 0.031103),
+        (30, 229, 139, PalettePreference::Balanced, 0.034052),
+        (30, 247, 176, PalettePreference::DarkOnly, 0.038000),
+    ] {
+        let frame = PigmentCurrentsFrame::new(
+            &currents,
+            PresentationPalette {
+                background: gray(background),
+                primary_text: gray(primary),
+                secondary_text: gray(secondary),
+                ..palette
+            },
+            preference,
+            Viewport::new(1920, 1080),
+            LayoutFlip::ArtworkLeft,
+            Duration::ZERO,
+            1.0,
+        );
+        let bound = frame.raw.contrast_luminance;
+        assert!(
+            (bound - expected).abs() < 0.000001,
+            "cue colors {primary}, {secondary}: bound {bound:.6} should be {expected:.6}"
+        );
+    }
 }
 
 #[cfg(test)]

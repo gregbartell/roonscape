@@ -19,7 +19,7 @@ struct RsColor { float red, green, blue, alpha; };
 struct RsPigmentCurrents {
     float pool_motion[6][4], pool_color_radius[6][4];
     float palette[3][3], flow_broad[4], flow_detail[4], rail_bounds[2];
-    float rail_luminance, live;
+    float contrast_luminance, live;
     bool mirrored, light_palette, dark_palette_only;
 };
 struct RsGraphic {

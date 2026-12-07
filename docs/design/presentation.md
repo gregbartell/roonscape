@@ -352,11 +352,15 @@ three-stop gradient through a gentle flow warp. Overlapping pools add a
 subtle glow. The gradient anchors lightness in OKLab, preserving light and
 dark palette polarity and the dark field required by
 `oledProtection.darkPaletteOnly`.
-The background calms chroma and lightness variation from the compact artwork's
-edge across the gap and behind the full Lyric Reel width, including active
-and supporting Cues. The ordinary artwork reservation anchors circulation,
-and the same rail calming applies in both layouts. Entering or leaving Lyrics
-Layout leaves the background's geometry, colors, and motion continuous.
+A wide feathered transition eases lightness variation from behind the compact
+artwork across the gap and into the Lyric Reel, where gentle hue and chroma
+motion remain visible. The OKLab contrast envelope preserves hue and keeps
+each Pigment Currents field at least 7:1 against its own palette's active Cues
+and 3.5:1 against its supporting Cues after upsampling and dithering, before
+cross-field reveal blending and inactivity dimming. The ordinary artwork
+reservation anchors circulation, and the same rail calming applies in both
+layouts. Entering or leaving Lyrics Layout leaves the background's geometry,
+colors, and motion continuous.
 
 Each lap takes approximately 40 to 60 seconds. The artwork sample determines
 the pools' lanes, periods, and starting phases. A single monotonic animation

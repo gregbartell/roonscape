@@ -433,7 +433,7 @@ struct CanonicalPigmentKey {
     float flow_broad[4];
     float flow_detail[4];
     float rail_bounds[2];
-    float rail_luminance;
+    float contrast_luminance;
     float live;
     bool light_palette;
     bool dark_palette_only;
@@ -451,7 +451,7 @@ CanonicalPigmentKey canonicalPigmentKey(int width, int height, float aspect, con
     std::memcpy(key.flow_broad, frame.flow_broad, sizeof(key.flow_broad));
     std::memcpy(key.flow_detail, frame.flow_detail, sizeof(key.flow_detail));
     std::memcpy(key.rail_bounds, frame.rail_bounds, sizeof(key.rail_bounds));
-    key.rail_luminance = frame.rail_luminance;
+    key.contrast_luminance = frame.contrast_luminance;
     key.live = frame.live;
     key.light_palette = frame.light_palette;
     key.dark_palette_only = frame.dark_palette_only;
@@ -531,7 +531,7 @@ struct PigmentLocations {
     GLint fboSize = -1, aspect = -1;
     GLint poolMotion = -1, poolColorRadius = -1;
     GLint flowBroad = -1, flowDetail = -1, railBounds = -1;
-    GLint railLuminance = -1, live = -1, lightPalette = -1, darkPaletteOnly = -1;
+    GLint contrastLuminance = -1, live = -1, lightPalette = -1, darkPaletteOnly = -1;
 };
 
 struct ArtworkOnlyLocations {
@@ -599,7 +599,7 @@ void setPigmentCurrents(const PigmentLocations &loc, Gl &gl, const RsPigmentCurr
     gl.glUniform4fv(loc.flowBroad, 1, frame.flow_broad);
     gl.glUniform4fv(loc.flowDetail, 1, frame.flow_detail);
     gl.glUniform2fv(loc.railBounds, 1, frame.rail_bounds);
-    gl.glUniform1f(loc.railLuminance, frame.rail_luminance);
+    gl.glUniform1f(loc.contrastLuminance, frame.contrast_luminance);
     gl.glUniform1f(loc.live, frame.live);
     gl.glUniform1i(loc.lightPalette, frame.light_palette ? 1 : 0);
     gl.glUniform1i(loc.darkPaletteOnly, frame.dark_palette_only ? 1 : 0);
@@ -1449,7 +1449,7 @@ struct RsWindow {
         pigmentLoc.flowBroad = pigment->uniformLocation("flowBroad");
         pigmentLoc.flowDetail = pigment->uniformLocation("flowDetail");
         pigmentLoc.railBounds = pigment->uniformLocation("railBounds");
-        pigmentLoc.railLuminance = pigment->uniformLocation("railLuminance");
+        pigmentLoc.contrastLuminance = pigment->uniformLocation("contrastLuminance");
         pigmentLoc.live = pigment->uniformLocation("live");
         pigmentLoc.lightPalette = pigment->uniformLocation("lightPalette");
         pigmentLoc.darkPaletteOnly = pigment->uniformLocation("darkPaletteOnly");

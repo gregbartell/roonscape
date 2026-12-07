@@ -631,8 +631,13 @@ impl NowPlayingLayout {
     }
 
     pub fn lyrics_rail_transition_px(viewport: Viewport) -> Range<u32> {
-        let artwork_edge = outer_gutter(viewport) + lyric_artwork_size(viewport);
-        artwork_edge..artwork_edge + column_gap(viewport)
+        let gutter = outer_gutter(viewport);
+        let artwork = lyric_artwork_size(viewport);
+        let rail_start = gutter + artwork + column_gap(viewport);
+        let rail_width = viewport.width_px.saturating_sub(rail_start + gutter);
+        let start = gutter + rounded_fraction(artwork, 41, 100);
+        let end = rail_start + rounded_fraction(rail_width, 19, 100);
+        start..end
     }
 
     pub fn for_viewport(viewport: Viewport) -> Self {
