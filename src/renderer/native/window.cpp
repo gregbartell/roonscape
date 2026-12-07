@@ -1060,6 +1060,10 @@ struct RsWindow {
                 bufferAgeTracker.invalidate();
             }
             const int64_t beginMicros = rs_clock_micros();
+            const int64_t refreshMicros = std::max<int64_t>(
+                1000,
+                std::llround(1000000000.0 / double(std::max<uint32_t>(renderRate, 1000)))
+            );
             submissionFrame = 0;
             submissionScene = 0;
             frameTime.store(beginMicros, std::memory_order_relaxed);
@@ -1072,7 +1076,8 @@ struct RsWindow {
                 if (!renderContext->makeCurrent(window.get())) {
                     glCurrent = false;
                     bufferAgeTracker.invalidate();
-                    consecutiveFastSwaps = 0;
+                    consecutiveFastSwaps = 5;
+                    nextAnimatedMicros = beginMicros + refreshMicros;
                     continue;
                 }
                 glCurrent = true;
@@ -1093,8 +1098,8 @@ struct RsWindow {
                 break;
             }
             if (!shouldSwap) {
-                consecutiveFastSwaps = 0;
-                nextAnimatedMicros = 0;
+                consecutiveFastSwaps = 5;
+                nextAnimatedMicros = beginMicros + refreshMicros;
                 submissionFrame = 0;
                 submissionScene = 0;
                 continue;
@@ -1112,10 +1117,6 @@ struct RsWindow {
                     if (callbacks.painted) callbacks.painted(callbacks.context, serial, frame, time);
                 }, Qt::QueuedConnection);
             }
-            const int64_t refreshMicros = std::max<int64_t>(
-                1000,
-                std::llround(1000000000.0 / double(std::max<uint32_t>(renderRate, 1000)))
-            );
             const int64_t elapsedMicros = endMicros - beginMicros;
             if (animatedFrame) {
                 if (elapsedMicros < refreshMicros / 2) {
