@@ -1931,6 +1931,7 @@ fn repeated_replacements_evict_old_prepared_artwork(
 ) {
     let temporary = tempfile::tempdir().unwrap();
     let mut first = None;
+    let mut retained = Vec::new();
     for revision in 1..=12 {
         let path = temporary.path().join(format!("replacement-{revision}.jpg"));
         std::fs::copy(
@@ -1950,11 +1951,23 @@ fn repeated_replacements_evict_old_prepared_artwork(
         let reused = preparation
             .prepare(&incoming, Viewport::new(1280, 720), repository, true)
             .unwrap();
-        assert_eq!(
-            prepared.artwork.as_ref().unwrap().identity(),
-            reused.artwork.as_ref().unwrap().identity()
-        );
+        let id = prepared.artwork.as_ref().unwrap().identity();
+        assert_eq!(id, reused.artwork.as_ref().unwrap().identity());
+        if revision >= 10 {
+            retained.push((incoming.clone(), id));
+        }
         first.get_or_insert(incoming);
+    }
+    // Cycling through the 3 most recent tracks hits the LRU cache without re-decoding.
+    for (presentation, expected_id) in &retained {
+        let cached = preparation
+            .prepare(presentation, Viewport::new(1280, 720), repository, true)
+            .unwrap();
+        assert_eq!(
+            cached.artwork.as_ref().unwrap().identity(),
+            *expected_id,
+            "3-track cycling must reuse cached prepared artwork"
+        );
     }
     assert!(
         preparation

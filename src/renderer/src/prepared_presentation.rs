@@ -717,7 +717,7 @@ impl<'window> PresentationPreparation<'window> {
         {
             self.recent.remove(index);
         }
-        if self.recent.len() >= 2 {
+        if self.recent.len() >= 3 {
             self.recent.pop_front();
         }
         self.recent.push_back(prepared.clone());
