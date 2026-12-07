@@ -23,6 +23,14 @@ struct GraphicValues {
     geometry: GraphicGeometry,
     artwork: Option<u64>,
     gradient: Option<u64>,
+    #[serde(rename = "pigmentCurrents", skip_serializing_if = "Option::is_none")]
+    pigment_currents: Option<PigmentCurrentsValues>,
+}
+#[derive(Serialize)]
+struct PigmentCurrentsValues {
+    seconds: f64,
+    live: f32,
+    mirrored: bool,
 }
 #[derive(Serialize)]
 struct SpriteValues {
@@ -47,6 +55,11 @@ impl SceneValues {
                     geometry: graphic.geometry,
                     artwork: graphic.artwork.as_ref().map(|texture| texture.identity()),
                     gradient: graphic.gradient.as_ref().map(|texture| texture.identity()),
+                    pigment_currents: graphic.pigment_currents.map(|frame| PigmentCurrentsValues {
+                        seconds: frame.seconds,
+                        live: frame.live,
+                        mirrored: frame.mirrored,
+                    }),
                 })
                 .collect(),
             sprites: scene
@@ -127,7 +140,7 @@ impl AnimationEvidence {
                             write(
                                 &mut output,
                                 &json!({"event":"display","width":viewport.width_px,"height":viewport.height_px,
-                                "renderer":"Qt Quick OpenGL","monitorRefreshMillihertz":refresh,"frameTimeSource":"render-start"}),
+                                "renderer":"Qt OpenGL","monitorRefreshMillihertz":refresh,"frameTimeSource":"render-start"}),
                             )?;
                             display_recorded = true;
                         }

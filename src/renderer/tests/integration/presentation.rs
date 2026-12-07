@@ -595,7 +595,7 @@ fn omits_short_interior_blanks_and_keeps_qualifying_blanks() {
         (20.0, "Final"),
     ] {
         let lyrics = now_playing_at(&mut snapshot, seconds).lyrics.unwrap();
-        assert_eq!(lyrics.timeline, vec!["Before", "After", "", "Final"]);
+        assert_eq!(lyrics.timeline.as_ref(), ["Before", "After", "", "Final"]);
         assert_eq!(lyrics.current(), expected, "at {seconds}");
     }
 }
@@ -626,7 +626,10 @@ fn omits_alternating_short_interior_blanks_with_direct_nonblank_handoff() {
         (19.0, "Fourth", 3, None),
     ] {
         let lyrics = now_playing_at(&mut snapshot, seconds).lyrics.unwrap();
-        assert_eq!(lyrics.timeline, vec!["First", "Second", "Third", "Fourth"]);
+        assert_eq!(
+            lyrics.timeline.as_ref(),
+            ["First", "Second", "Third", "Fourth"]
+        );
         assert_eq!(lyrics.current(), expected_current, "at {seconds}");
         assert_eq!(lyrics.current_index, expected_index, "at {seconds}");
         assert_eq!(
@@ -682,7 +685,11 @@ fn applies_two_second_threshold_across_single_and_consecutive_interior_blank_run
         let lyrics = now_playing_at(&mut snapshot, sample_seconds)
             .lyrics
             .unwrap();
-        assert_eq!(lyrics.timeline, expected_timeline, "{label}");
+        assert_eq!(
+            lyrics.timeline.as_ref(),
+            expected_timeline.as_slice(),
+            "{label}"
+        );
         assert_eq!(lyrics.current(), expected_current, "{label}");
     }
 }
@@ -741,7 +748,11 @@ fn preserves_short_trailing_blank_runs_and_final_hold() {
                 "{label}, position {seconds}"
             );
             if let Some(lyrics) = &presentation.lyrics {
-                assert_eq!(lyrics.timeline, expected_timeline, "{label}");
+                assert_eq!(
+                    lyrics.timeline.as_ref(),
+                    expected_timeline.as_slice(),
+                    "{label}"
+                );
             }
         }
     }

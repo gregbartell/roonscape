@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use roonscape_renderer::{
@@ -9,11 +10,15 @@ use roonscape_renderer::{
 use crate::lyric_motion::LyricMotion;
 use crate::prepared_presentation::{PreparedContent, PreparedPresentation};
 use crate::qt_window::{Field, Graphic, Scene};
-use crate::scene::{self, Foreground};
+use crate::scene::{self, Foreground, ForegroundTiming};
 
 #[path = "selective_foreground.rs"]
 mod selective_foreground;
 use selective_foreground::SelectiveForeground;
+
+#[path = "pigment_currents_motion.rs"]
+pub(crate) mod pigment_currents_motion;
+use pigment_currents_motion::{PigmentCurrentsMotion, PigmentCurrentsSample};
 
 #[path = "progress_motion.rs"]
 mod progress_motion;
@@ -102,6 +107,7 @@ impl<'window> Graphics<'window> {
         progress: f64,
         weight: f32,
         now: Duration,
+        pigment_sample: Option<PigmentCurrentsSample>,
     ) {
         if let Self::Blend {
             incoming,
@@ -128,7 +134,7 @@ impl<'window> Graphics<'window> {
                     }
                     Presentation::StatusScreen(_) => None,
                 };
-                output.push(prepared.graphic(layout.as_ref(), weight));
+                output.push(prepared.graphic(layout.as_ref(), weight, pigment_sample));
             }
             Self::Blend {
                 previous,
@@ -143,8 +149,9 @@ impl<'window> Graphics<'window> {
                     previous_composition.unwrap_or(progress),
                     weight * (1.0 - amount),
                     now,
+                    pigment_sample,
                 );
-                incoming.append(output, progress, weight * amount, now);
+                incoming.append(output, progress, weight * amount, now, pigment_sample);
             }
         }
     }
@@ -196,7 +203,7 @@ struct Reveal<'window> {
 
 pub(crate) struct NativeView<'window> {
     prepared: PreparedPresentation<'window>,
-    latest: Presentation,
+    latest: Arc<Presentation>,
     fields: SelectiveForeground<'window>,
     behavior: PresentationBehavior,
     identity_row: NowPlayingIdentityRow,
@@ -208,6 +215,7 @@ pub(crate) struct NativeView<'window> {
         )>,
     >,
     graphics: Graphics<'window>,
+    pigment_motion: PigmentCurrentsMotion,
     status: ReplacementFade<StatusIndicator>,
     timing: ReplacementFade<Timing>,
     last_progress: Option<roonscape_renderer::PresentationProgress>,
@@ -220,6 +228,7 @@ pub(crate) struct NativeView<'window> {
     last_frame: Duration,
     text_opacity: f32,
     lyric_opacity: f32,
+    last_visible_lyrics: bool,
     revision: u64,
     layout_flip: LayoutFlip,
 }
@@ -253,13 +262,14 @@ impl<'window> NativeView<'window> {
             Presentation::StatusScreen(_) => LayoutFlip::default(),
         };
         Self {
-            latest: prepared.presentation.clone(),
+            latest: Arc::new(prepared.presentation.clone()),
             fields: SelectiveForeground::new(&prepared.presentation),
             behavior,
             identity_row,
             identity_visibility: IdentityRowVisibility::Visible,
             pending_activity: None,
             graphics: Graphics::Single(Box::new(prepared.clone())),
+            pigment_motion: PigmentCurrentsMotion::default(),
             status: ReplacementFade::new(status(&prepared.presentation)),
             timing: ReplacementFade::new(timing(&prepared.presentation)),
             last_progress: None,
@@ -273,6 +283,7 @@ impl<'window> NativeView<'window> {
             last_frame: Duration::ZERO,
             text_opacity: 1.0,
             lyric_opacity: 1.0,
+            last_visible_lyrics: false,
             revision,
             layout_flip,
         }
@@ -292,7 +303,7 @@ impl<'window> NativeView<'window> {
 
     fn can_keep_lyrics(&self, destination: &Presentation) -> bool {
         let (Presentation::NowPlaying(current), Presentation::NowPlaying(incoming)) =
-            (&self.latest, destination)
+            (self.latest.as_ref(), destination)
         else {
             return false;
         };
@@ -344,7 +355,7 @@ impl<'window> NativeView<'window> {
 
     pub fn begin_departure(&mut self, destination: &Presentation, now: Duration, animated: bool) {
         if let (Presentation::NowPlaying(_), Presentation::NowPlaying(value), true) =
-            (&self.latest, destination, animated)
+            (self.latest.as_ref(), destination, animated)
         {
             self.identity_row
                 .observe_live_names(now, identity_names(value));
@@ -353,7 +364,7 @@ impl<'window> NativeView<'window> {
         if whole_foreground && !animated {
             return;
         }
-        if !whole_foreground && matches!(self.latest, Presentation::NowPlaying(_)) {
+        if !whole_foreground && matches!(self.latest.as_ref(), Presentation::NowPlaying(_)) {
             self.fields.request(destination, now, animated);
         }
         let now_playing = matches!(destination, Presentation::NowPlaying(_));
@@ -366,7 +377,7 @@ impl<'window> NativeView<'window> {
                 departure.started = now;
                 departure.opacity = if !animated {
                     0.0
-                } else if matches!(self.latest, Presentation::NowPlaying(_)) {
+                } else if matches!(self.latest.as_ref(), Presentation::NowPlaying(_)) {
                     1.0
                 } else {
                     self.text_opacity
@@ -384,7 +395,7 @@ impl<'window> NativeView<'window> {
             let opacity = if !animated {
                 0.0
             } else if whole_foreground
-                && matches!(self.latest, Presentation::NowPlaying(_))
+                && matches!(self.latest.as_ref(), Presentation::NowPlaying(_))
                 && !self
                     .reveal
                     .as_ref()
@@ -442,7 +453,7 @@ impl<'window> NativeView<'window> {
         }
         let previous_composition = self.lyrics.frame_at(self.last_frame).composition_progress;
         let now_playing_replacement = matches!(
-            (&self.latest, presentation),
+            (self.latest.as_ref(), presentation),
             (Presentation::NowPlaying(_), Presentation::NowPlaying(_))
         );
         let same_art = !whole_foreground
@@ -452,6 +463,8 @@ impl<'window> NativeView<'window> {
             );
         let mut incoming =
             Self::with_identity_row(prepared, revision, self.behavior, self.identity_row.clone());
+        incoming.pigment_motion = self.pigment_motion;
+        incoming.last_frame = self.last_frame;
         if !now_playing_replacement {
             incoming.observe_status_screen();
         }
@@ -490,7 +503,7 @@ impl<'window> NativeView<'window> {
         {
             incoming.fields.reveal_non_identity(now);
         }
-        incoming.latest = presentation.clone();
+        incoming.latest = Arc::new(presentation.clone());
         if keep_lyrics_visible {
             incoming.lyric_reveal = Some(self.continuing_lyric_reveal(now));
             std::mem::swap(&mut incoming.lyrics, &mut self.lyrics);
@@ -590,8 +603,15 @@ impl<'window> NativeView<'window> {
         }
     }
 
+    #[allow(dead_code)]
     pub fn update(&mut self, presentation: &Presentation, revision: u64) {
-        self.latest = presentation.clone();
+        self.latest = Arc::new(presentation.clone());
+        self.revision = revision;
+    }
+
+    #[allow(dead_code)]
+    pub fn update_shared(&mut self, presentation: &Arc<Presentation>, revision: u64) {
+        self.latest = Arc::clone(presentation);
         self.revision = revision;
     }
 
@@ -599,7 +619,18 @@ impl<'window> NativeView<'window> {
         self.identity_row.observe_status_screen();
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn render(&mut self, now: Duration, animated: bool) -> Scene<'window> {
+        let mut scene = Scene::default();
+        self.render_into(&mut scene, now, animated);
+        scene
+    }
+
+    pub fn render_into(&mut self, scene: &mut Scene<'window>, now: Duration, animated: bool) {
+        scene.graphics.clear();
+        scene.sprites.clear();
+        let animated = self.behavior.animations_enabled(animated);
         if !animated {
             if matches!(self.graphics, Graphics::Blend { .. }) {
                 self.graphics = Graphics::Single(Box::new(self.graphics.current().clone()));
@@ -614,7 +645,7 @@ impl<'window> NativeView<'window> {
         if self.departure.is_none() {
             self.fields.request(&self.latest, now, animated);
         }
-        let target_timing = match &self.latest {
+        let target_timing = match self.latest.as_ref() {
             Presentation::NowPlaying(value)
                 if value.progress.is_none()
                     && value.timing_grace_active
@@ -633,10 +664,21 @@ impl<'window> NativeView<'window> {
         {
             current.activity = activity;
         }
-        if let Presentation::NowPlaying(value) = &self.latest {
+        if let Presentation::NowPlaying(value) = self.latest.as_ref() {
             self.progress.update(value, self.revision, now, animated);
             if let Some(progress) = &value.progress {
-                self.last_progress = Some(progress.clone());
+                match &mut self.last_progress {
+                    Some(last) => {
+                        last.fraction = progress.fraction;
+                        if last.elapsed != progress.elapsed {
+                            last.elapsed.clone_from(&progress.elapsed);
+                        }
+                        if last.remaining != progress.remaining {
+                            last.remaining.clone_from(&progress.remaining);
+                        }
+                    }
+                    None => self.last_progress = Some(progress.clone()),
+                }
             } else if value.timing_grace_active && self.last_progress.is_some() {
                 self.last_progress = Some(unfractioned_progress(value));
             }
@@ -660,8 +702,17 @@ impl<'window> NativeView<'window> {
                 animated,
             );
         }
-        let lyric_frame = self.lyrics.frame_at(now);
-        let mut scene = Scene::default();
+        let composition_progress = self.lyrics.prepare_frame(now);
+        let pigment_playing = self.has_pigment_currents()
+            && matches!(
+                status(&self.latest).symbol,
+                StatusIndicatorSymbol::Playing | StatusIndicatorSymbol::Starting
+            );
+        let pigment_sample = self.pigment_motion.sample(
+            now.saturating_sub(self.last_frame),
+            pigment_playing,
+            animated,
+        );
         let mut weight = 1.0;
         let mut opacity = 1.0;
         let mut whole_foreground = false;
@@ -674,6 +725,7 @@ impl<'window> NativeView<'window> {
                     reveal.previous_composition,
                     1.0 - weight,
                     now,
+                    pigment_sample,
                 );
                 if reveal.whole_foreground {
                     for graphic in &mut scene.graphics {
@@ -703,9 +755,10 @@ impl<'window> NativeView<'window> {
         }
         self.graphics.append(
             &mut scene.graphics,
-            lyric_frame.composition_progress,
+            composition_progress,
             weight,
             now,
+            pigment_sample,
         );
         let artwork_reveal_weight = if whole_foreground { weight } else { 1.0 };
         let mut identity_opacity = if identity_enters { 1.0 } else { opacity };
@@ -722,7 +775,7 @@ impl<'window> NativeView<'window> {
             whole_foreground = departure.whole_foreground;
             lyric_opacity = departure.lyric_opacity * remaining;
             if whole_foreground
-                && matches!(self.latest, Presentation::NowPlaying(_))
+                && matches!(self.latest.as_ref(), Presentation::NowPlaying(_))
                 && artwork_reveal_weight > 0.0
             {
                 scene.fade_artwork((opacity / artwork_reveal_weight).min(1.0));
@@ -736,27 +789,10 @@ impl<'window> NativeView<'window> {
         }
         self.text_opacity = opacity;
         self.lyric_opacity = lyric_opacity;
-        let mut presentation = self.latest.clone();
-        if let Presentation::NowPlaying(value) = &mut presentation {
-            match self.timing.displayed() {
-                Timing::Progress => {
-                    value.progress = self.last_progress.clone();
-                    if let Some(progress) = &mut value.progress {
-                        progress.fraction = self.progress.fraction(now);
-                    }
-                    value.activity = None;
-                }
-                Timing::Activity(activity) => {
-                    value.progress = None;
-                    value.activity = Some(activity.clone());
-                }
-                Timing::Quiet => {
-                    value.progress = None;
-                    value.activity = None;
-                }
-            }
-        }
-        self.identity_visibility = match &presentation {
+        self.last_visible_lyrics = self.lyric_opacity > 0.0
+            && composition_progress > 0.35
+            && self.lyrics.cached_has_visible_cue();
+        self.identity_visibility = match self.latest.as_ref() {
             Presentation::NowPlaying(value) => {
                 let names = (self.departure.is_none()
                     && self.fields.identity_is_visible(now)
@@ -769,12 +805,29 @@ impl<'window> NativeView<'window> {
                 IdentityRowVisibility::Visible
             }
         };
+        let palette = self.palette(now);
+        let timing_override = if matches!(self.latest.as_ref(), Presentation::NowPlaying(_)) {
+            Some(match self.timing.displayed() {
+                Timing::Progress => match &self.last_progress {
+                    Some(progress) => ForegroundTiming::Progress {
+                        fraction: self.progress.fraction(now),
+                        elapsed: &progress.elapsed,
+                        remaining: &progress.remaining,
+                    },
+                    None => ForegroundTiming::Quiet,
+                },
+                Timing::Activity(activity) => ForegroundTiming::Activity(activity),
+                Timing::Quiet => ForegroundTiming::Quiet,
+            })
+        } else {
+            None
+        };
         scene::foreground(
-            &mut scene,
+            scene,
             &self.prepared,
             &Foreground {
-                presentation: &presentation,
-                palette: self.palette(now),
+                presentation: &self.latest,
+                palette,
                 now,
                 animated,
                 opacity: if whole_foreground { 1.0 } else { opacity },
@@ -783,7 +836,7 @@ impl<'window> NativeView<'window> {
                 } else {
                     lyric_opacity
                 },
-                status: if matches!(presentation, Presentation::NowPlaying(_)) {
+                status: if matches!(self.latest.as_ref(), Presentation::NowPlaying(_)) {
                     status(&self.latest)
                 } else {
                     *self.status.displayed()
@@ -794,14 +847,14 @@ impl<'window> NativeView<'window> {
                     .departure
                     .as_ref()
                     .map_or(self.persistent_progress, |departure| departure.now_playing),
-                lyrics: Some(&lyric_frame),
+                lyrics: Some(self.lyrics.cached_frame()),
                 timing_lowering: self.identity_visibility.lowered_fraction(),
+                timing_override,
             },
         );
-        if matches!(presentation, Presentation::NowPlaying(_)) {
-            let palette = self.palette(now);
+        if matches!(self.latest.as_ref(), Presentation::NowPlaying(_)) {
             self.fields
-                .apply(&mut scene, &presentation, now, animated, palette);
+                .apply(scene, &self.latest, now, animated, palette);
             let opacity = self.identity_visibility.opacity();
             if opacity < 1.0 {
                 for sprite in &mut scene.sprites {
@@ -821,10 +874,9 @@ impl<'window> NativeView<'window> {
             }
         }
         if let Some(text) = &self.prepared.diagnostics {
-            scene::diagnostics(&mut scene, text, self.palette(now), self.prepared.viewport);
+            scene::diagnostics(scene, text, palette, self.prepared.viewport);
         }
         self.last_frame = now;
-        scene
     }
 
     fn palette(&self, now: Duration) -> PresentationPalette {
@@ -838,7 +890,8 @@ impl<'window> NativeView<'window> {
     }
 
     pub fn active(&self, now: Duration) -> bool {
-        self.identity_visibility.is_animating()
+        (self.has_pigment_currents() && self.pigment_motion.active())
+            || self.identity_visibility.is_animating()
             || self.departure.is_some()
             || self.reveal.is_some()
             || self
@@ -852,6 +905,11 @@ impl<'window> NativeView<'window> {
             || self.lyrics.is_active_at(now)
     }
 
+    fn has_pigment_currents(&self) -> bool {
+        self.prepared.pigment_currents.is_some()
+            && matches!(self.latest.as_ref(), Presentation::NowPlaying(_))
+    }
+
     pub fn wakeup(&self) -> Option<Duration> {
         let identity_wakeup = match self.identity_visibility {
             IdentityRowVisibility::Held { until } => Some(until),
@@ -863,15 +921,31 @@ impl<'window> NativeView<'window> {
             .min()
     }
 
+    #[allow(dead_code)]
     pub fn observe_lyric_preparation(
         &mut self,
         destination: &Presentation,
         replacement_pending: bool,
     ) {
+        let destination_lyrics_known = matches!(
+            destination,
+            Presentation::NowPlaying(incoming) if incoming.lyric_information.is_known()
+        );
+        self.observe_lyric_preparation_known(destination_lyrics_known, replacement_pending);
+    }
+
+    #[allow(dead_code)]
+    pub fn observe_lyric_preparation_known(
+        &mut self,
+        destination_lyrics_known: bool,
+        replacement_pending: bool,
+    ) {
         self.lyrics.discovery_expiry_deferred = replacement_pending
-            || matches!((&self.latest, destination),
-                (Presentation::NowPlaying(displayed), Presentation::NowPlaying(incoming))
-                    if incoming.lyric_information.is_known() && !displayed.lyric_information.is_known());
+            || (destination_lyrics_known
+                && matches!(
+                    self.latest.as_ref(),
+                    Presentation::NowPlaying(displayed) if !displayed.lyric_information.is_known()
+                ));
     }
 
     pub fn lyrics_ready(&self, presentation: &Presentation) -> bool {
@@ -899,13 +973,7 @@ impl<'window> NativeView<'window> {
     }
 
     pub fn visible_lyrics(&self) -> bool {
-        let frame = self.lyrics.frame_at(self.last_frame);
-        self.lyric_opacity > 0.0
-            && frame.composition_progress > 0.35
-            && frame
-                .cues
-                .iter()
-                .any(|cue| !cue.text.trim().is_empty() && cue.opacity > 0.0)
+        self.last_visible_lyrics
     }
 }
 

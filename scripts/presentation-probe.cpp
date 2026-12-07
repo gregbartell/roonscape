@@ -102,7 +102,7 @@ int main(int argc, char **argv) {
             throw std::runtime_error("physical refresh timing unavailable");
         std::printf("{\"supported\":true,\"root\":%u,\"outputId\":%u,\"crtc\":%u,\"mode\":%u,"
                     "\"width\":%u,\"height\":%u,\"refreshMillihertz\":%.0f,\"verticalBlankMicros\":%.0f,\"compositor\":false,"
-                    "\"backend\":\"X11 / Qt Quick OpenGL / DRI3 Present\"}\n",
+                    "\"backend\":\"X11 / Qt OpenGL / DRI3 Present\"}\n",
                     root, selected, crtc, info->mode, info->width, info->height, refresh, vertical_blank);
         xcb_disconnect(connection);
         return 0;

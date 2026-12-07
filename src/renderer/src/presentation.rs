@@ -2,6 +2,7 @@ use std::error::Error;
 use std::f64::consts::PI;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
@@ -136,15 +137,27 @@ pub enum LayoutFlip {
     ArtworkRight,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct LyricPresentation {
     pub timeline_signature: u64,
-    pub timeline: Vec<String>,
+    pub timeline: Arc<[String]>,
     pub current_index: usize,
     pub preparing: bool,
     /// Playback-relative phase of the handoff into the next timed cue.
     pub handoff: Option<LyricHandoff>,
 }
+
+impl PartialEq for LyricPresentation {
+    fn eq(&self, other: &Self) -> bool {
+        self.timeline_signature == other.timeline_signature
+            && self.current_index == other.current_index
+            && self.preparing == other.preparing
+            && self.handoff == other.handoff
+            && (Arc::ptr_eq(&self.timeline, &other.timeline) || self.timeline == other.timeline)
+    }
+}
+
+impl Eq for LyricPresentation {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LyricHandoff {
@@ -308,8 +321,46 @@ impl StatusIndicatorMotion {
 }
 
 #[derive(Clone)]
+struct CachedLyricTimeline {
+    signature: u64,
+    timeline: Arc<[String]>,
+}
+
+impl CachedLyricTimeline {
+    fn from_lyrics(lyrics: &SynchronizedLyrics) -> Self {
+        let cues = display_lyric_cues(lyrics);
+        Self {
+            signature: lyric_timeline_signature(&cues),
+            timeline: cues.iter().map(|cue| cue.text.clone()).collect(),
+        }
+    }
+
+    fn update(previous: Option<&Self>, lyrics: Option<&SynchronizedLyrics>) -> Option<Self> {
+        let lyrics = lyrics?;
+        let cues = display_lyric_cues(lyrics);
+        let signature = lyric_timeline_signature(&cues);
+        if let Some(previous) = previous
+            && previous.signature == signature
+            && previous.timeline.len() == cues.len()
+            && previous
+                .timeline
+                .iter()
+                .zip(&cues)
+                .all(|(text, cue)| text == &cue.text)
+        {
+            return Some(previous.clone());
+        }
+        Some(Self {
+            signature,
+            timeline: cues.iter().map(|cue| cue.text.clone()).collect(),
+        })
+    }
+}
+
+#[derive(Clone)]
 pub struct PresentationState {
     snapshot: PlaybackSnapshot,
+    cached_lyrics: Option<CachedLyricTimeline>,
     timing: TimingContinuity,
     now_playing_generation: u64,
     layout_flip: LayoutFlip,
@@ -745,6 +796,7 @@ impl PresentationState {
     ) -> Self {
         Self {
             snapshot: disconnected_snapshot(0),
+            cached_lyrics: None,
             timing: TimingContinuity::discarded(),
             now_playing_generation: 0,
             layout_flip: LayoutFlip::default(),
@@ -793,10 +845,14 @@ impl PresentationState {
         behavior: PresentationBehavior,
     ) -> Result<Self, PresentationError> {
         presentation_from_snapshot(&snapshot)?;
+        let cached_lyrics = snapshot
+            .timed_lyrics()
+            .map(CachedLyricTimeline::from_lyrics);
         let timing = TimingContinuity::new(&snapshot, anchored_at, behavior)?;
         let inactivity_condition = inactivity_condition(&snapshot);
         Ok(Self {
             snapshot,
+            cached_lyrics,
             timing,
             now_playing_generation: 0,
             layout_flip: LayoutFlip::default(),
@@ -856,6 +912,8 @@ impl PresentationState {
             self.inactivity_condition = next_inactivity_condition;
             self.inactivity_anchored_at = anchored_at.monotonic;
         }
+        self.cached_lyrics =
+            CachedLyricTimeline::update(self.cached_lyrics.as_ref(), snapshot.timed_lyrics());
         self.snapshot = snapshot;
         if matches!(next_presentation, Presentation::NowPlaying(_)) {
             let next_zone_id = self
@@ -926,6 +984,7 @@ impl PresentationState {
             self.inactivity_anchored_at = anchored_at;
         }
         self.snapshot = snapshot;
+        self.cached_lyrics = None;
         self.timing = TimingContinuity::discarded();
         self.now_playing_generation += 1;
         update
@@ -1008,6 +1067,7 @@ impl PresentationState {
             &self.snapshot,
             self.timing.resolved_at(&self.snapshot, now, self.behavior),
             self.timing.grace.is_active_at(now),
+            self.cached_lyrics.as_ref(),
         )?;
         if let Presentation::NowPlaying(value) = &mut presentation {
             value.layout_flip = self.target_layout_flip;
@@ -1179,30 +1239,45 @@ pub fn classify_presentation_update(
     previous: &Presentation,
     next: &Presentation,
 ) -> PresentationUpdate {
-    let mut comparable = previous.clone();
-    match (&mut comparable, next) {
+    let in_place = match (previous, next) {
         (Presentation::NowPlaying(previous), Presentation::NowPlaying(next)) => {
-            if previous.has_compatible_metadata(next) {
-                previous.title.clone_from(&next.title);
-                previous.artist.clone_from(&next.artist);
-                previous.album.clone_from(&next.album);
-            }
-            previous.status = next.status;
-            previous.playback_position_seconds = next.playback_position_seconds;
-            previous.timing_grace_active = next.timing_grace_active;
-            previous.progress.clone_from(&next.progress);
-            previous.activity.clone_from(&next.activity);
-            previous.lyrics.clone_from(&next.lyrics);
-            previous.lyric_information = next.lyric_information;
-            previous.artwork_path.clone_from(&next.artwork_path);
-            previous.artwork_revision = next.artwork_revision;
+            let NowPlayingPresentation {
+                layout_flip,
+                title,
+                artist,
+                album,
+                tracked_output,
+                tracked_zone,
+                status: _,
+                progress: _,
+                playback_position_seconds: _,
+                timing_grace_active: _,
+                activity: _,
+                artwork_revision: _,
+                artwork_path: _,
+                lyrics: _,
+                lyric_information: _,
+            } = previous;
+            *layout_flip == next.layout_flip
+                && *tracked_output == next.tracked_output
+                && *tracked_zone == next.tracked_zone
+                && ((*title == next.title && *artist == next.artist && *album == next.album)
+                    || previous.has_compatible_metadata(next))
         }
         (Presentation::StatusScreen(previous), Presentation::StatusScreen(next)) => {
-            previous.status = next.status;
+            let StatusScreen {
+                status: _,
+                heading,
+                explanation,
+                identity,
+            } = previous;
+            *heading == next.heading
+                && *explanation == next.explanation
+                && *identity == next.identity
         }
-        _ => return PresentationUpdate::TransitionRequired,
-    }
-    if comparable == *next {
+        _ => false,
+    };
+    if in_place {
         PresentationUpdate::InPlace
     } else {
         PresentationUpdate::TransitionRequired
@@ -1332,13 +1407,14 @@ pub fn presentation_from_snapshot(
         duration_seconds: reported_duration(snapshot),
     }
     .clamped();
-    presentation_from_snapshot_with_timing(snapshot, timing, false)
+    presentation_from_snapshot_with_timing(snapshot, timing, false, None)
 }
 
 fn presentation_from_snapshot_with_timing(
     snapshot: &PlaybackSnapshot,
     timing: ResolvedTiming,
     timing_grace_active: bool,
+    cached_lyrics: Option<&CachedLyricTimeline>,
 ) -> Result<Presentation, PresentationError> {
     if snapshot.availability != RoonAvailability::Available {
         return Ok(Presentation::StatusScreen(unavailable_presentation(
@@ -1368,7 +1444,7 @@ fn presentation_from_snapshot_with_timing(
     let lyric_presentation = timing.position_seconds.and_then(|position_seconds| {
         snapshot
             .timed_lyrics()
-            .and_then(|lyrics| lyric_presentation(lyrics, position_seconds))
+            .and_then(|lyrics| lyric_presentation(lyrics, position_seconds, cached_lyrics))
     });
     let now_playing = NowPlayingPresentation {
         layout_flip: LayoutFlip::default(),
@@ -1582,13 +1658,60 @@ fn status_indicator_for_availability(availability: RoonAvailability) -> StatusIn
     }
 }
 
+struct CachedProgressStrings {
+    elapsed_seconds: Option<u64>,
+    elapsed: String,
+    remaining_seconds: Option<u64>,
+    remaining: String,
+}
+
+thread_local! {
+    static PROGRESS_STRINGS: std::cell::RefCell<CachedProgressStrings> =
+        const {
+            std::cell::RefCell::new(CachedProgressStrings {
+                elapsed_seconds: None,
+                elapsed: String::new(),
+                remaining_seconds: None,
+                remaining: String::new(),
+            })
+        };
+}
+
 fn presentation_progress(position_seconds: f64, duration_seconds: f64) -> PresentationProgress {
+    use std::fmt::Write;
+
     let remaining = duration_seconds - position_seconds;
+    let elapsed_seconds = position_seconds.round() as u64;
+    let remaining_seconds = remaining.round() as u64;
+    let (elapsed, remaining) = PROGRESS_STRINGS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.elapsed_seconds != Some(elapsed_seconds) {
+            cache.elapsed_seconds = Some(elapsed_seconds);
+            cache.elapsed.clear();
+            let _ = write!(
+                cache.elapsed,
+                "{}:{:02}",
+                elapsed_seconds / 60,
+                elapsed_seconds % 60
+            );
+        }
+        if cache.remaining_seconds != Some(remaining_seconds) {
+            cache.remaining_seconds = Some(remaining_seconds);
+            cache.remaining.clear();
+            let _ = write!(
+                cache.remaining,
+                "−{}:{:02}",
+                remaining_seconds / 60,
+                remaining_seconds % 60
+            );
+        }
+        (cache.elapsed.clone(), cache.remaining.clone())
+    });
 
     PresentationProgress {
         fraction: position_seconds / duration_seconds,
-        elapsed: format_duration(position_seconds),
-        remaining: format!("−{}", format_duration(remaining)),
+        elapsed,
+        remaining,
     }
 }
 
@@ -1658,6 +1781,7 @@ fn is_short_lyric_opening(lyrics: &SynchronizedLyrics, position_seconds: f64) ->
 fn lyric_presentation(
     lyrics: &SynchronizedLyrics,
     position_seconds: f64,
+    cached: Option<&CachedLyricTimeline>,
 ) -> Option<LyricPresentation> {
     let cues = display_lyric_cues(lyrics);
     let first_index = cues.iter().position(|cue| !is_blank_cue(cue))?;
@@ -1695,9 +1819,16 @@ fn lyric_presentation(
             duration: Duration::from_secs_f64(target.at_seconds - start),
         })
     });
+    let (timeline_signature, timeline) = match cached {
+        Some(cached) => (cached.signature, Arc::clone(&cached.timeline)),
+        None => (
+            lyric_timeline_signature(&cues),
+            cues.iter().map(|cue| cue.text.clone()).collect(),
+        ),
+    };
     Some(LyricPresentation {
-        timeline_signature: lyric_timeline_signature(&cues),
-        timeline: cues.iter().map(|cue| cue.text.clone()).collect(),
+        timeline_signature,
+        timeline,
         current_index,
         preparing,
         handoff,

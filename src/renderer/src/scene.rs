@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use roonscape_renderer::{
-    NowPlayingLayout, NowPlayingPresentation, Presentation, PresentationPalette, StatusIndicator,
-    StatusIndicatorEmphasis, StatusScreenLayout,
+    NowPlayingLayout, NowPlayingPresentation, Presentation, PresentationActivity,
+    PresentationPalette, StatusIndicator, StatusIndicatorEmphasis, StatusScreenLayout,
 };
 
 use crate::lyric_motion::LyricFrame;
@@ -11,6 +11,17 @@ use crate::prepared_presentation::{
     PreparedReel, PreparedStatus, TextAt,
 };
 use crate::qt_window::{Color, Field, Rect, Scene, Sprite, SpriteGeometry, SpriteKind, Texture};
+
+#[derive(Clone, Copy)]
+pub(crate) enum ForegroundTiming<'a> {
+    Progress {
+        fraction: f64,
+        elapsed: &'a str,
+        remaining: &'a str,
+    },
+    Activity(&'a PresentationActivity),
+    Quiet,
+}
 
 pub(crate) struct Foreground<'a> {
     pub presentation: &'a Presentation,
@@ -25,6 +36,7 @@ pub(crate) struct Foreground<'a> {
     pub timing_lowering: f32,
     pub persistent_progress: bool,
     pub lyrics: Option<&'a LyricFrame>,
+    pub timing_override: Option<ForegroundTiming<'a>>,
 }
 
 pub(crate) fn composition_geometry(progress: f64) -> f64 {
@@ -176,15 +188,19 @@ fn now_playing<'window>(
     let mix = |a: f32, b: f32| a + (b - a) * amount;
     for (index, text) in identity.text.iter().enumerate() {
         let start = scene.sprites.len();
-        let mut text = text.clone();
-        if let (Some(ordinary), Some(lyric)) = (
+        let (x, y) = if let (Some(ordinary), Some(lyric)) = (
             content.ordinary_identity.text.get(index),
             content.lyric_identity.text.get(index),
         ) {
-            text.x = mix(ordinary.x, lyric.x);
-            text.y = mix(ordinary.y, lyric.y);
-        }
-        text_at(scene, &text, rail, identity_y, frame.palette, 1.0, clip);
+            (mix(ordinary.x, lyric.x), mix(ordinary.y, lyric.y))
+        } else {
+            (text.x, text.y)
+        };
+        let rgb = text.role.color(frame.palette);
+        scene.sprites.push(
+            text.text
+                .sprite(rail + x, identity_y + y, Color::new(rgb, 1.0), clip),
+        );
         tag(
             scene,
             start,
@@ -218,7 +234,25 @@ fn now_playing<'window>(
     let timing_height = layout.timing_height_px() as f32;
     let timing_y = identity_y - layout.footer_gap_px as f32 - timing_height + timing_offset;
     let opacity = frame.opacity * frame.timing_opacity;
-    if let Some(progress) = &presentation.progress {
+    let timing_display = frame.timing_override.unwrap_or_else(|| {
+        if let Some(progress) = &presentation.progress {
+            ForegroundTiming::Progress {
+                fraction: progress.fraction,
+                elapsed: &progress.elapsed,
+                remaining: &progress.remaining,
+            }
+        } else if let Some(activity) = &presentation.activity {
+            ForegroundTiming::Activity(activity)
+        } else {
+            ForegroundTiming::Quiet
+        }
+    });
+    if let ForegroundTiming::Progress {
+        fraction,
+        elapsed,
+        remaining,
+    } = timing_display
+    {
         let opacity = if frame.persistent_progress {
             frame.timing_opacity
         } else {
@@ -236,7 +270,7 @@ fn now_playing<'window>(
                     layout.progress_fill_height_px as f32,
                 ),
                 uv: Rect::new(
-                    progress.fraction.clamp(0.0, 1.0) as f32,
+                    fraction.clamp(0.0, 1.0) as f32,
                     layout.progress_track_height_px as f32,
                     0.0,
                     0.0,
@@ -253,14 +287,13 @@ fn now_playing<'window>(
         digits(
             scene,
             content,
-            &progress.elapsed,
+            elapsed,
             [rail, y],
             frame.palette,
             opacity,
             clip,
         );
-        let remaining_width = progress
-            .remaining
+        let remaining_width = remaining
             .chars()
             .filter_map(|ch| content.digits.get(&ch))
             .map(|glyph| glyph.width)
@@ -269,14 +302,14 @@ fn now_playing<'window>(
         digits(
             scene,
             content,
-            &progress.remaining,
+            remaining,
             [remaining_x, y],
             frame.palette,
             opacity,
             clip,
         );
-    } else if let (Some(activity), Some((heading, detail))) =
-        (&presentation.activity, &content.activity)
+    } else if let (ForegroundTiming::Activity(activity), Some((heading, detail))) =
+        (timing_display, &content.activity)
     {
         let height =
             (heading.height + detail.height).max(layout.activity_waveform_height_px as f32);
@@ -591,53 +624,47 @@ fn draw_reel<'window>(
     palette: PresentationPalette,
     opacity: f32,
 ) {
-    if opacity <= 0.0 {
+    if opacity <= 0.0 || clip.height <= 0.0 {
         return;
     }
-    let mut cues = Vec::new();
-    for cue in &frame.cues {
-        let prepared = if cue.text.trim().is_empty() {
+    let prepared_cue = |cue: &crate::lyric_motion::LyricCueFrame, blank: bool| {
+        if blank {
             Some(&reel.blank)
         } else {
             usize::try_from(cue.index)
                 .ok()
                 .and_then(|index| reel.cues.get(&index))
+        }
+    };
+    let mut y = 0.0f64;
+    let mut anchor = 0.0f64;
+    for cue in &frame.cues {
+        let Some(prepared) = prepared_cue(cue, cue.text.trim().is_empty()) else {
+            continue;
         };
-        if let Some(prepared) = prepared {
-            cues.push((cue, prepared));
+        let top = y;
+        y += (prepared.height + reel.gap) as f64 * cue.extent;
+        for &(anchor_index, weight) in &frame.anchors {
+            if cue.index == anchor_index {
+                anchor += top * weight;
+            }
         }
     }
-    let mut y = 0.0f64;
-    let tops: Vec<_> = cues
-        .iter()
-        .map(|(cue, prepared)| {
-            let top = y;
-            y += (prepared.height + reel.gap) as f64 * cue.extent;
-            top
-        })
-        .collect();
-    let anchor = frame
-        .anchors
-        .iter()
-        .map(|(index, weight)| {
-            let top = cues
-                .iter()
-                .position(|(cue, _)| cue.index == *index)
-                .map_or(0.0, |index| tops[index]);
-            top * weight
-        })
-        .sum::<f64>();
     let x = clip.x;
-    if clip.height <= 0.0 {
-        return;
-    }
     let clip_bottom = clip.y + clip.height;
-    for ((cue, prepared), top) in cues.into_iter().zip(tops) {
-        let y = reel.top + travel + reel.primary_y + (top - anchor) as f32;
+    let mut y = 0.0f64;
+    for cue in &frame.cues {
+        let blank = cue.text.trim().is_empty();
+        let Some(prepared) = prepared_cue(cue, blank) else {
+            continue;
+        };
+        let top = y;
+        y += (prepared.height + reel.gap) as f64 * cue.extent;
+        let screen_y = reel.top + travel + reel.primary_y + (top - anchor) as f32;
         if cue.opacity <= 0.0
-            || cue.text.trim().is_empty()
-            || y >= clip_bottom
-            || y + prepared.height < clip.y
+            || blank
+            || screen_y >= clip_bottom
+            || screen_y + prepared.height < clip.y
         {
             continue;
         }
@@ -649,7 +676,12 @@ fn draw_reel<'window>(
             green: mix(palette.secondary_text.green, palette.primary_text.green),
             blue: mix(palette.secondary_text.blue, palette.primary_text.blue),
         };
-        let mut sprite = prepared.sprite(x, y, Color::new(rgb, opacity * cue.opacity as f32), clip);
+        let mut sprite = prepared.sprite(
+            x,
+            screen_y,
+            Color::new(rgb, opacity * cue.opacity as f32),
+            clip,
+        );
         sprite.geometry.fade_top = reel.fade;
         sprite.geometry.fade_top_origin = reel.top + travel;
         sprite.geometry.fade_bottom = reel.fade;

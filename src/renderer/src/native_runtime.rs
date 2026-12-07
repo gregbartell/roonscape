@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::{Duration, Instant, SystemTime};
@@ -24,9 +24,9 @@ use roonscape_renderer::{
 use crate::displayed_state::DisplayedState;
 use crate::native_view::NativeView;
 use crate::prepared_presentation::{
-    PreparedPresentation, PresentationPreparation, preparation_key,
+    PreparedPresentation, PresentationPreparation, preparation_key, preparation_key_matches,
 };
-use crate::qt_window::{PaintedFrame, RenderFrame, Window, WindowEvents};
+use crate::qt_window::{PaintNotification, PaintedFrame, RenderFrame, Scene, Window, WindowEvents};
 
 const PIXEL_SHIFT_EVENT: i32 = 5;
 
@@ -43,6 +43,7 @@ struct Request {
     key: PreparationKey,
     presentation: Presentation,
     token: u64,
+    eager_static_gradient: bool,
 }
 enum PreparationWork {
     Artwork(roonscape_renderer::ArtworkReference),
@@ -66,6 +67,14 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     // GTK settings remain the platform adapter for the existing reduced-motion
     // preference. GTK creates no window and does not drive rendering.
     gtk::init()?;
+    let platform_animations_flag = Arc::new(AtomicBool::new(true));
+    if let Some(settings) = gtk::Settings::default() {
+        platform_animations_flag.store(settings.is_gtk_enable_animations(), Ordering::Relaxed);
+        let flag = platform_animations_flag.clone();
+        settings.connect_gtk_enable_animations_notify(move |settings| {
+            flag.store(settings.is_gtk_enable_animations(), Ordering::Relaxed);
+        });
+    }
     let clock = Instant::now();
     let capture = env::var_os("ROONSCAPE_CAPTURE_CONTROL")
         .map(PathBuf::from)
@@ -165,11 +174,12 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             "ROONSCAPE_TEST_FIRST_REVEALED_PAINT_CONTROL requires fullscreen operation".into(),
         );
     }
+    let initial_presentation = Arc::new(initial.presentation);
     let mut runtime = Runtime {
         state,
         displayed,
-        shown: initial.presentation.clone(),
-        rendered: initial.presentation,
+        shown: Arc::clone(&initial_presentation),
+        rendered: initial_presentation,
         generation,
         revision,
         view: None,
@@ -184,6 +194,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         latest,
         key: None,
         installed_key: None,
+        installed_matches_key: true,
         token: 0,
         snapshots,
         capture,
@@ -206,7 +217,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         motion: false,
         animating: false,
         wakeup: None,
-        platform_animations: true,
+        platform_animations: platform_animations_flag.load(Ordering::Relaxed),
+        platform_animations_flag,
+        scene: Scene::default(),
         last_inactivity_opacity: initial.inactivity_opacity,
         pixel_shift_deadline: None,
         first_paint,
@@ -227,18 +240,23 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     }
     window.timer(50, 4);
     runtime.schedule_pixel_shift(&window, runtime.clock.elapsed());
+    let cap_artwork =
+        runtime.configuration.behavior != PresentationBehavior::StaticFixture && !strict;
+    let initial_viewport = runtime.viewport;
     std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
         let worker = scope.spawn(move || {
-            let prepare_at_scale = |scale| {
-                PresentationPreparation::new(
+            let prepare_at_scale = |scale, viewport| {
+                let mut preparation = PresentationPreparation::new(
                     uploader,
                     typography,
                     scale,
                     oled_protection.dark_palette_only(),
-                )
+                )?;
+                preparation.configure_artwork_cap(cap_artwork, viewport);
+                Ok::<_, String>(preparation)
             };
             let mut scale = 1.0;
-            let mut preparation = match prepare_at_scale(scale) {
+            let mut preparation = match prepare_at_scale(scale, initial_viewport) {
                 Ok(preparation) => preparation,
                 Err(error) => {
                     let _ = reply_send.send(Reply {
@@ -276,14 +294,15 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                 crate::content_evidence::record(||serde_json::json!({"event":"preparation-started","token":request.token,"revision":request.revision}));
                 let result = (|| {
                     if scale != request.key.scale {
-                        preparation = prepare_at_scale(request.key.scale)?;
+                        preparation = prepare_at_scale(request.key.scale, request.key.viewport)?;
                         scale = request.key.scale;
                     }
-                    let mut prepared = preparation.prepare(
+                    let mut prepared = preparation.prepare_with_static_gradient(
                         &request.presentation,
                         request.key.viewport,
                         &repository,
                         strict,
+                        request.eager_static_gradient,
                     )?;
                     prepared.diagnostics = request
                         .key
@@ -327,6 +346,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 }
 
 struct PaintedScene {
+    reported: bool,
     content: Option<crate::content_evidence::Drawing>,
     prepared_token: u64,
     serial: u64,
@@ -340,8 +360,8 @@ struct PaintedScene {
 struct Runtime<'window> {
     state: PresentationState,
     displayed: DisplayedState,
-    rendered: Presentation,
-    shown: Presentation,
+    rendered: Arc<Presentation>,
+    shown: Arc<Presentation>,
     installed_palette: Option<roonscape_renderer::PresentationPalette>,
     installed_token: u64,
     installed_artwork: Option<u64>,
@@ -356,6 +376,7 @@ struct Runtime<'window> {
     latest: Arc<AtomicU64>,
     key: Option<PreparationKey>,
     installed_key: Option<PreparationKey>,
+    installed_matches_key: bool,
     token: u64,
     snapshots: Option<SnapshotSubscription>,
     capture: Option<CaptureControl>,
@@ -379,6 +400,8 @@ struct Runtime<'window> {
     animating: bool,
     wakeup: Option<Duration>,
     platform_animations: bool,
+    platform_animations_flag: Arc<AtomicBool>,
+    scene: Scene<'window>,
     last_inactivity_opacity: f64,
     pixel_shift_deadline: Option<Duration>,
     first_paint: Option<UnixStream>,
@@ -400,8 +423,7 @@ impl Runtime<'_> {
     }
 
     fn refresh_gui_state(&mut self) {
-        let platform_animations =
-            gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations());
+        let platform_animations = self.platform_animations_flag.load(Ordering::Relaxed);
         self.dirty |= self.platform_animations != platform_animations;
         self.platform_animations = platform_animations;
         let now = self.clock.elapsed();
@@ -410,8 +432,10 @@ impl Runtime<'_> {
                 .diagnostics_at
                 .is_none_or(|previous| now.saturating_sub(previous) >= Duration::from_millis(500))
         {
-            self.diagnostics_text =
+            let next =
                 Some(diagnostics.overlay_text(roonscape_renderer::current_process_memory_bytes()));
+            self.dirty |= self.diagnostics_text != next;
+            self.diagnostics_text = next;
             self.diagnostics_at = Some(now);
         }
     }
@@ -439,53 +463,75 @@ impl Runtime<'_> {
         }
     }
 
-    fn request_preparation(&mut self, scale: f64) -> Result<Presentation, String> {
+    fn request_preparation(&mut self, scale: f64) -> Result<(), String> {
         let incoming = self
             .state
             .presentation_at(self.clock.elapsed())
             .map_err(|e| e.to_string())?;
+        self.request_preparation_for(&incoming, scale)
+    }
+
+    fn request_preparation_for(
+        &mut self,
+        incoming: &Presentation,
+        scale: f64,
+    ) -> Result<(), String> {
+        let generation = self.state.now_playing_generation();
+        if self.key.as_ref().is_some_and(|key| {
+            key.viewport == self.viewport
+                && key.scale == scale
+                && key.generation == generation
+                && key.diagnostics == self.diagnostics_text
+                && preparation_key_matches(&key.presentation, incoming)
+        }) {
+            return Ok(());
+        }
         let key = PreparationKey {
-            presentation: preparation_key(&incoming),
+            presentation: preparation_key(incoming),
             viewport: self.viewport,
             scale,
             diagnostics: self.diagnostics_text.clone(),
-            generation: self.state.now_playing_generation(),
+            generation,
         };
-        if self.key.as_ref() != Some(&key) {
-            if self.ready.is_some() {
-                crate::content_evidence::record(
-                    || serde_json::json!({"event":"preparation-superseded","token":self.token}),
-                );
-            }
-            self.token += 1;
-            self.latest.store(self.token, Ordering::Release);
-            crate::animation_evidence::record(|| {
-                serde_json::json!({
-                    "event": "preparation-requested", "token": self.token,
-                    "revision": self.state.revision(), "observedMicros": crate::qt_window::clock_micros(),
-                })
-            });
+        if self.ready.is_some() {
             crate::content_evidence::record(
-                || serde_json::json!({"event":"preparation-requested","token":self.token,"revision":self.state.revision()}),
+                || serde_json::json!({"event":"preparation-superseded","token":self.token}),
             );
-            self.send
-                .send(PreparationWork::Presentation(Box::new(Request {
-                    revision: self.state.revision(),
-                    key: key.clone(),
-                    presentation: incoming.clone(),
-                    token: self.token,
-                })))
-                .map_err(|e| e.to_string())?;
-            self.key = Some(key);
-            self.ready = None;
         }
-        Ok(incoming)
+        self.token += 1;
+        self.latest.store(self.token, Ordering::Release);
+        crate::animation_evidence::record(|| {
+            serde_json::json!({
+                "event": "preparation-requested", "token": self.token,
+                "revision": self.state.revision(), "observedMicros": crate::qt_window::clock_micros(),
+            })
+        });
+        crate::content_evidence::record(
+            || serde_json::json!({"event":"preparation-requested","token":self.token,"revision":self.state.revision()}),
+        );
+        self.send
+            .send(PreparationWork::Presentation(Box::new(Request {
+                revision: self.state.revision(),
+                key: key.clone(),
+                presentation: incoming.clone(),
+                token: self.token,
+                eager_static_gradient: !self.animated(),
+            })))
+            .map_err(|e| e.to_string())?;
+        self.key = Some(key);
+        self.installed_matches_key = self.installed_key == self.key;
+        self.ready = None;
+        Ok(())
     }
 
-    fn render_inner(&mut self, frame: &RenderFrame) -> Result<(), String> {
+    fn render_inner(&mut self, frame: &RenderFrame<'_>) -> Result<(), String> {
         let now = self.clock.elapsed();
         let animated = self.animated();
-        let incoming = self.request_preparation(frame.scale)?;
+        let incoming_frame = self
+            .state
+            .frame_at_with_animations(now, animated)
+            .map_err(|e| e.to_string())?;
+        self.request_preparation_for(&incoming_frame.presentation, frame.scale)?;
         while let Ok(reply) = self.replies.try_recv() {
             if reply.token == 0 {
                 return Err(reply
@@ -515,18 +561,23 @@ impl Runtime<'_> {
         }
         let incoming_palette = if let Some(ready) = &self.ready {
             ready.artwork.as_ref().map(|_| ready.palette)
-        } else if self.installed_key == self.key {
+        } else if self.installed_matches_key {
             self.installed_palette
-        } else if matches!(&incoming, Presentation::NowPlaying(value) if value.artwork_path.is_some())
+        } else if matches!(&incoming_frame.presentation, Presentation::NowPlaying(value) if value.artwork_path.is_some())
         {
             // Until decoding finishes, retain the useful Now Playing candidate.
             Some(roonscape_renderer::PresentationPalette::fallback())
         } else {
             None
         };
-        let destination =
-            roonscape_renderer::resolve_presentation_with_palette(&incoming, incoming_palette)
-                .presentation;
+        let (destination, _) = roonscape_renderer::resolve_presentation_ref(
+            &incoming_frame.presentation,
+            incoming_palette,
+        );
+        let destination_lyrics_known = matches!(
+            destination.as_ref(),
+            Presentation::NowPlaying(incoming) if incoming.lyric_information.is_known()
+        );
         let replacement = self.generation != self.state.now_playing_generation()
             || classify_presentation_update(&self.shown, &destination)
                 == PresentationUpdate::TransitionRequired
@@ -537,7 +588,8 @@ impl Runtime<'_> {
         if replacement && let Some(view) = &mut self.view {
             view.begin_departure(&destination, now, animated);
         }
-        let reveal_ready = (self.ready.is_some() || self.installed_key == self.key)
+        drop(destination);
+        let reveal_ready = (self.ready.is_some() || self.installed_matches_key)
             && (!replacement
                 || self
                     .view
@@ -545,7 +597,7 @@ impl Runtime<'_> {
                     .is_none_or(|view| view.departure_complete(now, animated)));
         let selected = self
             .displayed
-            .frame_at(&self.state, now, animated, |presentation| {
+            .frame_at_prepared(&self.state, incoming_frame, now, animated, |presentation| {
                 (
                     reveal_ready,
                     self.view
@@ -557,7 +609,7 @@ impl Runtime<'_> {
         let mut presentation = selected.frame.presentation;
         if !reveal_ready
             && let (Presentation::NowPlaying(value), Presentation::NowPlaying(old)) =
-                (&mut presentation, &self.rendered)
+                (&mut presentation, self.rendered.as_ref())
         {
             value.layout_flip = old.layout_flip;
             value.title.clone_from(&old.title);
@@ -566,7 +618,8 @@ impl Runtime<'_> {
             value.tracked_output.clone_from(&old.tracked_output);
             value.tracked_zone.clone_from(&old.tracked_zone);
         }
-        let resolved = roonscape_renderer::resolve_presentation_with_palette(
+        let presentation = Arc::new(presentation);
+        let resolved = match roonscape_renderer::resolve_presentation_ref(
             &presentation,
             if reveal_ready {
                 incoming_palette
@@ -574,10 +627,15 @@ impl Runtime<'_> {
                 self.installed_palette
             },
         )
-        .presentation;
+        .0
+        {
+            std::borrow::Cow::Borrowed(_) => Arc::clone(&presentation),
+            std::borrow::Cow::Owned(owned) => Arc::new(owned),
+        };
         if reveal_ready && let Some(prepared) = self.ready.take() {
             self.state.observe_displayed(&resolved, now);
             self.installed_key = self.key.clone();
+            self.installed_matches_key = true;
             self.installed_token = self.token;
             self.installed_artwork = prepared.artwork.as_ref().map(|texture| texture.identity());
             self.installed_palette = prepared.artwork.as_ref().map(|_| prepared.palette);
@@ -601,9 +659,12 @@ impl Runtime<'_> {
             self.generation = selected.generation;
         }
         if let Some(view) = &mut self.view {
-            view.update(&resolved, selected.revision);
-            view.observe_lyric_preparation(&destination, replacement && !reveal_ready);
-            let mut scene = view.render(now, animated);
+            view.update_shared(&resolved, selected.revision);
+            view.observe_lyric_preparation_known(
+                destination_lyrics_known,
+                replacement && !reveal_ready,
+            );
+            view.render_into(&mut self.scene, now, animated);
             let wakeup = view.wakeup();
             if self.wakeup != wakeup {
                 self.wakeup = wakeup;
@@ -611,34 +672,37 @@ impl Runtime<'_> {
                     wakeup.map(|deadline| deadline.saturating_sub(self.clock.elapsed())),
                 );
             }
-            scene.apply_oled_protection(
+            self.scene.apply_oled_protection(
                 selected.frame.foreground_offset,
                 frame.scale,
                 selected.frame.inactivity_opacity as f32,
             );
-            let serial = frame.submit(&scene);
             self.revision = selected.revision;
-            self.paint_records.push_back(PaintedScene {
-                content: crate::content_evidence::Drawing::capture(
-                    &scene,
-                    self.installed_key == self.key
-                        && self.generation == self.state.now_playing_generation(),
-                    self.installed_artwork,
-                ),
-                prepared_token: self.installed_token,
-                serial,
-                revision: self.revision,
-                visible_lyrics: view.visible_lyrics(),
-                values: crate::animation_evidence::scene_values(&scene),
-                active: false,
-                capture_ready: self.configuration.behavior == PresentationBehavior::StaticFixture
-                    && self.installed_key == self.key
+            let content = crate::content_evidence::Drawing::capture(
+                &self.scene,
+                self.installed_matches_key
                     && self.generation == self.state.now_playing_generation(),
-            });
-            while self.paint_records.len() > 16 {
-                self.paint_records.pop_front();
-            }
-            let continuous = match &presentation {
+                self.installed_artwork,
+            );
+            let values = crate::animation_evidence::scene_values(&self.scene);
+            let visible_lyrics = view.visible_lyrics();
+            let lyrics_report_needed = if visible_lyrics {
+                self.reported_lyrics != Some(self.revision) && self.snapshots.is_some()
+            } else {
+                self.reported_lyrics.is_some()
+            };
+            let notification = if content.is_some() || values.is_some() {
+                PaintNotification::EverySwap
+            } else if self.capture.is_some()
+                || lyrics_report_needed
+                || (self.first_paint.is_some() && !self.first_paint_complete)
+            {
+                PaintNotification::Once
+            } else {
+                PaintNotification::None
+            };
+            let serial = frame.submit_with_notify(&self.scene, notification);
+            let continuous = match presentation.as_ref() {
                 Presentation::NowPlaying(value) => {
                     value.activity.is_some()
                         || value.status.motion != roonscape_renderer::StatusIndicatorMotion::Static
@@ -652,8 +716,24 @@ impl Runtime<'_> {
             };
             self.motion =
                 selected.frame.foreground_gliding || (animated && (continuous || view.active(now)));
-            if let Some(painted) = self.paint_records.back_mut() {
-                painted.active = self.motion;
+            if notification != PaintNotification::None {
+                self.paint_records.push_back(PaintedScene {
+                    reported: false,
+                    content,
+                    prepared_token: self.installed_token,
+                    serial,
+                    revision: self.revision,
+                    visible_lyrics,
+                    values,
+                    active: self.motion,
+                    capture_ready: self.configuration.behavior
+                        == PresentationBehavior::StaticFixture
+                        && self.installed_matches_key
+                        && self.generation == self.state.now_playing_generation(),
+                });
+                while self.paint_records.len() > 16 {
+                    self.paint_records.pop_front();
+                }
             }
         }
         self.last_inactivity_opacity = selected.frame.inactivity_opacity;
@@ -730,9 +810,12 @@ impl Runtime<'_> {
 }
 
 impl WindowEvents for Runtime<'_> {
-    fn render(&mut self, frame: &RenderFrame) {
+    fn render(&mut self, frame: &RenderFrame<'_>) {
         self.viewport = frame.viewport;
         self.refresh = frame.rate;
+        if let Some(diagnostics) = &mut self.diagnostics {
+            diagnostics.observe_frame(Duration::from_micros(frame.now.max(0) as u64));
+        }
         if (self.dirty || self.motion)
             && self.pacing.update_due(frame.now, frame.rate)
             && let Err(error) = self.render_inner(frame)
@@ -742,20 +825,13 @@ impl WindowEvents for Runtime<'_> {
         }
     }
 
-    fn update(&mut self, window: &Window, now: i64, viewport: Viewport, rate: u32) {
+    fn update(&mut self, window: &Window, _now: i64, viewport: Viewport, rate: u32) {
         self.refresh = rate;
         self.dirty |= self
             .wakeup
             .is_some_and(|deadline| self.clock.elapsed() >= deadline);
-        if let Some(diagnostics) = &mut self.diagnostics {
-            diagnostics.observe_frame(Duration::from_micros(now.max(0) as u64));
-        }
-        if viewport != self.viewport
-            || self
-                .key
-                .as_ref()
-                .is_some_and(|key| key.scale != window.scale())
-        {
+        let scale = window.scale();
+        if viewport != self.viewport || self.key.as_ref().is_some_and(|key| key.scale != scale) {
             self.viewport = viewport;
             self.dirty = true;
         }
@@ -766,7 +842,9 @@ impl WindowEvents for Runtime<'_> {
             self.animating = true;
             window.animate(true);
         }
-        if let Err(error) = self.request_preparation(window.scale()) {
+        if (self.dirty || self.key.is_none())
+            && let Err(error) = self.request_preparation(scale)
+        {
             self.fail(window, error);
         }
     }
@@ -806,7 +884,7 @@ impl WindowEvents for Runtime<'_> {
                     .state
                     .frame_at(self.clock.elapsed())
                     .is_ok_and(|frame| {
-                        frame.presentation == self.rendered
+                        frame.presentation == *self.rendered
                             && frame.inactivity_opacity == self.last_inactivity_opacity
                     })
             {
@@ -889,7 +967,7 @@ impl WindowEvents for Runtime<'_> {
     fn painted(&mut self, window: &Window, frame: PaintedFrame) {
         let Some(painted) = self
             .paint_records
-            .iter()
+            .iter_mut()
             .find(|painted| painted.serial == frame.scene)
         else {
             return;
@@ -907,6 +985,9 @@ impl WindowEvents for Runtime<'_> {
                 painted.active,
                 values,
             );
+        }
+        if std::mem::replace(&mut painted.reported, true) {
+            return;
         }
         let revision = painted.revision;
         let visible_lyrics = painted.visible_lyrics;

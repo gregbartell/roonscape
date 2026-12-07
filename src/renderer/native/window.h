@@ -8,12 +8,20 @@
 // returned texture is immutable and usable from every scene until released.
 // Scene submission copies descriptions and retains every referenced texture.
 extern "C" {
+struct RsSwapCadence { int64_t start_micros, frames; };
+bool rs_swaps_outpace_refresh(RsSwapCadence *, int64_t begin_micros, int64_t end_micros, uint32_t refresh_millihertz);
 struct RsWindow;
 struct RsTexture;
 struct RsImage;
 struct RsUpload;
 struct RsRect { float x, y, width, height; };
 struct RsColor { float red, green, blue, alpha; };
+struct RsPigmentCurrents {
+    float pool_motion[6][4], pool_color_radius[6][4];
+    float palette[3][3], flow_broad[4], flow_detail[4], rail_bounds[2];
+    float rail_luminance, live;
+    bool mirrored, light_palette, dark_palette_only;
+};
 struct RsGraphic {
     const RsTexture *artwork;
     const RsTexture *gradient;
@@ -22,7 +30,9 @@ struct RsGraphic {
     RsRect plate_bounds;
     RsColor background, border, plate, quiet, muted;
     uint32_t origin, step_x, step_y;
-    float border_width, shadow_radius, shadow_y, shadow_alpha, weight;
+    float border_width, shadow_radius, shadow_y, shadow_alpha, weight, artwork_opacity;
+    RsPigmentCurrents pigment_currents;
+    bool has_pigment_currents;
 };
 struct RsSprite {
     const RsTexture *texture;
@@ -57,7 +67,7 @@ void rs_window_icon(RsWindow *, const uint8_t *, uint32_t, uint32_t);
 void rs_window_timer(RsWindow *, uint32_t, int32_t);
 void rs_window_timer_once(RsWindow *, uint32_t, int32_t);
 void rs_window_resize(RsWindow *, uint32_t, uint32_t);
-uint64_t rs_window_scene(RsWindow *, const RsGraphic *, size_t, const RsSprite *, size_t, bool direct);
+uint64_t rs_window_scene(RsWindow *, const RsGraphic *, size_t, const RsSprite *, size_t, bool direct, uint8_t paint_notification);
 int64_t rs_clock_micros();
 // Read-only identities for associating external presentation observations.
 // Nonzero only on the thread that drew this frame, until its next frame begins.
@@ -73,6 +83,7 @@ RsUpload *rs_texture_upload_start(RsWindow *, uint32_t, uint32_t, uint32_t, cons
 RsTexture *rs_texture_upload_finish(RsUpload *);
 RsTexture *rs_texture_upload(RsWindow *, uint32_t, uint32_t, uint32_t, const void *);
 RsImage *rs_image_decode(const char *, uint32_t *, uint32_t *);
+bool rs_image_fit(RsImage *, uint32_t, uint32_t *, uint32_t *);
 RsImage *rs_image_palette(const RsImage *);
 uint32_t rs_image_channels(const RsImage *);
 uint32_t rs_image_stride(const RsImage *);
@@ -80,8 +91,24 @@ bool rs_image_has_alpha(const RsImage *);
 const uint8_t *rs_image_pixels(const RsImage *);
 void rs_image_delete(RsImage *);
 RsTexture *rs_texture_clone(const RsTexture *);
+void rs_texture_size(const RsTexture *, uint32_t *, uint32_t *);
 void rs_texture_delete(RsTexture *);
 const char *rs_window_error(RsWindow *);
 bool rs_window_capture(RsWindow *, uint8_t *, size_t);
 void rs_window_request_capture(RsWindow *);
+struct RsBufferAgeTracker;
+struct RsInnerArtKey {
+    int32_t physical_w, physical_h, logical_w, logical_h;
+    int32_t inner_x0, inner_y0, inner_x1, inner_y1;
+    uint32_t artwork_texture_id;
+    uint64_t artwork_generation;
+    float inside_x, inside_y, inside_w, inside_h, weight;
+    bool mirrored;
+};
+RsBufferAgeTracker *rs_buffer_age_new();
+void rs_buffer_age_delete(RsBufferAgeTracker *);
+void rs_buffer_age_invalidate(RsBufferAgeTracker *);
+bool rs_buffer_age_can_skip(const RsBufferAgeTracker *, uint32_t buffer_age, const RsInnerArtKey *key, const RsSprite *sprites, size_t sprite_count, bool is_capture);
+void rs_buffer_age_record_clean(RsBufferAgeTracker *, const RsInnerArtKey *key);
+void rs_buffer_age_record_unclean(RsBufferAgeTracker *);
 }

@@ -1,18 +1,22 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gtk::cairo;
 use roonscape_renderer::{
     ArtworkDimensions, ArtworkLayout, ArtworkReference, IdentityRowLayout,
     NowPlayingGradientLookup, NowPlayingLayout, NowPlayingPresentation, PalettePreference,
-    Presentation, PresentationIdentity, PresentationPalette, StatusIndicatorDecoration,
-    StatusIndicatorLayout, StatusIndicatorSymbol, StatusScreen, StatusScreenLayout,
-    TypographySelection, Viewport, metadata_layout, resolve_presentation_with_palette,
+    PigmentCurrents, Presentation, PresentationIdentity, PresentationPalette,
+    StatusIndicatorDecoration, StatusIndicatorLayout, StatusIndicatorSymbol, StatusScreen,
+    StatusScreenLayout, TypographySelection, Viewport, metadata_layout,
+    resolve_presentation_with_palette,
 };
 
-use crate::qt_window::{Color, Graphic, GraphicGeometry, Rect, Texture, Uploader};
+use crate::native_view::pigment_currents_motion::PigmentCurrentsSample;
+use crate::qt_window::{
+    Color, Graphic, GraphicGeometry, PigmentCurrentsFrame, Rect, Texture, Uploader,
+};
 use crate::text_preparation::{Face, PreparedText, PreparedWord, TextPreparation};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -284,9 +288,16 @@ pub(crate) enum PreparedContent<'window> {
 pub(crate) struct PreparedPresentation<'window> {
     pub presentation: Presentation,
     pub palette: PresentationPalette,
+    palette_preference: PalettePreference,
+    pub pigment_currents: Option<Arc<PigmentCurrents>>,
     pub artwork: Option<Texture<'window>>,
     pub artwork_dimensions: Option<ArtworkDimensions>,
+    artwork_decoded_cap: u32,
+    artwork_downscaled: bool,
     pub gradient: Option<Texture<'window>>,
+    lazy_gradient: Arc<Mutex<Option<Texture<'window>>>>,
+    gradient_cache: Arc<GradientCache<'window>>,
+    physical_viewport: Viewport,
     pub gradient_steps: [u32; 3],
     pub noise: Texture<'window>,
     pub content: PreparedContent<'window>,
@@ -295,8 +306,31 @@ pub(crate) struct PreparedPresentation<'window> {
 }
 
 impl<'window> PreparedPresentation<'window> {
-    pub fn graphic(&self, layout: Option<&NowPlayingLayout>, weight: f32) -> Graphic<'window> {
+    pub fn static_gradient(&self) -> Option<Texture<'window>> {
+        if !matches!(self.presentation, Presentation::NowPlaying(_)) {
+            return None;
+        }
+        if let Some(texture) = &self.gradient {
+            return Some(texture.clone());
+        }
+        let mut cached = self.lazy_gradient.lock().unwrap_or_else(|e| e.into_inner());
+        if cached.is_none() {
+            *cached = self
+                .gradient_cache
+                .get_or_upload(self.palette, self.physical_viewport)
+                .ok();
+        }
+        cached.clone()
+    }
+
+    pub fn graphic(
+        &self,
+        layout: Option<&NowPlayingLayout>,
+        weight: f32,
+        pigment_sample: Option<PigmentCurrentsSample>,
+    ) -> Graphic<'window> {
         let palette = self.palette;
+        let mut pigment_currents = None;
         let mut geometry = GraphicGeometry {
             background: Color::new(palette.background, 1.0),
             quiet: Color::new(palette.artwork_field, 1.0),
@@ -310,6 +344,17 @@ impl<'window> PreparedPresentation<'window> {
         };
         if let (Some(layout), Presentation::NowPlaying(presentation)) = (layout, &self.presentation)
         {
+            if let (Some(currents), Some(sample)) = (&self.pigment_currents, pigment_sample) {
+                pigment_currents = Some(PigmentCurrentsFrame::new(
+                    currents,
+                    palette,
+                    self.palette_preference,
+                    self.viewport,
+                    presentation.layout_flip,
+                    sample.animated_time,
+                    sample.live,
+                ));
+            }
             let artwork = ArtworkLayout::for_presentation(presentation, self.artwork_dimensions);
             let reservation = ArtworkDimensions::new(
                 layout.artwork_field_width_px,
@@ -342,20 +387,44 @@ impl<'window> PreparedPresentation<'window> {
             geometry.shadow_y = layout.artwork_shadow_offset_px as f32;
             geometry.shadow_alpha = 0.38;
         }
+        let gradient = if pigment_currents.is_some() {
+            None
+        } else {
+            self.static_gradient()
+        };
         Graphic {
             artwork: self.artwork.clone(),
-            gradient: self.gradient.clone(),
+            gradient,
             noise: Some(self.noise.clone()),
             geometry,
+            pigment_currents,
         }
     }
+}
+
+const MIN_LIVE_ARTWORK_CAP_PX: u32 = 1814;
+
+fn artwork_decode_cap(physical: Viewport, cap_enabled: bool) -> u32 {
+    if !cap_enabled {
+        return 0;
+    }
+    NowPlayingLayout::for_viewport(physical)
+        .artwork_field_width_px
+        .max(MIN_LIVE_ARTWORK_CAP_PX)
+}
+
+fn artwork_cap_satisfies(downscaled: bool, decoded_cap: u32, requested_cap: u32) -> bool {
+    !downscaled || (requested_cap != 0 && decoded_cap >= requested_cap)
 }
 
 #[derive(Clone)]
 struct PreparedArtwork<'window> {
     palette: PresentationPalette,
+    pigment_currents: Arc<PigmentCurrents>,
     texture: Texture<'window>,
     size: Viewport,
+    decoded_cap: u32,
+    downscaled: bool,
 }
 
 struct PreparedGradient<'window> {
@@ -364,14 +433,72 @@ struct PreparedGradient<'window> {
     texture: Texture<'window>,
 }
 
+struct GradientCache<'window> {
+    uploader: Uploader<'window>,
+    entries: Mutex<VecDeque<PreparedGradient<'window>>>,
+}
+
+impl<'window> GradientCache<'window> {
+    fn new(uploader: Uploader<'window>) -> Self {
+        Self {
+            uploader,
+            entries: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn take_cached(
+        entries: &mut VecDeque<PreparedGradient<'window>>,
+        palette: PresentationPalette,
+        physical: Viewport,
+    ) -> Option<Texture<'window>> {
+        let index = entries
+            .iter()
+            .position(|previous| previous.palette == palette && previous.viewport == physical)?;
+        let previous = entries.remove(index).unwrap();
+        let texture = previous.texture.clone();
+        entries.push_back(previous);
+        Some(texture)
+    }
+
+    fn get_or_upload(
+        &self,
+        palette: PresentationPalette,
+        physical: Viewport,
+    ) -> Result<Texture<'window>, String> {
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(texture) = Self::take_cached(&mut entries, palette, physical) {
+                return Ok(texture);
+            }
+        }
+        let lookup = NowPlayingGradientLookup::new(palette, physical);
+        let texture = self.uploader.lookup(&lookup.colors)?;
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = Self::take_cached(&mut entries, palette, physical) {
+            return Ok(existing);
+        }
+        if entries.len() >= 4 {
+            entries.pop_front();
+        }
+        entries.push_back(PreparedGradient {
+            palette,
+            viewport: physical,
+            texture: texture.clone(),
+        });
+        Ok(texture)
+    }
+}
+
 pub(crate) struct PresentationPreparation<'window> {
     uploader: Uploader<'window>,
     text: TextPreparation<'window>,
     noise: Texture<'window>,
     scale: f64,
     palette_preference: PalettePreference,
+    cap_artwork: bool,
+    max_artwork_dim: u32,
     recent: VecDeque<PreparedPresentation<'window>>,
-    gradients: VecDeque<PreparedGradient<'window>>,
+    gradients: Arc<GradientCache<'window>>,
     statuses: RefCell<VecDeque<(String, PreparedStatus<'window>)>>,
     arriving_artwork: Option<(ArtworkReference, Result<PreparedArtwork<'window>, String>)>,
 }
@@ -393,30 +520,57 @@ impl<'window> PresentationPreparation<'window> {
             } else {
                 PalettePreference::Balanced
             },
+            cap_artwork: true,
+            max_artwork_dim: MIN_LIVE_ARTWORK_CAP_PX,
             recent: VecDeque::new(),
-            gradients: VecDeque::new(),
+            gradients: Arc::new(GradientCache::new(uploader)),
             statuses: RefCell::new(VecDeque::new()),
             arriving_artwork: None,
         })
     }
 
+    fn physical_viewport(&self, viewport: Viewport) -> Viewport {
+        Viewport::new(
+            (viewport.width_px as f64 * self.scale).round() as u32,
+            (viewport.height_px as f64 * self.scale).round() as u32,
+        )
+    }
+
+    #[allow(dead_code)]
+    pub fn configure_artwork_cap(&mut self, enabled: bool, viewport: Viewport) {
+        self.cap_artwork = enabled;
+        self.max_artwork_dim = artwork_decode_cap(self.physical_viewport(viewport), enabled);
+    }
+
     pub fn prepare_arriving_artwork(&mut self, artwork: ArtworkReference, repository: &Path) {
         let key = Some((artwork.path.as_str(), Some(artwork.revision)));
+        let max_dim = self.max_artwork_dim;
         if self
             .arriving_artwork
             .as_ref()
-            .is_some_and(|(previous, _)| *previous == artwork)
-            || self
-                .recent
-                .iter()
-                .any(|previous| artwork_key(&previous.presentation) == key)
+            .is_some_and(|(previous, result)| {
+                *previous == artwork
+                    && result.as_ref().is_ok_and(|art| {
+                        artwork_cap_satisfies(art.downscaled, art.decoded_cap, max_dim)
+                    })
+            })
+            || self.recent.iter().any(|previous| {
+                artwork_key(&previous.presentation) == key
+                    && artwork_cap_satisfies(
+                        previous.artwork_downscaled,
+                        previous.artwork_decoded_cap,
+                        max_dim,
+                    )
+            })
         {
             return;
         }
-        let result = self.image(&repository.join(&artwork.path));
+        let result = self.image(&repository.join(&artwork.path), max_dim);
         self.arriving_artwork = Some((artwork, result));
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn prepare(
         &mut self,
         presentation: &Presentation,
@@ -424,14 +578,34 @@ impl<'window> PresentationPreparation<'window> {
         repository: &Path,
         strict_artwork: bool,
     ) -> Result<PreparedPresentation<'window>, String> {
-        let previous_art = self
-            .recent
-            .iter()
-            .rev()
-            .find(|previous| artwork_key(&previous.presentation) == artwork_key(presentation));
+        self.prepare_with_static_gradient(presentation, viewport, repository, strict_artwork, false)
+    }
+
+    pub fn prepare_with_static_gradient(
+        &mut self,
+        presentation: &Presentation,
+        viewport: Viewport,
+        repository: &Path,
+        strict_artwork: bool,
+        eager_static_gradient: bool,
+    ) -> Result<PreparedPresentation<'window>, String> {
+        let physical = self.physical_viewport(viewport);
+        let max_dim = artwork_decode_cap(physical, self.cap_artwork && !strict_artwork);
+        self.max_artwork_dim = max_dim;
+        let previous_art = self.recent.iter().rev().find(|previous| {
+            artwork_key(&previous.presentation) == artwork_key(presentation)
+                && artwork_cap_satisfies(
+                    previous.artwork_downscaled,
+                    previous.artwork_decoded_cap,
+                    max_dim,
+                )
+        });
         let mut artwork = None;
         let mut dimensions = None;
+        let mut artwork_decoded_cap = 0;
+        let mut artwork_downscaled = false;
         let mut artwork_palette = None;
+        let mut pigment_currents = None;
         if let Presentation::NowPlaying(now_playing) = presentation
             && let Some(path) = &now_playing.artwork_path
         {
@@ -441,31 +615,46 @@ impl<'window> PresentationPreparation<'window> {
                     .artwork
                     .clone()
                     .zip(previous.artwork_dimensions)
-                    .map(|(texture, size)| PreparedArtwork {
+                    .zip(previous.pigment_currents.clone())
+                    .map(|((texture, size), pigment_currents)| PreparedArtwork {
                         palette: previous.palette,
+                        pigment_currents,
                         texture,
                         size: Viewport::new(size.width_px, size.height_px),
+                        decoded_cap: previous.artwork_decoded_cap,
+                        downscaled: previous.artwork_downscaled,
                     })
                     .ok_or_else(|| "Artwork could not be decoded".to_owned())
             } else if let Some((_, result)) =
-                self.arriving_artwork.as_ref().filter(|(reference, _)| {
-                    artwork_key(presentation)
-                        == Some((reference.path.as_str(), Some(reference.revision)))
-                })
+                self.arriving_artwork
+                    .as_ref()
+                    .filter(|(reference, result)| {
+                        artwork_key(presentation)
+                            == Some((reference.path.as_str(), Some(reference.revision)))
+                            && result.as_ref().is_ok_and(|art| {
+                                artwork_cap_satisfies(art.downscaled, art.decoded_cap, max_dim)
+                            })
+                    })
             {
                 result.clone()
             } else {
-                self.image(&path)
+                self.image(&path, max_dim)
             };
             match result {
                 Ok(PreparedArtwork {
                     palette,
+                    pigment_currents: currents,
                     texture,
                     size,
+                    decoded_cap,
+                    downscaled,
                 }) => {
                     artwork_palette = Some(palette);
+                    pigment_currents = Some(currents);
                     artwork = Some(texture);
                     dimensions = Some(ArtworkDimensions::new(size.width_px, size.height_px));
+                    artwork_decoded_cap = decoded_cap;
+                    artwork_downscaled = downscaled;
                 }
                 Err(error) if strict_artwork => {
                     return Err(format!(
@@ -479,34 +668,13 @@ impl<'window> PresentationPreparation<'window> {
         let resolved = resolve_presentation_with_palette(presentation, artwork_palette);
         let (gradient, gradient_steps) =
             if let Presentation::NowPlaying(value) = &resolved.presentation {
-                let physical = Viewport::new(
-                    (viewport.width_px as f64 * self.scale).round() as u32,
-                    (viewport.height_px as f64 * self.scale).round() as u32,
-                );
-                let texture = if let Some(index) = self.gradients.iter().position(|previous| {
-                    previous.palette == resolved.palette && previous.viewport == physical
-                }) {
-                    let previous = self.gradients.remove(index).unwrap();
-                    let texture = previous.texture.clone();
-                    self.gradients.push_back(previous);
-                    texture
+                let gradient = if pigment_currents.is_none() || eager_static_gradient {
+                    Some(self.gradients.get_or_upload(resolved.palette, physical)?)
                 } else {
-                    let lookup = NowPlayingGradientLookup::new(resolved.palette, physical);
-                    let texture = self.uploader.lookup(&lookup.colors)?;
-                    // Keep palette reuse independent of metadata churn. Each
-                    // fixed-size lookup occupies about one MiB on the device.
-                    if self.gradients.len() >= 4 {
-                        self.gradients.pop_front();
-                    }
-                    self.gradients.push_back(PreparedGradient {
-                        palette: resolved.palette,
-                        viewport: physical,
-                        texture: texture.clone(),
-                    });
-                    texture
+                    None
                 };
                 (
-                    Some(texture),
+                    gradient,
                     NowPlayingGradientLookup::position_steps(physical, value.layout_flip),
                 )
             } else {
@@ -533,15 +701,30 @@ impl<'window> PresentationPreparation<'window> {
         let prepared = PreparedPresentation {
             presentation: resolved.presentation,
             palette: resolved.palette,
+            palette_preference: self.palette_preference,
+            pigment_currents,
             artwork,
             artwork_dimensions: dimensions,
+            artwork_decoded_cap,
+            artwork_downscaled,
             gradient,
+            lazy_gradient: Arc::new(Mutex::new(None)),
+            gradient_cache: self.gradients.clone(),
+            physical_viewport: physical,
             gradient_steps,
             noise: self.noise.clone(),
             content,
             diagnostics: None,
             viewport,
         };
+        if let Some(key) = artwork_key(&prepared.presentation)
+            && let Some(index) = self
+                .recent
+                .iter()
+                .position(|previous| artwork_key(&previous.presentation) == Some(key))
+        {
+            self.recent.remove(index);
+        }
         if self.recent.len() >= 3 {
             self.recent.pop_front();
         }
@@ -556,58 +739,88 @@ impl<'window> PresentationPreparation<'window> {
         )
     }
 
-    fn image(&self, path: &Path) -> Result<PreparedArtwork<'window>, String> {
+    fn image(&self, path: &Path, max_dim: u32) -> Result<PreparedArtwork<'window>, String> {
         crate::content_evidence::record(
             || serde_json::json!({"event":"artwork-started","path":path}),
         );
-        let result = self.decode_image(path);
+        let result = self.decode_image(path, max_dim);
         crate::content_evidence::record(
             || serde_json::json!({"event":"artwork-completed","path":path,"resource":result.as_ref().ok().map(|image|image.texture.identity()),"success":result.is_ok()}),
         );
         result
     }
 
-    fn decode_image(&self, path: &Path) -> Result<PreparedArtwork<'window>, String> {
+    fn decode_image(&self, path: &Path, max_dim: u32) -> Result<PreparedArtwork<'window>, String> {
         if let Ok(image) = crate::qt_window::DecodedImage::open(path) {
-            let size = image.size;
-            let pending = self.uploader.start_image(&image)?;
-            let sample = image.palette_image()?;
-            let has_alpha = sample.has_alpha;
-            let stride = sample.stride;
-            let pixbuf = gdk_pixbuf::Pixbuf::from_bytes(
-                &gtk::glib::Bytes::from_owned(sample),
-                gdk_pixbuf::Colorspace::Rgb,
-                has_alpha,
-                8,
-                size.width_px as i32,
-                size.height_px as i32,
-                stride as i32,
-            );
-            let palette =
-                PresentationPalette::from_pixbuf_with_preference(&pixbuf, self.palette_preference)
-                    .map_err(|e| e.to_string())?;
-            let texture = pending.finish()?;
+            let intrinsic_size = image.intrinsic_size;
+            let downscaled = image.exceeds_cap(max_dim);
+            let analyze = |image: &crate::qt_window::DecodedImage| {
+                let sample = image.palette_image()?;
+                let has_alpha = sample.has_alpha;
+                let stride = sample.stride;
+                let pixbuf = gdk_pixbuf::Pixbuf::from_bytes(
+                    &gtk::glib::Bytes::from_owned(sample),
+                    gdk_pixbuf::Colorspace::Rgb,
+                    has_alpha,
+                    8,
+                    image.size.width_px as i32,
+                    image.size.height_px as i32,
+                    stride as i32,
+                );
+                PigmentCurrents::prepare(&pixbuf, self.palette_preference)
+                    .map_err(|e| e.to_string())
+            };
+            let ((palette, pigment_currents), texture) = if downscaled {
+                let descriptor = analyze(&image)?;
+                let image = image.fit(max_dim)?;
+                (descriptor, self.uploader.start_image(&image)?.finish()?)
+            } else {
+                let pending = self.uploader.start_image(&image)?;
+                (analyze(&image)?, pending.finish()?)
+            };
             return Ok(PreparedArtwork {
                 palette,
+                pigment_currents: Arc::new(pigment_currents),
                 texture,
-                size,
+                size: intrinsic_size,
+                decoded_cap: max_dim,
+                downscaled,
             });
         }
         // Fixture artwork includes vector formats supported by the existing
         // image loader even when a Qt image-format plugin is unavailable.
         let image = gdk_pixbuf::Pixbuf::from_file(path).map_err(|e| e.to_string())?;
-        let rgba = roonscape_renderer::pixbuf_rgba(&image);
         let viewport = Viewport::new(image.width() as u32, image.height() as u32);
+        let (palette, pigment_currents) =
+            PigmentCurrents::prepare(&image, self.palette_preference).map_err(|e| e.to_string())?;
+        let longest = viewport.width_px.max(viewport.height_px);
+        let downscaled = max_dim > 0 && longest > max_dim;
+        let image = if downscaled {
+            let dimension = |px| {
+                (f64::from(px) * f64::from(max_dim) / f64::from(longest))
+                    .round()
+                    .max(1.0) as i32
+            };
+            image
+                .scale_simple(
+                    dimension(viewport.width_px),
+                    dimension(viewport.height_px),
+                    gdk_pixbuf::InterpType::Bilinear,
+                )
+                .ok_or("Cannot scale artwork for upload")?
+        } else {
+            image
+        };
+        let rgba = roonscape_renderer::pixbuf_rgba(&image);
         Ok(PreparedArtwork {
-            palette: PresentationPalette::from_pixbuf_with_preference(
-                &image,
-                self.palette_preference,
-            )
-            .map_err(|e| e.to_string())?,
+            palette,
+            pigment_currents: Arc::new(pigment_currents),
             texture: self
                 .uploader
-                .rgba(viewport.width_px, viewport.height_px, &rgba)?,
+                .rgba(image.width() as u32, image.height() as u32, &rgba)?,
             size: viewport,
+            decoded_cap: max_dim,
+            downscaled,
         })
     }
 
@@ -1221,6 +1434,51 @@ pub(crate) fn preparation_key(presentation: &Presentation) -> Presentation {
         target.artwork_revision = source.artwork_revision;
     }
     key
+}
+
+pub(crate) fn preparation_key_matches(key: &Presentation, incoming: &Presentation) -> bool {
+    match (key, incoming) {
+        (Presentation::StatusScreen(a), Presentation::StatusScreen(b)) => a == b,
+        (Presentation::NowPlaying(a), Presentation::NowPlaying(b)) => {
+            let NowPlayingPresentation {
+                layout_flip,
+                title,
+                artist,
+                album,
+                tracked_output,
+                tracked_zone,
+                status: _,
+                progress: _,
+                playback_position_seconds: _,
+                timing_grace_active: _,
+                activity,
+                artwork_revision,
+                artwork_path,
+                lyrics,
+                lyric_information: _,
+            } = b;
+            a.layout_flip == *layout_flip
+                && a.title == *title
+                && a.artist == *artist
+                && a.album == *album
+                && a.tracked_output == *tracked_output
+                && a.tracked_zone == *tracked_zone
+                && a.activity == *activity
+                && a.artwork_revision == *artwork_revision
+                && a.artwork_path == *artwork_path
+                && match (&a.lyrics, lyrics) {
+                    (None, None) => true,
+                    (Some(ka), Some(kb)) => {
+                        ka.timeline_signature == kb.timeline_signature
+                            && ka.current_index == kb.current_index
+                            && (Arc::ptr_eq(&ka.timeline, &kb.timeline)
+                                || ka.timeline == kb.timeline)
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

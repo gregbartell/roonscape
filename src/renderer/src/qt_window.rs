@@ -2,6 +2,7 @@
 //! Uploads borrow the window so every preparation thread and texture must finish
 //! before Qt tears down its shared graphics context.
 
+use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::path::Path;
@@ -10,7 +11,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use roonscape_renderer::{LayoutOffset, Rgb, Viewport};
+use roonscape_renderer::{
+    LayoutFlip, LayoutOffset, NowPlayingLayout, PalettePreference, PigmentCurrents,
+    PresentationPalette, Rgb, Viewport,
+};
 
 #[repr(C)]
 struct NativeWindow {
@@ -34,12 +38,14 @@ struct NativeImage {
 pub(crate) struct DecodedImage {
     native: NonNull<NativeImage>,
     pub size: Viewport,
+    pub intrinsic_size: Viewport,
     pub has_alpha: bool,
     pub stride: u32,
     pub channels: u32,
 }
 
 impl DecodedImage {
+    #[allow(dead_code)]
     pub fn open(path: &Path) -> Result<Self, String> {
         use std::os::unix::ffi::OsStrExt;
         let path = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
@@ -50,10 +56,32 @@ impl DecodedImage {
         Ok(Self {
             native,
             size: Viewport::new(width, height),
+            intrinsic_size: Viewport::new(width, height),
             has_alpha: unsafe { rs_image_has_alpha(native.as_ptr()) },
             stride: unsafe { rs_image_stride(native.as_ptr()) },
             channels: unsafe { rs_image_channels(native.as_ptr()) },
         })
+    }
+
+    pub fn exceeds_cap(&self, max_dim: u32) -> bool {
+        max_dim > 0 && self.size.width_px.max(self.size.height_px) > max_dim
+    }
+
+    pub fn fit(mut self, max_dim: u32) -> Result<Self, String> {
+        if self.exceeds_cap(max_dim) {
+            if !unsafe {
+                rs_image_fit(
+                    self.native.as_ptr(),
+                    max_dim,
+                    &mut self.size.width_px,
+                    &mut self.size.height_px,
+                )
+            } {
+                return Err("Cannot scale artwork for upload".into());
+            }
+            self.stride = unsafe { rs_image_stride(self.native.as_ptr()) };
+        }
+        Ok(self)
     }
 
     pub fn palette_image(&self) -> Result<Self, String> {
@@ -62,6 +90,7 @@ impl DecodedImage {
         Ok(Self {
             native,
             size: self.size,
+            intrinsic_size: self.intrinsic_size,
             has_alpha: self.has_alpha,
             stride: unsafe { rs_image_stride(native.as_ptr()) },
             channels: unsafe { rs_image_channels(native.as_ptr()) },
@@ -94,7 +123,7 @@ impl Drop for DecodedImage {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 #[repr(C)]
 pub(crate) struct Rect {
     pub x: f32,
@@ -123,7 +152,7 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 #[repr(C)]
 pub(crate) struct Color {
     pub red: f32,
@@ -143,7 +172,7 @@ impl Color {
     }
 }
 
-#[derive(Clone, Copy, Default, serde::Serialize)]
+#[derive(Clone, Copy, serde::Serialize)]
 #[repr(C)]
 pub(crate) struct GraphicGeometry {
     pub artwork_bounds: Rect,
@@ -161,6 +190,30 @@ pub(crate) struct GraphicGeometry {
     pub shadow_y: f32,
     pub shadow_alpha: f32,
     pub weight: f32,
+    pub artwork_opacity: f32,
+}
+
+impl Default for GraphicGeometry {
+    fn default() -> Self {
+        Self {
+            artwork_bounds: Rect::default(),
+            plate_bounds: Rect::default(),
+            background: Color::default(),
+            border: Color::default(),
+            plate: Color::default(),
+            quiet: Color::default(),
+            muted: Color::default(),
+            origin: 0,
+            step_x: 0,
+            step_y: 0,
+            border_width: 0.0,
+            shadow_radius: 0.0,
+            shadow_y: 0.0,
+            shadow_alpha: 0.0,
+            weight: 0.0,
+            artwork_opacity: 1.0,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -169,6 +222,102 @@ pub(crate) struct Graphic<'window> {
     pub gradient: Option<Texture<'window>>,
     pub noise: Option<Texture<'window>>,
     pub geometry: GraphicGeometry,
+    pub pigment_currents: Option<PigmentCurrentsFrame>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+struct RawPigmentCurrents {
+    pool_motion: [[f32; 4]; 6],
+    pool_color_radius: [[f32; 4]; 6],
+    palette: [[f32; 3]; 3],
+    flow_broad: [f32; 4],
+    flow_detail: [f32; 4],
+    rail_bounds: [f32; 2],
+    rail_luminance: f32,
+    live: f32,
+    mirrored: bool,
+    light_palette: bool,
+    dark_palette_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PigmentCurrentsFrame {
+    raw: RawPigmentCurrents,
+    pub seconds: f64,
+    pub live: f32,
+    pub mirrored: bool,
+}
+
+impl PigmentCurrentsFrame {
+    pub(crate) fn new(
+        currents: &PigmentCurrents,
+        palette: PresentationPalette,
+        preference: PalettePreference,
+        viewport: Viewport,
+        flip: LayoutFlip,
+        time: Duration,
+        live: f32,
+    ) -> Self {
+        let pools = currents.evaluate(
+            time,
+            viewport,
+            NowPlayingLayout::ordinary_artwork_reservation_px(viewport),
+        );
+        let (flow_broad, flow_detail) = currents.flow_offsets(time);
+        let rail = NowPlayingLayout::lyrics_rail_transition_px(viewport);
+        let width = viewport.width_px as f32;
+        let stops = [
+            palette.artwork_field,
+            palette.background,
+            palette.metadata_field,
+        ];
+        let [artwork_luminance, background_luminance, metadata_luminance] =
+            stops.map(Rgb::relative_luminance);
+        let light_palette = palette.primary_text.relative_luminance() < background_luminance;
+        let rail_luminance = if light_palette {
+            artwork_luminance
+                .min(background_luminance)
+                .min(metadata_luminance)
+        } else {
+            artwork_luminance
+                .max(background_luminance)
+                .max(metadata_luminance)
+        };
+        let live = live.clamp(0.0, 1.0);
+        let mirrored = flip == LayoutFlip::ArtworkRight;
+        Self {
+            raw: RawPigmentCurrents {
+                pool_motion: pools.map(|pool| {
+                    let [x, y] = pool.position;
+                    let [dx, dy] = pool.tangent;
+                    let scale = (std::f64::consts::LOG2_E.sqrt() / f64::from(pool.radius)) as f32;
+                    [x, y, dx * scale, dy * scale]
+                }),
+                pool_color_radius: pools.map(|pool| {
+                    let lab = pool.color;
+                    [
+                        lab.lightness as f32,
+                        lab.a as f32,
+                        lab.b as f32,
+                        pool.radius,
+                    ]
+                }),
+                palette: stops.map(|stop| stop.linear_rgb().map(|channel| channel as f32)),
+                flow_broad,
+                flow_detail,
+                rail_bounds: [rail.start as f32 / width, rail.end as f32 / width],
+                rail_luminance: rail_luminance as f32,
+                live,
+                mirrored,
+                light_palette,
+                dark_palette_only: matches!(preference, PalettePreference::DarkOnly),
+            },
+            seconds: time.as_secs_f64(),
+            live,
+            mirrored,
+        }
+    }
 }
 
 impl Graphic<'_> {
@@ -176,6 +325,7 @@ impl Graphic<'_> {
         self.artwork = None;
         self.geometry.artwork_bounds = Rect::default();
         self.geometry.plate_bounds = Rect::default();
+        self.geometry.artwork_opacity = 0.0;
     }
 }
 
@@ -199,7 +349,7 @@ impl From<SpriteKind> for u32 {
     }
 }
 
-#[derive(Clone, Copy, Default, serde::Serialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize)]
 #[repr(C)]
 pub(crate) struct SpriteGeometry {
     pub bounds: Rect,
@@ -269,22 +419,16 @@ impl Scene<'_> {
         if opacity == 1.0 {
             return;
         }
-        let mut backgrounds = Vec::new();
         for graphic in &mut self.graphics {
             if graphic.geometry.artwork_bounds.width == 0.0 {
                 continue;
             }
-            if opacity == 0.0 {
+            if opacity <= 0.0 {
                 graphic.clear_artwork();
             } else {
-                let mut background = graphic.clone();
-                background.clear_artwork();
-                background.geometry.weight *= 1.0 - opacity;
-                backgrounds.push(background);
-                graphic.geometry.weight *= opacity;
+                graphic.geometry.artwork_opacity *= opacity;
             }
         }
-        self.graphics.extend(backgrounds);
     }
 
     pub fn apply_oled_protection(
@@ -323,6 +467,8 @@ struct RawGraphic {
     gradient: *const NativeTexture,
     noise: *const NativeTexture,
     geometry: GraphicGeometry,
+    pigment_currents: RawPigmentCurrents,
+    has_pigment_currents: bool,
 }
 #[repr(C)]
 struct RawSprite {
@@ -371,6 +517,7 @@ unsafe extern "C" {
         sprites: *const RawSprite,
         sprite_count: usize,
         direct: bool,
+        paint_notification: u8,
     ) -> u64;
     fn rs_clock_micros() -> i64;
     fn rs_texture_upload(
@@ -391,10 +538,18 @@ unsafe extern "C" {
     fn rs_image_palette(image: *const NativeImage) -> *mut NativeImage;
     fn rs_image_channels(image: *const NativeImage) -> u32;
     fn rs_image_decode(path: *const c_char, width: *mut u32, height: *mut u32) -> *mut NativeImage;
+    fn rs_image_fit(
+        image: *mut NativeImage,
+        max_dim: u32,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> bool;
     fn rs_image_stride(image: *const NativeImage) -> u32;
     fn rs_image_has_alpha(image: *const NativeImage) -> bool;
     fn rs_image_pixels(image: *const NativeImage) -> *const u8;
     fn rs_image_delete(image: *mut NativeImage);
+    #[cfg(test)]
+    fn rs_texture_size(texture: *const NativeTexture, width: *mut u32, height: *mut u32);
     fn rs_texture_delete(texture: *mut NativeTexture);
     fn rs_window_error(window: *mut NativeWindow) -> *const c_char;
     #[cfg(test)]
@@ -415,7 +570,7 @@ pub(crate) struct PaintedFrame {
 }
 
 pub(crate) trait WindowEvents: Send {
-    fn render(&mut self, _frame: &RenderFrame) {}
+    fn render(&mut self, _frame: &RenderFrame<'_>) {}
     fn update(&mut self, window: &Window, now: i64, viewport: Viewport, refresh_millihertz: u32);
     fn input(&mut self, window: &Window, event: i32);
     fn painted(&mut self, window: &Window, frame: PaintedFrame);
@@ -449,6 +604,7 @@ impl Window {
             events: Mutex<&'a mut dyn WindowEvents>,
             panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
             native: NonNull<NativeWindow>,
+            scratch: Mutex<RawSceneScratch>,
         }
         unsafe fn dispatch(
             pointer: *mut c_void,
@@ -513,12 +669,14 @@ impl Window {
             scale: f64,
         ) {
             let context = unsafe { &*pointer.cast::<Context<'_>>() };
+            let mut scratch = context.scratch.lock().unwrap_or_else(|e| e.into_inner());
             let frame = RenderFrame {
                 native: context.native,
                 now,
                 viewport: Viewport::new(width, height),
                 rate,
                 scale,
+                scratch: RefCell::new(&mut *scratch),
                 _render_thread: PhantomData,
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -538,6 +696,7 @@ impl Window {
             events: Mutex::new(events),
             panic: Mutex::new(None),
             native: self.native,
+            scratch: Mutex::new(RawSceneScratch::default()),
         };
         let result = unsafe {
             rs_window_callbacks(
@@ -628,7 +787,14 @@ impl Window {
 
     #[cfg(test)]
     pub fn submit(&self, scene: &Scene<'_>) -> u64 {
-        submit_scene(self.native, scene, false)
+        let mut scratch = RawSceneScratch::default();
+        submit_scene(
+            self.native,
+            scene,
+            false,
+            PaintNotification::Once,
+            &mut scratch,
+        )
     }
 
     #[cfg(test)]
@@ -647,19 +813,44 @@ impl Window {
     }
 }
 
+#[derive(Default)]
+struct RawSceneScratch {
+    graphics: Vec<RawGraphic>,
+    sprites: Vec<RawSprite>,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaintNotification {
+    None = 0,
+    Once = 1,
+    EverySwap = 2,
+}
+
 /// Available only for the duration of Qt's render callback. It exposes immutable
 /// frame properties, immediate scene adoption, and queued GUI requests.
-pub(crate) struct RenderFrame {
+pub(crate) struct RenderFrame<'a> {
     native: NonNull<NativeWindow>,
     pub now: i64,
     pub viewport: Viewport,
     pub rate: u32,
     pub scale: f64,
+    scratch: RefCell<&'a mut RawSceneScratch>,
     _render_thread: PhantomData<Rc<()>>,
 }
-impl RenderFrame {
+impl RenderFrame<'_> {
+    #[allow(dead_code)]
     pub fn submit(&self, scene: &Scene<'_>) -> u64 {
-        submit_scene(self.native, scene, true)
+        self.submit_with_notify(scene, PaintNotification::Once)
+    }
+    pub fn submit_with_notify(&self, scene: &Scene<'_>, notification: PaintNotification) -> u64 {
+        submit_scene(
+            self.native,
+            scene,
+            true,
+            notification,
+            &mut self.scratch.borrow_mut(),
+        )
     }
     pub fn animate(&self, active: bool) {
         unsafe { rs_window_render_animate(self.native.as_ptr(), active) };
@@ -675,23 +866,32 @@ impl RenderFrame {
     }
 }
 
-fn submit_scene(native: NonNull<NativeWindow>, scene: &Scene<'_>, direct: bool) -> u64 {
+fn submit_scene(
+    native: NonNull<NativeWindow>,
+    scene: &Scene<'_>,
+    direct: bool,
+    notification: PaintNotification,
+    scratch: &mut RawSceneScratch,
+) -> u64 {
     let pointer = |texture: &Option<Texture<'_>>| {
         texture
             .as_ref()
             .map_or(std::ptr::null(), |t| t.native.0.as_ptr())
     };
-    let graphics: Vec<_> = scene
-        .graphics
-        .iter()
-        .map(|g| RawGraphic {
+    scratch.graphics.clear();
+    scratch.graphics.extend(scene.graphics.iter().map(|g| {
+        RawGraphic {
             artwork: pointer(&g.artwork),
             gradient: pointer(&g.gradient),
             noise: pointer(&g.noise),
             geometry: g.geometry,
-        })
-        .collect();
-    let mut sprites = Vec::with_capacity(scene.sprites.len());
+            pigment_currents: g
+                .pigment_currents
+                .map_or_else(RawPigmentCurrents::default, |frame| frame.raw),
+            has_pigment_currents: g.pigment_currents.is_some(),
+        }
+    }));
+    scratch.sprites.clear();
     for sprite in &scene.sprites {
         if let Some(tiles) = &sprite.tiles {
             for tile in tiles.iter() {
@@ -718,14 +918,14 @@ fn submit_scene(native: NonNull<NativeWindow>, scene: &Scene<'_>, direct: bool) 
                 {
                     continue;
                 }
-                sprites.push(RawSprite {
+                scratch.sprites.push(RawSprite {
                     texture: tile.texture.native.0.as_ptr(),
                     foreground: pointer(&tile.foreground),
                     geometry,
                 });
             }
         } else {
-            sprites.push(RawSprite {
+            scratch.sprites.push(RawSprite {
                 texture: pointer(&sprite.texture),
                 foreground: pointer(&sprite.foreground),
                 geometry: sprite.geometry,
@@ -735,11 +935,12 @@ fn submit_scene(native: NonNull<NativeWindow>, scene: &Scene<'_>, direct: bool) 
     unsafe {
         rs_window_scene(
             native.as_ptr(),
-            graphics.as_ptr(),
-            graphics.len(),
-            sprites.as_ptr(),
-            sprites.len(),
+            scratch.graphics.as_ptr(),
+            scratch.graphics.len(),
+            scratch.sprites.as_ptr(),
+            scratch.sprites.len(),
             direct,
+            notification as u8,
         )
     }
 }
@@ -776,6 +977,14 @@ unsafe impl Sync for Texture<'_> {}
 
 static NEXT_TEXTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 impl Texture<'_> {
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn size(&self) -> Viewport {
+        let (mut width, mut height) = (0, 0);
+        unsafe { rs_texture_size(self.native.0.as_ptr(), &mut width, &mut height) };
+        Viewport::new(width, height)
+    }
+
     pub fn identity(&self) -> u64 {
         self.native.1
     }
@@ -890,5 +1099,333 @@ impl<'window> Uploader<'window> {
     pub fn noise(&self, noise: &[[i16; 3]]) -> Result<Texture<'window>, String> {
         assert_eq!(noise.len(), 128 * 128);
         self.upload(128, 128, 4, noise.as_ptr().cast())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn swap_cadence_distinguishes_sustained_lead_from_buffered_refreshes() {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Cadence {
+        start_micros: i64,
+        frames: i64,
+    }
+    unsafe extern "C" {
+        fn rs_swaps_outpace_refresh(
+            cadence: &mut Cadence,
+            begin: i64,
+            end: i64,
+            refresh: u32,
+        ) -> bool;
+    }
+    let outpaces_seq = |durations: &[i64]| {
+        let mut cadence = Cadence::default();
+        let mut end = 0;
+        durations.iter().any(|duration| {
+            let begin = end;
+            end += duration;
+            unsafe { rs_swaps_outpace_refresh(&mut cadence, begin, end, 60_000) }
+        })
+    };
+    let outpaces = |durations: &[i64]| {
+        let repeated: Vec<i64> = durations.iter().copied().cycle().take(4096).collect();
+        outpaces_seq(&repeated)
+    };
+    for micros in [100, 9000, 11000, 14000, 15000] {
+        assert!(outpaces(&[micros]), "{micros} us nonblocking swaps");
+    }
+    // Steady vsync, small positive crystal/EDID refresh offsets (+0.4% and +1.7%),
+    // and periodic triple-buffered bursts must never falsely latch software pacing.
+    assert!(!outpaces(&[16667, 16666, 16667]));
+    assert!(!outpaces(&[16600]));
+    assert!(!outpaces(&[16393]));
+    assert!(!outpaces(&[100, 100, 49800]));
+    // Triple-buffered startup queue fill followed by steady 60 Hz vsync.
+    let mut triple_startup = vec![100, 100, 100, 8000];
+    triple_startup.resize(256, 16667);
+    assert!(!outpaces_seq(&triple_startup));
+}
+
+#[cfg(test)]
+mod buffer_age_tests {
+    use super::*;
+
+    #[repr(C)]
+    struct NativeBufferAgeTracker {
+        _opaque: [u8; 0],
+    }
+
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    struct RawInnerArtKey {
+        physical_w: i32,
+        physical_h: i32,
+        logical_w: i32,
+        logical_h: i32,
+        inner_x0: i32,
+        inner_y0: i32,
+        inner_x1: i32,
+        inner_y1: i32,
+        artwork_texture_id: u32,
+        artwork_generation: u64,
+        inside_x: f32,
+        inside_y: f32,
+        inside_w: f32,
+        inside_h: f32,
+        weight: f32,
+        mirrored: bool,
+    }
+
+    unsafe extern "C" {
+        fn rs_buffer_age_new() -> *mut NativeBufferAgeTracker;
+        fn rs_buffer_age_delete(tracker: *mut NativeBufferAgeTracker);
+        fn rs_buffer_age_invalidate(tracker: *mut NativeBufferAgeTracker);
+        fn rs_buffer_age_can_skip(
+            tracker: *const NativeBufferAgeTracker,
+            buffer_age: u32,
+            key: *const RawInnerArtKey,
+            sprites: *const RawSprite,
+            sprite_count: usize,
+            is_capture: bool,
+        ) -> bool;
+        fn rs_buffer_age_record_clean(
+            tracker: *mut NativeBufferAgeTracker,
+            key: *const RawInnerArtKey,
+        );
+        fn rs_buffer_age_record_unclean(tracker: *mut NativeBufferAgeTracker);
+    }
+
+    struct Tracker(*mut NativeBufferAgeTracker);
+    impl Tracker {
+        fn new() -> Self {
+            Self(unsafe { rs_buffer_age_new() })
+        }
+        fn invalidate(&mut self) {
+            unsafe { rs_buffer_age_invalidate(self.0) };
+        }
+        fn can_skip(
+            &self,
+            age: u32,
+            key: &RawInnerArtKey,
+            sprites: &[RawSprite],
+            is_capture: bool,
+        ) -> bool {
+            unsafe {
+                rs_buffer_age_can_skip(
+                    self.0,
+                    age,
+                    key,
+                    sprites.as_ptr(),
+                    sprites.len(),
+                    is_capture,
+                )
+            }
+        }
+        fn record_clean(&mut self, key: &RawInnerArtKey) {
+            unsafe { rs_buffer_age_record_clean(self.0, key) };
+        }
+        fn record_unclean(&mut self) {
+            unsafe { rs_buffer_age_record_unclean(self.0) };
+        }
+    }
+    impl Drop for Tracker {
+        fn drop(&mut self) {
+            unsafe { rs_buffer_age_delete(self.0) };
+        }
+    }
+
+    fn base_key() -> RawInnerArtKey {
+        RawInnerArtKey {
+            physical_w: 3840,
+            physical_h: 2160,
+            logical_w: 3840,
+            logical_h: 2160,
+            inner_x0: 210,
+            inner_y0: 175,
+            inner_x1: 2020,
+            inner_y1: 1985,
+            artwork_texture_id: 42,
+            artwork_generation: 7,
+            inside_x: 208.0,
+            inside_y: 173.0,
+            inside_w: 1814.0,
+            inside_h: 1814.0,
+            weight: 1.0,
+            mirrored: false,
+        }
+    }
+
+    fn make_sprite(bounds: Rect, clip: Rect, alpha: f32, angle: f32) -> RawSprite {
+        RawSprite {
+            texture: std::ptr::null(),
+            foreground: std::ptr::null(),
+            geometry: SpriteGeometry {
+                bounds,
+                clip,
+                color: Color {
+                    red: 1.0,
+                    green: 1.0,
+                    blue: 1.0,
+                    alpha,
+                },
+                angle,
+                ..SpriteGeometry::default()
+            },
+        }
+    }
+
+    #[test]
+    fn buffer_age_tracks_steady_triple_and_double_buffered_reuse() {
+        let mut tracker = Tracker::new();
+        let key = base_key();
+
+        // age=0 never skips; history empty so age=1..3 also cannot skip.
+        assert!(!tracker.can_skip(0, &key, &[], false));
+        assert!(!tracker.can_skip(1, &key, &[], false));
+        assert!(!tracker.can_skip(2, &key, &[], false));
+        assert!(!tracker.can_skip(3, &key, &[], false));
+
+        // Populate 3 swapchain backbuffers.
+        tracker.record_clean(&key);
+        assert!(tracker.can_skip(1, &key, &[], false));
+        assert!(!tracker.can_skip(2, &key, &[], false));
+        assert!(!tracker.can_skip(3, &key, &[], false));
+
+        tracker.record_clean(&key);
+        assert!(tracker.can_skip(1, &key, &[], false));
+        assert!(tracker.can_skip(2, &key, &[], false));
+        assert!(!tracker.can_skip(3, &key, &[], false));
+
+        tracker.record_clean(&key);
+        assert!(!tracker.can_skip(0, &key, &[], false));
+        assert!(tracker.can_skip(1, &key, &[], false));
+        assert!(tracker.can_skip(2, &key, &[], false));
+        assert!(tracker.can_skip(3, &key, &[], false));
+        assert!(!tracker.can_skip(4, &key, &[], false));
+        assert!(!tracker.can_skip(7, &key, &[], false));
+    }
+
+    #[test]
+    fn buffer_age_invalidates_on_resize_expose_and_capture() {
+        let mut tracker = Tracker::new();
+        let key = base_key();
+        for _ in 0..3 {
+            tracker.record_clean(&key);
+        }
+        assert!(tracker.can_skip(3, &key, &[], false));
+
+        // Capture frame must never skip.
+        assert!(!tracker.can_skip(3, &key, &[], true));
+
+        // Explicit invalidation (expose, resize, capture, empty clear, GL reset).
+        tracker.invalidate();
+        assert!(!tracker.can_skip(1, &key, &[], false));
+        assert!(!tracker.can_skip(2, &key, &[], false));
+        assert!(!tracker.can_skip(3, &key, &[], false));
+
+        // Dimension mismatch without explicit invalidate still cannot skip.
+        for _ in 0..3 {
+            tracker.record_clean(&key);
+        }
+        let mut resized = key;
+        resized.physical_w = 1920;
+        resized.physical_h = 1080;
+        assert!(!tracker.can_skip(3, &resized, &[], false));
+    }
+
+    #[test]
+    fn buffer_age_detects_pixel_shift_dimming_track_and_flip_changes() {
+        let mut tracker = Tracker::new();
+        let key = base_key();
+        for _ in 0..3 {
+            tracker.record_clean(&key);
+        }
+
+        // OLED pixel-shift change.
+        let mut shifted = key;
+        shifted.inside_x += 1.0;
+        assert!(!tracker.can_skip(3, &shifted, &[], false));
+        let mut shifted_rect = key;
+        shifted_rect.inner_x0 += 1;
+        shifted_rect.inner_x1 += 1;
+        assert!(!tracker.can_skip(3, &shifted_rect, &[], false));
+
+        // Inactivity dimming change.
+        let mut dimmed = key;
+        dimmed.weight = 0.35;
+        assert!(!tracker.can_skip(3, &dimmed, &[], false));
+
+        // Track change: new GL texture id or recycled GL id with new generation.
+        let mut next_id = key;
+        next_id.artwork_texture_id = 43;
+        assert!(!tracker.can_skip(3, &next_id, &[], false));
+        let mut recycled_id = key;
+        recycled_id.artwork_generation = 8;
+        assert!(!tracker.can_skip(3, &recycled_id, &[], false));
+
+        // Layout Flip change.
+        let mut flipped = key;
+        flipped.mirrored = true;
+        assert!(!tracker.can_skip(3, &flipped, &[], false));
+
+        // Once 3 frames of the new shifted state render, triple-buffered skip resumes.
+        for _ in 0..3 {
+            assert!(!tracker.can_skip(3, &shifted, &[], false));
+            tracker.record_clean(&shifted);
+        }
+        assert!(tracker.can_skip(3, &shifted, &[], false));
+    }
+
+    #[test]
+    fn buffer_age_handles_sprite_overlap_and_unclean_intervening_frames() {
+        let mut tracker = Tracker::new();
+        let key = base_key();
+        for _ in 0..3 {
+            tracker.record_clean(&key);
+        }
+        let full_clip = Rect::new(0.0, 0.0, 3840.0, 2160.0);
+
+        // Disjoint sprite in the metadata rail permits skip.
+        let rail_bounds = Rect::new(2200.0, 400.0, 900.0, 80.0);
+        assert!(tracker.can_skip(
+            3,
+            &key,
+            &[make_sprite(rail_bounds, full_clip, 1.0, 0.0)],
+            false,
+        ));
+
+        // Transparent or clipped-out sprite overlapping innerRect does not block skip.
+        let invisible = make_sprite(Rect::new(500.0, 500.0, 100.0, 100.0), full_clip, 0.0, 0.0);
+        let clipped_out = make_sprite(
+            Rect::new(500.0, 500.0, 100.0, 100.0),
+            Rect::new(2200.0, 0.0, 400.0, 400.0),
+            1.0,
+            0.0,
+        );
+        assert!(tracker.can_skip(3, &key, &[invisible, clipped_out], false));
+
+        // Overlapping axis-aligned sprite blocks skip.
+        let overlapping = make_sprite(Rect::new(1900.0, 500.0, 200.0, 40.0), full_clip, 0.8, 0.0);
+        assert!(!tracker.can_skip(
+            3,
+            &key,
+            &[make_sprite(rail_bounds, full_clip, 1.0, 0.0), overlapping],
+            false,
+        ));
+
+        // Overlapping rotated sprite near innerRect corner blocks skip.
+        let rotated = make_sprite(Rect::new(2015.0, 500.0, 40.0, 40.0), full_clip, 1.0, 0.78);
+        assert!(!tracker.can_skip(3, &key, &[rotated], false));
+
+        // An unclean frame on buffer B leaves buffer A (age=3) valid on next cycle,
+        // while buffer B itself cannot skip when it returns at age=3.
+        tracker.record_unclean();
+        assert!(tracker.can_skip(3, &key, &[], false));
+        tracker.record_clean(&key);
+        assert!(tracker.can_skip(3, &key, &[], false));
+        tracker.record_clean(&key);
+        // Now the unclean frame is exactly 3 frames ago -> cannot skip!
+        assert!(!tracker.can_skip(3, &key, &[], false));
     }
 }

@@ -1,7 +1,7 @@
 # Development
 
 RoonScape runs on Linux with glibc 2.43 or newer, GTK 4.22 or newer, Qt 6.10 or
-newer with the Quick and OpenGL modules, libjpeg, and OpenGL 3.3 support.
+newer with the Gui and OpenGL modules, libjpeg, and OpenGL 3.3 support.
 
 Source development also requires Node.js and npm, Rust and Cargo, `pkg-config`,
 `qmake6`, a C++17 compiler, and development packages for GTK, Qt, libjpeg, XCB,

@@ -25,6 +25,7 @@ impl DisplayedState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn frame_at(
         &mut self,
         incoming: &PresentationState,
@@ -32,7 +33,18 @@ impl DisplayedState {
         animations_enabled: bool,
         prepare_assets: impl FnOnce(&Presentation) -> (bool, bool),
     ) -> Result<DisplayedFrame, PresentationError> {
-        let mut frame = incoming.frame_at_with_animations(now, animations_enabled)?;
+        let frame = incoming.frame_at_with_animations(now, animations_enabled)?;
+        self.frame_at_prepared(incoming, frame, now, animations_enabled, prepare_assets)
+    }
+
+    pub(crate) fn frame_at_prepared(
+        &mut self,
+        incoming: &PresentationState,
+        mut frame: PresentationFrame,
+        now: Duration,
+        animations_enabled: bool,
+        prepare_assets: impl FnOnce(&Presentation) -> (bool, bool),
+    ) -> Result<DisplayedFrame, PresentationError> {
         let (assets_ready, timing_ready) = prepare_assets(&frame.presentation);
         let display_incoming = assets_ready
             || (incoming.now_playing_generation() == self.state.now_playing_generation()
@@ -48,11 +60,21 @@ impl DisplayedState {
                 self.state = incoming.clone();
             }
             if assets_ready || timing_ready {
-                self.timing = incoming.clone();
+                if incoming.revision() != self.timing.revision()
+                    || incoming.now_playing_generation() != self.timing.now_playing_generation()
+                {
+                    self.timing = incoming.clone();
+                }
             } else {
                 self.timing.synchronize_playback(incoming, now);
             }
-            if assets_ready {
+            if assets_ready
+                && self
+                    .artwork
+                    .as_ref()
+                    .map(|(path, rev)| (path.as_str(), *rev))
+                    != artwork_ref(&frame.presentation)
+            {
                 self.artwork = artwork(&frame.presentation);
             }
         } else {
@@ -85,14 +107,18 @@ impl DisplayedState {
     }
 }
 
-fn artwork(presentation: &Presentation) -> Option<(String, Option<u64>)> {
+fn artwork_ref(presentation: &Presentation) -> Option<(&str, Option<u64>)> {
     match presentation {
         Presentation::NowPlaying(presentation) => presentation
             .artwork_path
-            .as_ref()
-            .map(|path| (path.clone(), presentation.artwork_revision)),
+            .as_deref()
+            .map(|path| (path, presentation.artwork_revision)),
         Presentation::StatusScreen(_) => None,
     }
+}
+
+fn artwork(presentation: &Presentation) -> Option<(String, Option<u64>)> {
+    artwork_ref(presentation).map(|(path, revision)| (path.to_owned(), revision))
 }
 
 #[cfg(test)]

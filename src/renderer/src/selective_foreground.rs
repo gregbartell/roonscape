@@ -1,10 +1,11 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use roonscape_renderer::{
     Presentation, PresentationPalette, StatusIndicator, StatusIndicatorEmphasis,
 };
 
-use crate::qt_window::{Color, Field, Rect, Scene, Sprite};
+use crate::qt_window::{Color, Field, Rect, Scene, Sprite, Texture};
 
 use super::{PHASE, phase};
 
@@ -14,6 +15,24 @@ enum FieldValue {
     Status(StatusIndicator),
     Furniture,
     Absent,
+}
+
+impl FieldValue {
+    fn matches(&self, field: Field, presentation: &Presentation) -> bool {
+        let Presentation::NowPlaying(value) = presentation else {
+            return matches!(self, Self::Absent);
+        };
+        match (field, self) {
+            (Field::Title, Self::Text(text)) => *text == value.title,
+            (Field::Artist, Self::Text(text)) => *text == value.artist,
+            (Field::Album, Self::Text(text)) => *text == value.album,
+            (Field::Status, Self::Status(status)) => *status == value.status,
+            (Field::Output, Self::Text(Some(text))) => *text == value.tracked_output,
+            (Field::Zone, Self::Text(Some(text))) => *text == value.tracked_zone,
+            (Field::OutputLabel | Field::ZoneLabel | Field::Separator, Self::Furniture) => true,
+            _ => false,
+        }
+    }
 }
 
 impl Field {
@@ -91,16 +110,20 @@ impl<'window> SelectiveForeground<'window> {
     /// Receives actual incoming values even while their graphics are preparing.
     pub fn request(&mut self, presentation: &Presentation, now: Duration, animated: bool) {
         for state in &mut self.fields {
-            let target = state.field.value(presentation);
             if !animated {
-                state.displayed = target.clone();
-                state.target = target;
+                if !state.target.matches(state.field, presentation)
+                    || !state.displayed.matches(state.field, presentation)
+                {
+                    let target = state.field.value(presentation);
+                    state.displayed.clone_from(&target);
+                    state.target = target;
+                }
                 state.departure = None;
                 state.reveal = None;
                 state.movement = None;
                 state.opacity = 1.0;
-            } else if state.target != target {
-                state.target = target;
+            } else if !state.target.matches(state.field, presentation) {
+                state.target = state.field.value(presentation);
                 if state.target == state.displayed {
                     state.departure = None;
                     state.reveal = Some((now, state.opacity));
@@ -116,7 +139,8 @@ impl<'window> SelectiveForeground<'window> {
         // A prepared destination uses one reveal clock for all changed fields.
         if self.fields.iter().any(|state| {
             state.departure.is_some_and(|(start, _)| {
-                now.saturating_sub(start) < PHASE || state.field.value(presentation) != state.target
+                now.saturating_sub(start) < PHASE
+                    || !state.target.matches(state.field, presentation)
             })
         }) {
             return;
@@ -125,7 +149,7 @@ impl<'window> SelectiveForeground<'window> {
             if state
                 .departure
                 .is_some_and(|(start, _)| now.saturating_sub(start) >= PHASE)
-                && state.field.value(presentation) == state.target
+                && state.target.matches(state.field, presentation)
             {
                 state.displayed.clone_from(&state.target);
                 state.departure = None;
@@ -193,6 +217,58 @@ impl<'window> SelectiveForeground<'window> {
         palette: PresentationPalette,
     ) {
         self.reveal_prepared(presentation, now);
+        if self.fields.iter().all(|state| {
+            state.departure.is_none()
+                && state.reveal.is_none()
+                && state.movement.is_none()
+                && state.reflow == Reflow::None
+                && state.opacity == 1.0
+                && state.displayed.matches(state.field, presentation)
+        }) {
+            // Steady-state fast path: recolor field sprites in place and only
+            // refresh retained source snapshots when a field's sprites change.
+            let mut counts = [0usize; 9];
+            let mut dirty = [false; 9];
+            for sprite in &mut scene.sprites {
+                let Some(field) = sprite.field else {
+                    continue;
+                };
+                let idx = field_index(field);
+                let state = &self.fields[idx];
+                let rgb = field_rgb(field, &state.displayed, palette);
+                sprite.geometry.color = Color::new(rgb, sprite.geometry.color.alpha);
+                let pos = counts[idx];
+                counts[idx] += 1;
+                if !dirty[idx]
+                    && state
+                        .visible
+                        .get(pos)
+                        .is_none_or(|prev| !sprite_snapshot_matches(prev, sprite))
+                {
+                    dirty[idx] = true;
+                }
+            }
+            for (idx, state) in self.fields.iter_mut().enumerate() {
+                if counts[idx] != state.visible.len() {
+                    dirty[idx] = true;
+                }
+                if dirty[idx] {
+                    state.visible.clear();
+                }
+            }
+            if dirty.iter().any(|&d| d) {
+                for sprite in &scene.sprites {
+                    let Some(field) = sprite.field else {
+                        continue;
+                    };
+                    let idx = field_index(field);
+                    if dirty[idx] {
+                        self.fields[idx].visible.push(sprite.clone());
+                    }
+                }
+            }
+            return;
+        }
         let departing = self.fields.iter().any(|state| state.departure.is_some());
         for state in &mut self.fields {
             let mut incoming = Vec::new();
@@ -215,7 +291,7 @@ impl<'window> SelectiveForeground<'window> {
                 }
             }
             let holding = state.departure.is_some()
-                || state.field.value(presentation) != state.displayed
+                || !state.displayed.matches(state.field, presentation)
                 || (departing && state.reflow == Reflow::Retained);
             if holding {
                 // Retain the shaped source with its intrinsic alpha. Colors
@@ -251,24 +327,11 @@ impl<'window> SelectiveForeground<'window> {
                     state.movement = None;
                 }
             }
-            let rgb = match state.field {
-                Field::Title => palette.primary_text,
-                Field::Artist | Field::Album => palette.secondary_text,
-                Field::Output | Field::Zone => palette.identity_name_text(),
-                Field::OutputLabel | Field::ZoneLabel | Field::Separator => palette.muted_text,
-                Field::Status => match &state.displayed {
-                    FieldValue::Status(status)
-                        if status.emphasis == StatusIndicatorEmphasis::MutedAccent =>
-                    {
-                        palette.status_muted_accent
-                    }
-                    _ => palette.accent,
-                },
-            };
+            let rgb = field_rgb(state.field, &state.displayed, palette);
             for sprite in &mut incoming {
                 sprite.geometry.color = Color::new(rgb, sprite.geometry.color.alpha);
             }
-            state.visible = incoming.clone();
+            state.visible.clone_from(&incoming);
             for sprite in &mut incoming {
                 sprite.geometry.color.alpha *= state.opacity;
             }
@@ -281,6 +344,53 @@ impl<'window> SelectiveForeground<'window> {
             state.departure.is_some() || state.reveal.is_some() || state.movement.is_some()
         })
     }
+}
+
+fn field_index(field: Field) -> usize {
+    match field {
+        Field::Title => 0,
+        Field::Artist => 1,
+        Field::Album => 2,
+        Field::Status => 3,
+        Field::OutputLabel => 4,
+        Field::Output => 5,
+        Field::ZoneLabel => 6,
+        Field::Zone => 7,
+        Field::Separator => 8,
+    }
+}
+
+fn field_rgb(
+    field: Field,
+    displayed: &FieldValue,
+    palette: PresentationPalette,
+) -> roonscape_renderer::Rgb {
+    match field {
+        Field::Title => palette.primary_text,
+        Field::Artist | Field::Album => palette.secondary_text,
+        Field::Output | Field::Zone => palette.identity_name_text(),
+        Field::OutputLabel | Field::ZoneLabel | Field::Separator => palette.muted_text,
+        Field::Status => match displayed {
+            FieldValue::Status(status)
+                if status.emphasis == StatusIndicatorEmphasis::MutedAccent =>
+            {
+                palette.status_muted_accent
+            }
+            _ => palette.accent,
+        },
+    }
+}
+
+fn sprite_snapshot_matches(a: &Sprite<'_>, b: &Sprite<'_>) -> bool {
+    a.geometry == b.geometry
+        && a.texture.as_ref().map(Texture::identity) == b.texture.as_ref().map(Texture::identity)
+        && a.foreground.as_ref().map(Texture::identity)
+            == b.foreground.as_ref().map(Texture::identity)
+        && match (&a.tiles, &b.tiles) {
+            (None, None) => true,
+            (Some(ta), Some(tb)) => Arc::ptr_eq(ta, tb),
+            _ => false,
+        }
 }
 
 fn mix_rect(a: Rect, b: Rect, amount: f32) -> Rect {

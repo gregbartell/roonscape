@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::presentation::{LayoutFlip, NowPlayingPresentation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -623,15 +625,24 @@ impl NowPlayingLayout {
         }
     }
 
+    pub fn ordinary_artwork_reservation_px(viewport: Viewport) -> Range<u32> {
+        let left = outer_gutter(viewport);
+        left..left + ordinary_artwork_size(viewport)
+    }
+
+    pub fn lyrics_rail_transition_px(viewport: Viewport) -> Range<u32> {
+        let artwork_edge = outer_gutter(viewport) + lyric_artwork_size(viewport);
+        artwork_edge..artwork_edge + column_gap(viewport)
+    }
+
     pub fn for_viewport(viewport: Viewport) -> Self {
-        let outer_gutter_px = scaled(viewport.width_px, 0.0425, 32, 160);
-        let column_gap_px = scaled(viewport.width_px, 0.042, 40, 192);
+        let outer_gutter_px = outer_gutter(viewport);
+        let column_gap_px = column_gap(viewport);
         let content_width_px = viewport
             .width_px
             .saturating_sub(outer_gutter_px.saturating_mul(2))
             .saturating_sub(column_gap_px);
-        let artwork_field_size_px = rounded_fraction(viewport.height_px, 84, 100)
-            .min(rounded_fraction(viewport.width_px, 56, 100));
+        let artwork_field_size_px = ordinary_artwork_size(viewport);
         let artwork_column_width_px = artwork_field_size_px;
         let utility_width_px = content_width_px - artwork_column_width_px;
         let information = NowPlayingInformationLayout {
@@ -853,6 +864,18 @@ fn scaled(axis_px: u32, ratio: f64, minimum_px: u32, maximum_px: u32) -> u32 {
     ((axis_px as f64) * ratio)
         .round()
         .clamp(minimum_px as f64, maximum_px as f64) as u32
+}
+
+fn outer_gutter(viewport: Viewport) -> u32 {
+    scaled(viewport.width_px, 0.0425, 32, 160)
+}
+
+fn column_gap(viewport: Viewport) -> u32 {
+    scaled(viewport.width_px, 0.042, 40, 192)
+}
+
+fn ordinary_artwork_size(viewport: Viewport) -> u32 {
+    rounded_fraction(viewport.height_px, 84, 100).min(rounded_fraction(viewport.width_px, 56, 100))
 }
 
 fn lyric_artwork_size(viewport: Viewport) -> u32 {
