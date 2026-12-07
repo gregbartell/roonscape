@@ -218,7 +218,10 @@ fn currents_graphic<'a>(
     )
 }
 
-fn currents_layouts_at(viewport: Viewport, flip: LayoutFlip) -> (NowPlayingLayout, NowPlayingLayout) {
+fn currents_layouts_at(
+    viewport: Viewport,
+    flip: LayoutFlip,
+) -> (NowPlayingLayout, NowPlayingLayout) {
     let snapshot = parse_snapshot(include_str!("../../shared/fixtures/playing.json")).unwrap();
     let Presentation::NowPlaying(mut presentation) = presentation_from_snapshot(&snapshot).unwrap()
     else {
@@ -361,12 +364,8 @@ fn add_pigment_currents_cases<'a>(
         frame.geometry.artwork_bounds = bounds;
         frame.geometry.border = Color::new(vivid_palette.primary_text, 0.25);
         frame.geometry.border_width = 2.0;
-        frame.geometry.plate_bounds = Rect::new(
-            bounds.x + 12.0,
-            bounds.y + 8.0,
-            bounds.width,
-            bounds.height,
-        );
+        frame.geometry.plate_bounds =
+            Rect::new(bounds.x + 12.0, bounds.y + 8.0, bounds.width, bounds.height);
         frame.geometry.plate = Color::new(vivid_palette.accent, 1.0);
         frame.geometry.quiet = Color::new(vivid_palette.artwork_field, 1.0);
         frame.geometry.muted = Color::new(vivid_palette.muted_text, 1.0);
@@ -456,11 +455,7 @@ fn add_pigment_currents_cases<'a>(
     let mono_dark_cover = quadrant_cover([[24, 24, 24]; 4]);
     let (mono_dark_palette, mono_dark) =
         PigmentCurrents::prepare(&mono_dark_cover, dark_only).unwrap();
-    let capture_at = |cases: &mut VecDeque<GradientCase<'a>>,
-                      viewport,
-                      name,
-                      graphics,
-                      sprites| {
+    let capture_at = |cases: &mut VecDeque<GradientCase<'a>>, viewport, name, graphics, sprites| {
         cases.push_back(GradientCase {
             scene: Scene { graphics, sprites },
             expected: ExpectedPixels::Capture(name),
@@ -472,7 +467,8 @@ fn add_pigment_currents_cases<'a>(
     let odd_lookup = NowPlayingGradientLookup::new(bright_palette, odd);
     let odd_gradient = uploader.lookup(&odd_lookup.colors).unwrap();
     let odd_bright = |millis| {
-        let mut frame = currents_graphic_at(odd, &bright, bright_palette, balanced, left, millis, 1.0);
+        let mut frame =
+            currents_graphic_at(odd, &bright, bright_palette, balanced, left, millis, 1.0);
         frame.gradient = Some(odd_gradient.clone());
         frame.noise = Some(noise.clone());
         frame.geometry.origin = odd_lookup.origin;
@@ -523,8 +519,7 @@ fn add_pigment_currents_cases<'a>(
     for i in 0..multi_batch_sources.len() {
         for j in (i + 1)..multi_batch_sources.len() {
             assert_ne!(
-                multi_batch_sources[i].pigment_currents,
-                multi_batch_sources[j].pigment_currents,
+                multi_batch_sources[i].pigment_currents, multi_batch_sources[j].pigment_currents,
                 "multi-batch regression slots {i} and {j} must not deduplicate"
             );
         }
@@ -550,13 +545,25 @@ fn add_pigment_currents_cases<'a>(
     flip_left.geometry.weight = 0.31;
     let mut flip_right = odd_vivid_right.clone();
     flip_right.geometry.weight = 0.69;
-    capture_at(cases, odd, "up1291 flip blend", vec![flip_left, flip_right], vec![]);
+    capture_at(
+        cases,
+        odd,
+        "up1291 flip blend",
+        vec![flip_left, flip_right],
+        vec![],
+    );
 
     let mut same_a = odd_vivid_left.clone();
     same_a.geometry.weight = 0.5;
     let mut same_b = odd_vivid_left.clone();
     same_b.geometry.weight = 0.5;
-    capture_at(cases, odd, "up1291 same blend", vec![same_a, same_b], vec![]);
+    capture_at(
+        cases,
+        odd,
+        "up1291 same blend",
+        vec![same_a, same_b],
+        vec![],
+    );
 
     // Static <-> animated toggle at 1291x733.
     capture_at(cases, odd, "up1291 static", vec![odd_static], vec![]);
@@ -572,12 +579,8 @@ fn add_pigment_currents_cases<'a>(
             frame.geometry.artwork_bounds = bounds;
             frame.geometry.border = Color::new(vivid_palette.primary_text, 0.2);
             frame.geometry.border_width = 2.0;
-            frame.geometry.plate_bounds = Rect::new(
-                bounds.x + 12.0,
-                bounds.y + 8.0,
-                bounds.width,
-                bounds.height,
-            );
+            frame.geometry.plate_bounds =
+                Rect::new(bounds.x + 12.0, bounds.y + 8.0, bounds.width, bounds.height);
             frame.geometry.plate = Color::new(vivid_palette.accent, 1.0);
             frame.geometry.shadow_radius = 20.0;
             frame.geometry.shadow_y = 6.0;
@@ -620,12 +623,8 @@ fn add_pigment_currents_cases<'a>(
         frame.geometry.artwork_bounds = bounds;
         frame.geometry.border = Color::new(vivid_palette.primary_text, 0.16);
         frame.geometry.border_width = 2.0;
-        frame.geometry.plate_bounds = Rect::new(
-            bounds.x + 12.0,
-            bounds.y + 8.0,
-            bounds.width,
-            bounds.height,
-        );
+        frame.geometry.plate_bounds =
+            Rect::new(bounds.x + 12.0, bounds.y + 8.0, bounds.width, bounds.height);
         frame.geometry.plate = Color::new(vivid_palette.accent, 1.0);
         frame.geometry.shadow_radius = 28.0;
         frame.geometry.shadow_y = 6.0;
@@ -674,17 +673,9 @@ fn add_pigment_currents_cases<'a>(
         210, 90, 60, 210, 90, 60, 210, 90, 60, 210, 90, 60, // row 0 (stride 12)
         45, 175, 220, 45, 175, 220, 45, 175, 220, 45, 175, 220, // row 1 (stride 12)
     ];
-    gdk_pixbuf::Pixbuf::from_mut_slice(
-        sym_pixels,
-        gdk_pixbuf::Colorspace::Rgb,
-        false,
-        8,
-        4,
-        2,
-        12,
-    )
-    .savev(&sym_path, "png", &[])
-    .unwrap();
+    gdk_pixbuf::Pixbuf::from_mut_slice(sym_pixels, gdk_pixbuf::Colorspace::Rgb, false, 8, 4, 2, 12)
+        .savev(&sym_path, "png", &[])
+        .unwrap();
     let sym_decoded = qt_window::DecodedImage::open(&sym_path)
         .unwrap()
         .palette_image()
@@ -725,12 +716,53 @@ fn add_pigment_currents_cases<'a>(
     // pixel-shift offsets, dimmed weight, partial artwork_opacity, static & animated.
     let odd_w_f = odd.width_px as f32;
     for (flip, animated, bounds, weight, art_opacity) in [
-        (left, true, Rect::new(160.25 + 18.0, 150.5 - 12.0, 320.75, 320.125), 1.0_f32, 1.0_f32),
-        (right, true, Rect::new(odd_w_f - 160.25 - 320.75 - 18.0, 150.5 + 12.0, 320.75, 320.125), 1.0, 1.0),
-        (left, true, Rect::new(160.25 - 18.0, 150.5 + 12.0, 320.75, 320.125), 0.35, 1.0),
-        (left, true, Rect::new(160.25, 150.5, 320.75, 320.125), 1.0, 0.6),
-        (left, false, Rect::new(160.25 + 18.0, 150.5 - 12.0, 320.75, 320.125), 1.0, 1.0),
-        (left, false, Rect::new(160.25 - 18.0, 150.5 + 12.0, 320.75, 320.125), 0.35, 1.0),
+        (
+            left,
+            true,
+            Rect::new(160.25 + 18.0, 150.5 - 12.0, 320.75, 320.125),
+            1.0_f32,
+            1.0_f32,
+        ),
+        (
+            right,
+            true,
+            Rect::new(
+                odd_w_f - 160.25 - 320.75 - 18.0,
+                150.5 + 12.0,
+                320.75,
+                320.125,
+            ),
+            1.0,
+            1.0,
+        ),
+        (
+            left,
+            true,
+            Rect::new(160.25 - 18.0, 150.5 + 12.0, 320.75, 320.125),
+            0.35,
+            1.0,
+        ),
+        (
+            left,
+            true,
+            Rect::new(160.25, 150.5, 320.75, 320.125),
+            1.0,
+            0.6,
+        ),
+        (
+            left,
+            false,
+            Rect::new(160.25 + 18.0, 150.5 - 12.0, 320.75, 320.125),
+            1.0,
+            1.0,
+        ),
+        (
+            left,
+            false,
+            Rect::new(160.25 - 18.0, 150.5 + 12.0, 320.75, 320.125),
+            0.35,
+            1.0,
+        ),
     ] {
         let plate = Rect::new(bounds.x + 12.0, bounds.y + 8.0, bounds.width, bounds.height);
         let single_rgba = ring_scene(
@@ -836,8 +868,12 @@ fn add_pigment_currents_cases<'a>(
                           weight: f32,
                           artwork_opacity: f32| {
         let mut frame = match currents_kind {
-            Some(true) => currents_graphic_at(viewport, &bright, bright_palette, balanced, flip, 0, 1.0),
-            Some(false) => currents_graphic_at(viewport, &vivid, vivid_palette, balanced, flip, 5000, 1.0),
+            Some(true) => {
+                currents_graphic_at(viewport, &bright, bright_palette, balanced, flip, 0, 1.0)
+            }
+            Some(false) => {
+                currents_graphic_at(viewport, &vivid, vivid_palette, balanced, flip, 5000, 1.0)
+            }
             None => {
                 let mut g = Graphic {
                     geometry: GraphicGeometry {
@@ -877,49 +913,207 @@ fn add_pigment_currents_cases<'a>(
     for (vp, grad_tex) in [(odd, &odd_gradient), (hd, &hd_gradient)] {
         let vp_w = vp.width_px as f32;
         let left_bounds = Rect::new(160.25, 150.5, 320.75, 320.125);
-        let left_plate = Rect::new(left_bounds.x + 12.0, left_bounds.y + 8.0, left_bounds.width, left_bounds.height);
+        let left_plate = Rect::new(
+            left_bounds.x + 12.0,
+            left_bounds.y + 8.0,
+            left_bounds.width,
+            left_bounds.height,
+        );
         let right_bounds = Rect::new(vp_w - 160.25 - 320.75, 150.5, 320.75, 320.125);
-        let right_plate = Rect::new(right_bounds.x + 12.0, right_bounds.y + 8.0, right_bounds.width, right_bounds.height);
+        let right_plate = Rect::new(
+            right_bounds.x + 12.0,
+            right_bounds.y + 8.0,
+            right_bounds.width,
+            right_bounds.height,
+        );
         let compact_bounds = Rect::new(190.5, 180.25, 250.5, 250.5);
-        let compact_plate = Rect::new(compact_bounds.x + 10.0, compact_bounds.y + 6.0, compact_bounds.width, compact_bounds.height);
+        let compact_plate = Rect::new(
+            compact_bounds.x + 10.0,
+            compact_bounds.y + 6.0,
+            compact_bounds.width,
+            compact_bounds.height,
+        );
         let left_steps = NowPlayingGradientLookup::position_steps(vp, left);
         let right_steps = NowPlayingGradientLookup::position_steps(vp, right);
 
         // 1. Same-geometry 2-slot animated crossfade: opaque RGB (ArtworkLeft & ArtworkRight).
-        for (flip, b, p) in [(left, left_bounds, left_plate), (right, right_bounds, right_plate)] {
-            let s0 = make_pair_slot(vp, flip, Some(true), None, Some(opaque_artwork.clone()), b, p, 0.37, 1.0);
-            let s1 = make_pair_slot(vp, flip, Some(false), None, Some(sym_opaque.clone()), b, p, 0.63, 1.0);
+        for (flip, b, p) in [
+            (left, left_bounds, left_plate),
+            (right, right_bounds, right_plate),
+        ] {
+            let s0 = make_pair_slot(
+                vp,
+                flip,
+                Some(true),
+                None,
+                Some(opaque_artwork.clone()),
+                b,
+                p,
+                0.37,
+                1.0,
+            );
+            let s1 = make_pair_slot(
+                vp,
+                flip,
+                Some(false),
+                None,
+                Some(sym_opaque.clone()),
+                b,
+                p,
+                0.63,
+                1.0,
+            );
             push_pair_parity(cases, vp, s0, s1);
         }
         // 2. Same-geometry 2-slot animated crossfade: RGBA artwork (no inner box).
-        let s0_rgba = make_pair_slot(vp, left, Some(true), None, Some(rgba_artwork.clone()), left_bounds, left_plate, 0.41, 1.0);
-        let s1_rgba = make_pair_slot(vp, left, Some(false), None, Some(opaque_artwork.clone()), left_bounds, left_plate, 0.59, 1.0);
+        let s0_rgba = make_pair_slot(
+            vp,
+            left,
+            Some(true),
+            None,
+            Some(rgba_artwork.clone()),
+            left_bounds,
+            left_plate,
+            0.41,
+            1.0,
+        );
+        let s1_rgba = make_pair_slot(
+            vp,
+            left,
+            Some(false),
+            None,
+            Some(opaque_artwork.clone()),
+            left_bounds,
+            left_plate,
+            0.59,
+            1.0,
+        );
         push_pair_parity(cases, vp, s0_rgba, s1_rgba);
 
         // 3. Layout Flip reveal: slot 0 cleared artwork (ArtworkLeft) + slot 1 opaque RGB (ArtworkRight).
-        let mut flip_s0 = make_pair_slot(vp, left, Some(true), None, Some(opaque_artwork.clone()), left_bounds, left_plate, 0.43, 1.0);
+        let mut flip_s0 = make_pair_slot(
+            vp,
+            left,
+            Some(true),
+            None,
+            Some(opaque_artwork.clone()),
+            left_bounds,
+            left_plate,
+            0.43,
+            1.0,
+        );
         flip_s0.clear_artwork();
-        let flip_s1 = make_pair_slot(vp, right, Some(false), None, Some(opaque_artwork.clone()), right_bounds, right_plate, 0.57, 1.0);
+        let flip_s1 = make_pair_slot(
+            vp,
+            right,
+            Some(false),
+            None,
+            Some(opaque_artwork.clone()),
+            right_bounds,
+            right_plate,
+            0.57,
+            1.0,
+        );
         push_pair_parity(cases, vp, flip_s0, flip_s1);
 
         // 4. Mismatched overlapping geometry (e.g. Lyrics Layout + track change).
-        let mis_s0 = make_pair_slot(vp, left, Some(true), None, Some(opaque_artwork.clone()), left_bounds, left_plate, 0.45, 1.0);
-        let mis_s1 = make_pair_slot(vp, left, Some(false), None, Some(sym_opaque.clone()), compact_bounds, compact_plate, 0.55, 1.0);
+        let mis_s0 = make_pair_slot(
+            vp,
+            left,
+            Some(true),
+            None,
+            Some(opaque_artwork.clone()),
+            left_bounds,
+            left_plate,
+            0.45,
+            1.0,
+        );
+        let mis_s1 = make_pair_slot(
+            vp,
+            left,
+            Some(false),
+            None,
+            Some(sym_opaque.clone()),
+            compact_bounds,
+            compact_plate,
+            0.55,
+            1.0,
+        );
         push_pair_parity(cases, vp, mis_s0, mis_s1);
 
         // 5. Mixed static + animated 2-slot (both same-geometry opaque art & no-art reveal).
-        let mix_s0 = make_pair_slot(vp, left, None, Some((grad_tex, left_steps)), Some(opaque_artwork.clone()), left_bounds, left_plate, 0.37, 1.0);
-        let mix_s1 = make_pair_slot(vp, left, Some(false), None, Some(sym_opaque.clone()), left_bounds, left_plate, 0.63, 1.0);
+        let mix_s0 = make_pair_slot(
+            vp,
+            left,
+            None,
+            Some((grad_tex, left_steps)),
+            Some(opaque_artwork.clone()),
+            left_bounds,
+            left_plate,
+            0.37,
+            1.0,
+        );
+        let mix_s1 = make_pair_slot(
+            vp,
+            left,
+            Some(false),
+            None,
+            Some(sym_opaque.clone()),
+            left_bounds,
+            left_plate,
+            0.63,
+            1.0,
+        );
         push_pair_parity(cases, vp, mix_s0, mix_s1);
 
-        let mut mix_noart_s0 = make_pair_slot(vp, right, None, Some((grad_tex, right_steps)), None, Rect::default(), Rect::default(), 0.35, 0.0);
+        let mut mix_noart_s0 = make_pair_slot(
+            vp,
+            right,
+            None,
+            Some((grad_tex, right_steps)),
+            None,
+            Rect::default(),
+            Rect::default(),
+            0.35,
+            0.0,
+        );
         mix_noart_s0.clear_artwork();
-        let mix_noart_s1 = make_pair_slot(vp, right, Some(false), None, Some(opaque_artwork.clone()), right_bounds, right_plate, 0.65, 1.0);
+        let mix_noart_s1 = make_pair_slot(
+            vp,
+            right,
+            Some(false),
+            None,
+            Some(opaque_artwork.clone()),
+            right_bounds,
+            right_plate,
+            0.65,
+            1.0,
+        );
         push_pair_parity(cases, vp, mix_noart_s0, mix_noart_s1);
 
         // 6. Static + static 2-slot crossfade.
-        let stat_s0 = make_pair_slot(vp, left, None, Some((grad_tex, left_steps)), Some(opaque_artwork.clone()), left_bounds, left_plate, 0.48, 1.0);
-        let stat_s1 = make_pair_slot(vp, right, None, Some((grad_tex, right_steps)), Some(sym_opaque.clone()), right_bounds, right_plate, 0.52, 1.0);
+        let stat_s0 = make_pair_slot(
+            vp,
+            left,
+            None,
+            Some((grad_tex, left_steps)),
+            Some(opaque_artwork.clone()),
+            left_bounds,
+            left_plate,
+            0.48,
+            1.0,
+        );
+        let stat_s1 = make_pair_slot(
+            vp,
+            right,
+            None,
+            Some((grad_tex, right_steps)),
+            Some(sym_opaque.clone()),
+            right_bounds,
+            right_plate,
+            0.52,
+            1.0,
+        );
         push_pair_parity(cases, vp, stat_s0, stat_s1);
     }
 
@@ -978,9 +1172,32 @@ fn add_pigment_currents_cases<'a>(
 
     // Upscaled 1920x1080 captures (also exercises viewport resize invalidation).
     let hd_bounds = Rect::new(220.25, 180.5, 520.75, 520.25);
-    let hd_plate = Rect::new(hd_bounds.x + 16.0, hd_bounds.y + 10.0, hd_bounds.width, hd_bounds.height);
-    let hd_half = ring_scene(hd, left, true, opaque_artwork.clone(), hd_bounds, hd_plate, 0.5, 1.0);
-    let hd_single = ring_scene(hd, left, true, opaque_artwork.clone(), hd_bounds, hd_plate, 1.0, 1.0);
+    let hd_plate = Rect::new(
+        hd_bounds.x + 16.0,
+        hd_bounds.y + 10.0,
+        hd_bounds.width,
+        hd_bounds.height,
+    );
+    let hd_half = ring_scene(
+        hd,
+        left,
+        true,
+        opaque_artwork.clone(),
+        hd_bounds,
+        hd_plate,
+        0.5,
+        1.0,
+    );
+    let hd_single = ring_scene(
+        hd,
+        left,
+        true,
+        opaque_artwork.clone(),
+        hd_bounds,
+        hd_plate,
+        1.0,
+        1.0,
+    );
     cases.push_back(GradientCase {
         scene: Scene {
             graphics: vec![hd_half.clone(), hd_half.clone(), Graphic::default()],
@@ -1009,27 +1226,57 @@ fn add_pigment_currents_cases<'a>(
         cases,
         hd,
         "up1080 oled",
-        vec![currents_graphic_at(hd, &dark, dark_palette, dark_only, left, 0, 1.0)],
+        vec![currents_graphic_at(
+            hd,
+            &dark,
+            dark_palette,
+            dark_only,
+            left,
+            0,
+            1.0,
+        )],
         vec![],
     );
     capture_at(
         cases,
         hd,
         "up1080 vivid left",
-        vec![currents_graphic_at(hd, &vivid, vivid_palette, balanced, left, 0, 1.0)],
+        vec![currents_graphic_at(
+            hd,
+            &vivid,
+            vivid_palette,
+            balanced,
+            left,
+            0,
+            1.0,
+        )],
         vec![],
     );
     capture_at(
         cases,
         hd,
         "up1080 vivid right",
-        vec![currents_graphic_at(hd, &vivid, vivid_palette, balanced, right, 0, 1.0)],
+        vec![currents_graphic_at(
+            hd,
+            &vivid,
+            vivid_palette,
+            balanced,
+            right,
+            0,
+            1.0,
+        )],
         vec![],
     );
 
     // Return to 1291x733 after resize and static toggle to confirm clean cache
     // invalidation and determinism.
-    capture_at(cases, odd, "up1291 start repeat", vec![odd_bright(0)], vec![]);
+    capture_at(
+        cases,
+        odd,
+        "up1291 start repeat",
+        vec![odd_bright(0)],
+        vec![],
+    );
 
     // Empty-graphics clear check: bright Pigment Currents frame immediately
     // followed by graphics: vec![] with a small sprite must leave every pixel
@@ -1038,12 +1285,25 @@ fn add_pigment_currents_cases<'a>(
         geometry: SpriteGeometry {
             bounds: Rect::new(40.0, 40.0, 60.0, 40.0),
             clip: Rect::viewport(odd),
-            color: Color::new(Rgb { red: 200, green: 120, blue: 80 }, 1.0),
+            color: Color::new(
+                Rgb {
+                    red: 200,
+                    green: 120,
+                    blue: 80,
+                },
+                1.0,
+            ),
             ..SpriteGeometry::default()
         },
         ..Sprite::default()
     };
-    capture_at(cases, odd, "up1291 empty after bright", vec![], vec![empty_sprite]);
+    capture_at(
+        cases,
+        odd,
+        "up1291 empty after bright",
+        vec![],
+        vec![empty_sprite],
+    );
 
     [bright_palette, vivid_palette]
 }
@@ -1354,10 +1614,7 @@ fn check_upscaled_pigment_currents(
                     if y + 1 < height {
                         let step = channel_step(&frame[i], &frame[i + width]);
                         max_neighbor_step = max_neighbor_step.max(step);
-                        assert!(
-                            step <= 5,
-                            "{label}: vertical step {step} > 5 at ({x}, {y})"
-                        );
+                        assert!(step <= 5, "{label}: vertical step {step} > 5 at ({x}, {y})");
                     }
                 }
             }
@@ -1493,9 +1750,9 @@ fn check_upscaled_pigment_currents(
     let vivid_right = pixels("up1291 vivid right");
     for (i, actual) in pixels("up1291 flip blend").iter().enumerate() {
         for c in 0..3 {
-            let expected =
-                (f32::from(vivid_left[i][c]) * 0.31 + f32::from(vivid_right[i][c]) * 0.69).round()
-                    as u8;
+            let expected = (f32::from(vivid_left[i][c]) * 0.31
+                + f32::from(vivid_right[i][c]) * 0.69)
+                .round() as u8;
             assert!(
                 actual[c].abs_diff(expected) <= 1,
                 "1291x733 flip blend mismatch at pixel {i} channel {c}: got {}, expected {expected}",
@@ -2245,8 +2502,13 @@ fn main() {
             viewport,
         });
     }
-    let [bright_palette, vivid_palette] =
-        add_pigment_currents_cases(&mut cases, uploader, &noise, &opaque_images[0], &rgba_images[0]);
+    let [bright_palette, vivid_palette] = add_pigment_currents_cases(
+        &mut cases,
+        uploader,
+        &noise,
+        &opaque_images[0],
+        &rgba_images[0],
+    );
     let case_count = cases.len();
     let mut check = GradientCheck {
         cases,

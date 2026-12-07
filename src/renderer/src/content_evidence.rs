@@ -156,8 +156,7 @@ impl Drawing {
             .graphics
             .iter()
             .filter_map(|graphic| {
-                let effective_weight =
-                    graphic.geometry.weight * graphic.geometry.artwork_opacity;
+                let effective_weight = graphic.geometry.weight * graphic.geometry.artwork_opacity;
                 graphic
                     .artwork
                     .as_ref()

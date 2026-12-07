@@ -373,11 +373,7 @@ impl LyricMotion {
         });
     }
 
-    fn sync_cue_motion(
-        &mut self,
-        lyrics: Option<&LyricPresentation>,
-        animations_enabled: bool,
-    ) {
+    fn sync_cue_motion(&mut self, lyrics: Option<&LyricPresentation>, animations_enabled: bool) {
         let Some(incoming) = lyrics.filter(|_| animations_enabled) else {
             self.cue_motion = None;
             return;
@@ -495,7 +491,8 @@ impl LyricMotion {
         if let Some(motion) = &self.cue_motion {
             self.cached_frame.cue_motion_active = true;
             let progress = motion.progress();
-            let same_motion = matches!(self.cached_source, CachedFrameSource::Motion { id } if id == motion.id);
+            let same_motion =
+                matches!(self.cached_source, CachedFrameSource::Motion { id } if id == motion.id);
             if same_motion && self.cached_frame.cues.len() == motion.merged.len() {
                 let mut has_visible = false;
                 for (cue, entry) in self.cached_frame.cues.iter_mut().zip(&motion.merged) {
@@ -717,8 +714,13 @@ fn apply_merged_cue(cue: &mut LyricCueFrame, entry: &MergedCue, progress: f64) {
     } else {
         1.0
     };
-    cue.color_weights =
-        std::array::from_fn(|index| mix(entry.from_color_weights[index], entry.to_color_weights[index], progress));
+    cue.color_weights = std::array::from_fn(|index| {
+        mix(
+            entry.from_color_weights[index],
+            entry.to_color_weights[index],
+            progress,
+        )
+    });
 }
 
 fn materialize_merged_cue(entry: &MergedCue, progress: f64) -> LyricCueFrame {

@@ -240,7 +240,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     }
     window.timer(50, 4);
     runtime.schedule_pixel_shift(&window, runtime.clock.elapsed());
-    let cap_artwork = runtime.configuration.behavior != PresentationBehavior::StaticFixture && !strict;
+    let cap_artwork =
+        runtime.configuration.behavior != PresentationBehavior::StaticFixture && !strict;
     let initial_viewport = runtime.viewport;
     std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
         let worker = scope.spawn(move || {

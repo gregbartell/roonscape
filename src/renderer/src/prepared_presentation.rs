@@ -544,19 +544,24 @@ impl<'window> PresentationPreparation<'window> {
     pub fn prepare_arriving_artwork(&mut self, artwork: ArtworkReference, repository: &Path) {
         let key = Some((artwork.path.as_str(), Some(artwork.revision)));
         let max_dim = self.max_artwork_dim;
-        if self.arriving_artwork.as_ref().is_some_and(|(previous, result)| {
-            *previous == artwork
-                && result.as_ref().is_ok_and(|art| {
-                    artwork_cap_satisfies(art.downscaled, art.decoded_cap, max_dim)
-                })
-        }) || self.recent.iter().any(|previous| {
-            artwork_key(&previous.presentation) == key
-                && artwork_cap_satisfies(
-                    previous.artwork_downscaled,
-                    previous.artwork_decoded_cap,
-                    max_dim,
-                )
-        }) {
+        if self
+            .arriving_artwork
+            .as_ref()
+            .is_some_and(|(previous, result)| {
+                *previous == artwork
+                    && result.as_ref().is_ok_and(|art| {
+                        artwork_cap_satisfies(art.downscaled, art.decoded_cap, max_dim)
+                    })
+            })
+            || self.recent.iter().any(|previous| {
+                artwork_key(&previous.presentation) == key
+                    && artwork_cap_satisfies(
+                        previous.artwork_downscaled,
+                        previous.artwork_decoded_cap,
+                        max_dim,
+                    )
+            })
+        {
             return;
         }
         let result = self.image(&repository.join(&artwork.path), max_dim);
@@ -620,13 +625,15 @@ impl<'window> PresentationPreparation<'window> {
                     })
                     .ok_or_else(|| "Artwork could not be decoded".to_owned())
             } else if let Some((_, result)) =
-                self.arriving_artwork.as_ref().filter(|(reference, result)| {
-                    artwork_key(presentation)
-                        == Some((reference.path.as_str(), Some(reference.revision)))
-                        && result.as_ref().is_ok_and(|art| {
-                            artwork_cap_satisfies(art.downscaled, art.decoded_cap, max_dim)
-                        })
-                })
+                self.arriving_artwork
+                    .as_ref()
+                    .filter(|(reference, result)| {
+                        artwork_key(presentation)
+                            == Some((reference.path.as_str(), Some(reference.revision)))
+                            && result.as_ref().is_ok_and(|art| {
+                                artwork_cap_satisfies(art.downscaled, art.decoded_cap, max_dim)
+                            })
+                    })
             {
                 result.clone()
             } else {

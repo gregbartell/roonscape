@@ -284,7 +284,15 @@ fn now_playing<'window>(
             ..Sprite::default()
         });
         let y = top + (layout.progress_fill_height_px + layout.time_spacing_px) as f32;
-        digits(scene, content, elapsed, [rail, y], frame.palette, opacity, clip);
+        digits(
+            scene,
+            content,
+            elapsed,
+            [rail, y],
+            frame.palette,
+            opacity,
+            clip,
+        );
         let remaining_width = remaining
             .chars()
             .filter_map(|ch| content.digits.get(&ch))
@@ -653,7 +661,11 @@ fn draw_reel<'window>(
         let top = y;
         y += (prepared.height + reel.gap) as f64 * cue.extent;
         let screen_y = reel.top + travel + reel.primary_y + (top - anchor) as f32;
-        if cue.opacity <= 0.0 || blank || screen_y >= clip_bottom || screen_y + prepared.height < clip.y {
+        if cue.opacity <= 0.0
+            || blank
+            || screen_y >= clip_bottom
+            || screen_y + prepared.height < clip.y
+        {
             continue;
         }
         let focal = cue.color_weights[1];
@@ -664,8 +676,12 @@ fn draw_reel<'window>(
             green: mix(palette.secondary_text.green, palette.primary_text.green),
             blue: mix(palette.secondary_text.blue, palette.primary_text.blue),
         };
-        let mut sprite =
-            prepared.sprite(x, screen_y, Color::new(rgb, opacity * cue.opacity as f32), clip);
+        let mut sprite = prepared.sprite(
+            x,
+            screen_y,
+            Color::new(rgb, opacity * cue.opacity as f32),
+            clip,
+        );
         sprite.geometry.fade_top = reel.fade;
         sprite.geometry.fade_top_origin = reel.top + travel;
         sprite.geometry.fade_bottom = reel.fade;
