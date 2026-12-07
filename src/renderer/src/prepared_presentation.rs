@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use gtk::cairo;
 use roonscape_renderer::{
@@ -295,7 +295,7 @@ pub(crate) struct PreparedPresentation<'window> {
     artwork_decoded_cap: u32,
     artwork_downscaled: bool,
     pub gradient: Option<Texture<'window>>,
-    lazy_gradient: Arc<OnceLock<Option<Texture<'window>>>>,
+    lazy_gradient: Arc<Mutex<Option<Texture<'window>>>>,
     gradient_cache: Arc<GradientCache<'window>>,
     physical_viewport: Viewport,
     pub gradient_steps: [u32; 3],
@@ -313,13 +313,14 @@ impl<'window> PreparedPresentation<'window> {
         if let Some(texture) = &self.gradient {
             return Some(texture.clone());
         }
-        self.lazy_gradient
-            .get_or_init(|| {
-                self.gradient_cache
-                    .get_or_upload(self.palette, self.physical_viewport)
-                    .ok()
-            })
-            .clone()
+        let mut cached = self.lazy_gradient.lock().unwrap_or_else(|e| e.into_inner());
+        if cached.is_none() {
+            *cached = self
+                .gradient_cache
+                .get_or_upload(self.palette, self.physical_viewport)
+                .ok();
+        }
+        cached.clone()
     }
 
     pub fn graphic(
@@ -707,7 +708,7 @@ impl<'window> PresentationPreparation<'window> {
             artwork_decoded_cap,
             artwork_downscaled,
             gradient,
-            lazy_gradient: Arc::new(OnceLock::new()),
+            lazy_gradient: Arc::new(Mutex::new(None)),
             gradient_cache: self.gradients.clone(),
             physical_viewport: physical,
             gradient_steps,
@@ -750,27 +751,33 @@ impl<'window> PresentationPreparation<'window> {
     }
 
     fn decode_image(&self, path: &Path, max_dim: u32) -> Result<PreparedArtwork<'window>, String> {
-        if let Ok(image) = crate::qt_window::DecodedImage::open_capped(path, max_dim) {
-            let decoded_size = image.size;
-            let intrinsic_size = image.intrinsic_size;
-            let downscaled = decoded_size != intrinsic_size;
-            let pending = self.uploader.start_image(&image)?;
-            let sample = image.palette_image()?;
-            let has_alpha = sample.has_alpha;
-            let stride = sample.stride;
-            let pixbuf = gdk_pixbuf::Pixbuf::from_bytes(
-                &gtk::glib::Bytes::from_owned(sample),
-                gdk_pixbuf::Colorspace::Rgb,
-                has_alpha,
-                8,
-                decoded_size.width_px as i32,
-                decoded_size.height_px as i32,
-                stride as i32,
-            );
-            let (palette, pigment_currents) =
+        if let Ok(image) = crate::qt_window::DecodedImage::open(path) {
+            let intrinsic_size = image.size;
+            let downscaled = image.exceeds_cap(max_dim);
+            let analyze = |image: &crate::qt_window::DecodedImage| {
+                let sample = image.palette_image()?;
+                let has_alpha = sample.has_alpha;
+                let stride = sample.stride;
+                let pixbuf = gdk_pixbuf::Pixbuf::from_bytes(
+                    &gtk::glib::Bytes::from_owned(sample),
+                    gdk_pixbuf::Colorspace::Rgb,
+                    has_alpha,
+                    8,
+                    image.size.width_px as i32,
+                    image.size.height_px as i32,
+                    stride as i32,
+                );
                 PigmentCurrents::prepare(&pixbuf, self.palette_preference)
-                    .map_err(|e| e.to_string())?;
-            let texture = pending.finish()?;
+                    .map_err(|e| e.to_string())
+            };
+            let ((palette, pigment_currents), texture) = if downscaled {
+                let descriptor = analyze(&image)?;
+                let image = image.fit(max_dim)?;
+                (descriptor, self.uploader.start_image(&image)?.finish()?)
+            } else {
+                let pending = self.uploader.start_image(&image)?;
+                (analyze(&image)?, pending.finish()?)
+            };
             return Ok(PreparedArtwork {
                 palette,
                 pigment_currents: Arc::new(pigment_currents),
@@ -783,19 +790,37 @@ impl<'window> PresentationPreparation<'window> {
         // Fixture artwork includes vector formats supported by the existing
         // image loader even when a Qt image-format plugin is unavailable.
         let image = gdk_pixbuf::Pixbuf::from_file(path).map_err(|e| e.to_string())?;
-        let rgba = roonscape_renderer::pixbuf_rgba(&image);
         let viewport = Viewport::new(image.width() as u32, image.height() as u32);
         let (palette, pigment_currents) =
             PigmentCurrents::prepare(&image, self.palette_preference).map_err(|e| e.to_string())?;
+        let longest = viewport.width_px.max(viewport.height_px);
+        let downscaled = max_dim > 0 && longest > max_dim;
+        let image = if downscaled {
+            let dimension = |px| {
+                (f64::from(px) * f64::from(max_dim) / f64::from(longest))
+                    .round()
+                    .max(1.0) as i32
+            };
+            image
+                .scale_simple(
+                    dimension(viewport.width_px),
+                    dimension(viewport.height_px),
+                    gdk_pixbuf::InterpType::Bilinear,
+                )
+                .ok_or("Cannot scale artwork for upload")?
+        } else {
+            image
+        };
+        let rgba = roonscape_renderer::pixbuf_rgba(&image);
         Ok(PreparedArtwork {
             palette,
             pigment_currents: Arc::new(pigment_currents),
             texture: self
                 .uploader
-                .rgba(viewport.width_px, viewport.height_px, &rgba)?,
+                .rgba(image.width() as u32, image.height() as u32, &rgba)?,
             size: viewport,
             decoded_cap: max_dim,
-            downscaled: false,
+            downscaled,
         })
     }
 

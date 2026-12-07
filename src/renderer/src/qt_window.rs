@@ -47,33 +47,41 @@ pub(crate) struct DecodedImage {
 impl DecodedImage {
     #[allow(dead_code)]
     pub fn open(path: &Path) -> Result<Self, String> {
-        Self::open_capped(path, 0)
-    }
-
-    pub fn open_capped(path: &Path, max_dim: u32) -> Result<Self, String> {
         use std::os::unix::ffi::OsStrExt;
         let path = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
         let (mut width, mut height) = (0, 0);
-        let (mut intrinsic_width, mut intrinsic_height) = (0, 0);
-        let native = NonNull::new(unsafe {
-            rs_image_decode(
-                path.as_ptr(),
-                max_dim,
-                &mut width,
-                &mut height,
-                &mut intrinsic_width,
-                &mut intrinsic_height,
-            )
-        })
-        .ok_or_else(|| "Artwork could not be decoded".to_owned())?;
+        let native =
+            NonNull::new(unsafe { rs_image_decode(path.as_ptr(), &mut width, &mut height) })
+                .ok_or_else(|| "Artwork could not be decoded".to_owned())?;
         Ok(Self {
             native,
             size: Viewport::new(width, height),
-            intrinsic_size: Viewport::new(intrinsic_width, intrinsic_height),
+            intrinsic_size: Viewport::new(width, height),
             has_alpha: unsafe { rs_image_has_alpha(native.as_ptr()) },
             stride: unsafe { rs_image_stride(native.as_ptr()) },
             channels: unsafe { rs_image_channels(native.as_ptr()) },
         })
+    }
+
+    pub fn exceeds_cap(&self, max_dim: u32) -> bool {
+        max_dim > 0 && self.size.width_px.max(self.size.height_px) > max_dim
+    }
+
+    pub fn fit(mut self, max_dim: u32) -> Result<Self, String> {
+        if self.exceeds_cap(max_dim) {
+            if !unsafe {
+                rs_image_fit(
+                    self.native.as_ptr(),
+                    max_dim as i32,
+                    &mut self.size.width_px,
+                    &mut self.size.height_px,
+                )
+            } {
+                return Err("Cannot scale artwork for upload".into());
+            }
+            self.stride = unsafe { rs_image_stride(self.native.as_ptr()) };
+        }
+        Ok(self)
     }
 
     pub fn palette_image(&self) -> Result<Self, String> {
@@ -529,18 +537,19 @@ unsafe extern "C" {
     fn rs_texture_upload_finish(pending: *mut NativeUpload) -> *mut NativeTexture;
     fn rs_image_palette(image: *const NativeImage) -> *mut NativeImage;
     fn rs_image_channels(image: *const NativeImage) -> u32;
-    fn rs_image_decode(
-        path: *const c_char,
-        max_dim: u32,
+    fn rs_image_decode(path: *const c_char, width: *mut u32, height: *mut u32) -> *mut NativeImage;
+    fn rs_image_fit(
+        image: *mut NativeImage,
+        max_dim: i32,
         width: *mut u32,
         height: *mut u32,
-        intrinsic_width: *mut u32,
-        intrinsic_height: *mut u32,
-    ) -> *mut NativeImage;
+    ) -> bool;
     fn rs_image_stride(image: *const NativeImage) -> u32;
     fn rs_image_has_alpha(image: *const NativeImage) -> bool;
     fn rs_image_pixels(image: *const NativeImage) -> *const u8;
     fn rs_image_delete(image: *mut NativeImage);
+    #[cfg(test)]
+    fn rs_texture_size(texture: *const NativeTexture, width: *mut u32, height: *mut u32);
     fn rs_texture_delete(texture: *mut NativeTexture);
     fn rs_window_error(window: *mut NativeWindow) -> *const c_char;
     #[cfg(test)]
@@ -954,6 +963,14 @@ unsafe impl Sync for Texture<'_> {}
 
 static NEXT_TEXTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 impl Texture<'_> {
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn size(&self) -> Viewport {
+        let (mut width, mut height) = (0, 0);
+        unsafe { rs_texture_size(self.native.0.as_ptr(), &mut width, &mut height) };
+        Viewport::new(width, height)
+    }
+
     pub fn identity(&self) -> u64 {
         self.native.1
     }

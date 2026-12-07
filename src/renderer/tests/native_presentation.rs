@@ -1999,7 +1999,10 @@ fn decoded_artwork(repository: &Path) {
     assert_eq!(first.channels, 3);
 
     // Fixtures within the 1814 px cap decode bit-identically.
-    let capped_fixture = qt_window::DecodedImage::open_capped(&playing_path, 1814).unwrap();
+    let capped_fixture = qt_window::DecodedImage::open(&playing_path)
+        .unwrap()
+        .fit(1814)
+        .unwrap();
     assert_eq!(capped_fixture.size, Viewport::new(1600, 1600));
     assert_eq!(capped_fixture.intrinsic_size, Viewport::new(1600, 1600));
     assert_eq!(capped_fixture.pixels(), original);
@@ -2020,7 +2023,10 @@ fn decoded_artwork(repository: &Path) {
     let wide_jpg = write_test_image("wide.jpg", "jpeg", 3000, 1500, false);
     let wide_png = write_test_image("wide.png", "png", 2400, 1200, true);
 
-    let decoded_square = qt_window::DecodedImage::open_capped(&square_jpg, 1814).unwrap();
+    let decoded_square = qt_window::DecodedImage::open(&square_jpg)
+        .unwrap()
+        .fit(1814)
+        .unwrap();
     assert_eq!(decoded_square.size, Viewport::new(1814, 1814));
     assert_eq!(decoded_square.intrinsic_size, Viewport::new(2400, 2400));
     assert_eq!(decoded_square.channels, 3);
@@ -2036,23 +2042,85 @@ fn decoded_artwork(repository: &Path) {
         }
     }
 
-    let decoded_wide_jpg = qt_window::DecodedImage::open_capped(&wide_jpg, 1814).unwrap();
+    let decoded_wide_jpg = qt_window::DecodedImage::open(&wide_jpg)
+        .unwrap()
+        .fit(1814)
+        .unwrap();
     assert_eq!(decoded_wide_jpg.size, Viewport::new(1814, 907));
     assert_eq!(decoded_wide_jpg.intrinsic_size, Viewport::new(3000, 1500));
     assert_eq!(decoded_wide_jpg.channels, 3);
 
-    let decoded_wide_png = qt_window::DecodedImage::open_capped(&wide_png, 1814).unwrap();
+    let decoded_wide_png = qt_window::DecodedImage::open(&wide_png)
+        .unwrap()
+        .fit(1814)
+        .unwrap();
     assert_eq!(decoded_wide_png.size, Viewport::new(1814, 907));
     assert_eq!(decoded_wide_png.intrinsic_size, Viewport::new(2400, 1200));
     assert_eq!(decoded_wide_png.channels, 4);
     assert!(decoded_wide_png.has_alpha);
 
     // Uncapped decode (max_dim = 0, used by StaticFixture mode) retains full dimensions.
-    let uncapped_wide = qt_window::DecodedImage::open_capped(&wide_jpg, 0).unwrap();
+    let uncapped_wide = qt_window::DecodedImage::open(&wide_jpg)
+        .unwrap()
+        .fit(0)
+        .unwrap();
     assert_eq!(uncapped_wide.size, Viewport::new(3000, 1500));
     assert_eq!(uncapped_wide.intrinsic_size, Viewport::new(3000, 1500));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+fn cover_choreography_survives_texture_caps(
+    window: &Window,
+    typography: TypographySelection,
+    repository: &Path,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("large.jpg");
+    gdk_pixbuf::Pixbuf::from_file(repository.join("src/shared/fixtures/artwork/playing.jpg"))
+        .unwrap()
+        .scale_simple(2431, 2207, gdk_pixbuf::InterpType::Bilinear)
+        .unwrap()
+        .savev(&path, "jpeg", &[])
+        .unwrap();
+    let vector = temp.path().join("large.svg");
+    std::fs::write(&vector, r##"<svg xmlns="http://www.w3.org/2000/svg" width="2431" height="2207"><rect width="100%" height="100%" fill="#952714"/><circle cx="1217" cy="973" r="711" fill="#247e93"/></svg>"##).unwrap();
+    for path in [path, vector] {
+        let mut playing = fixture("playing");
+        let Presentation::NowPlaying(value) = &mut playing else {
+            unreachable!()
+        };
+        value.artwork_path = Some(path.to_string_lossy().into_owned());
+        let mut reference = None;
+        for (viewport, capped, expected_width) in [
+            (Viewport::new(1280, 720), false, 2431),
+            (Viewport::new(1280, 720), true, 1814),
+            (Viewport::new(3840, 2400), true, 2016),
+        ] {
+            let mut prep =
+                PresentationPreparation::new(window.uploader(), typography, 1.0, false).unwrap();
+            prep.configure_artwork_cap(capped, viewport);
+            let prepared = prep
+                .prepare(&playing, viewport, repository, !capped)
+                .unwrap();
+            assert_eq!(
+                prepared.artwork_dimensions.unwrap(),
+                roonscape_renderer::ArtworkDimensions::new(2431, 2207)
+            );
+            let uploaded = prepared.artwork.as_ref().unwrap().size();
+            assert_eq!(uploaded.width_px, expected_width);
+            assert!(uploaded.height_px.abs_diff(expected_width * 2207 / 2431) <= 1);
+            let descriptor = (prepared.palette, prepared.pigment_currents.unwrap());
+            if let Some(reference) = &reference {
+                assert!(
+                    reference == &descriptor,
+                    "cover choreography changed for {path:?} at {viewport:?}"
+                );
+            } else {
+                reference = Some(descriptor);
+            }
+        }
+    }
 }
 
 fn gradient_reuse_survives_content_changes(
@@ -4074,6 +4142,7 @@ fn main() {
     let mut preparation =
         PresentationPreparation::new(window.uploader(), typography, 1.0, false).unwrap();
     decoded_artwork(repository);
+    cover_choreography_survives_texture_caps(&window, typography, repository);
     repeated_replacements_evict_old_prepared_artwork(&mut preparation, repository);
     arriving_artwork_is_prepared_once_and_keyed_by_revision(&mut preparation, repository);
     artwork_palettes(&mut preparation, repository);
