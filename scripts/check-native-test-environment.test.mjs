@@ -106,9 +106,9 @@ for (const [failure, change, expected] of [
     "Qt 6.10 or newer development files are unavailable",
   ],
   [
-    "missing Quick headers",
-    (directory) => rmSync(path.join(directory, "qt/include/QtQuick/QtQuick")),
-    "Qt Quick 6.10 development files are unavailable",
+    "missing Gui headers",
+    (directory) => rmSync(path.join(directory, "qt/include/QtGui/QtGui")),
+    "Qt Gui 6.10 development files are unavailable",
   ],
   [
     "missing OpenGL library",

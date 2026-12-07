@@ -140,7 +140,7 @@ impl AnimationEvidence {
                             write(
                                 &mut output,
                                 &json!({"event":"display","width":viewport.width_px,"height":viewport.height_px,
-                                "renderer":"Qt Quick OpenGL","monitorRefreshMillihertz":refresh,"frameTimeSource":"render-start"}),
+                                "renderer":"Qt OpenGL","monitorRefreshMillihertz":refresh,"frameTimeSource":"render-start"}),
                             )?;
                             display_recorded = true;
                         }

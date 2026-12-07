@@ -1,27 +1,27 @@
 #include "window.h"
 #include "shaders.h"
-#include <QAbstractAnimation>
+#include <QExposeEvent>
 #include <QFile>
 #include <QGuiApplication>
-#include <QImageReader>
 #include <QIcon>
+#include <QImageReader>
 #include <QKeyEvent>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
 #include <QOpenGLShaderProgram>
-#include <QQuickGraphicsConfiguration>
-#include <QQuickWindow>
-#include <QQuickItem>
-#include <QSGRenderNode>
+#include <QPlatformSurfaceEvent>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QSocketNotifier>
 #include <QSurfaceFormat>
 #include <QThread>
 #include <QTimer>
+#include <QWindow>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -181,8 +181,8 @@ public:
     void recordPaintFence(Gl *gl, uint64_t epoch) {
         GLsync sync = gl->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         if (!sync) throw std::runtime_error("Cannot fence rendered textures");
-        // No mid-frame glFlush(): Qt Quick flushes on swap while current still
-        // retains every texture referenced by this frame.
+        // No mid-frame glFlush(): swapBuffers() flushes the stream while current
+        // still retains every texture referenced by this frame.
         std::lock_guard lock(fenceMutex);
         fenceRing.push_back({epoch, sync});
     }
@@ -570,10 +570,15 @@ void setPigmentCurrents(const PigmentLocations &loc, Gl &gl, const RsPigmentCurr
     gl.glUniform1i(loc.lightPalette, frame.light_palette ? 1 : 0);
     gl.glUniform1i(loc.darkPaletteOnly, frame.dark_palette_only ? 1 : 0);
 }
-class Window : public QQuickWindow {
+class Window : public QWindow {
 public:
     RsCallbacks callbacks;
-    explicit Window(RsCallbacks input) : callbacks(input) {}
+    std::function<void()> onExpose;
+    std::function<void()> onResize;
+    std::function<void()> onSurfaceAboutToBeDestroyed;
+    explicit Window(RsCallbacks input) : callbacks(input) {
+        setSurfaceType(QSurface::OpenGLSurface);
+    }
     static int keyCode(int key) {
         return key==Qt::Key_Escape?100:key==Qt::Key_Left?101:key==Qt::Key_Right?102:0;
     }
@@ -584,39 +589,36 @@ public:
         if (!event->isAutoRepeat() && callbacks.input && keyCode(event->key())) callbacks.input(callbacks.context,keyCode(event->key())+100);
     }
     void focusInEvent(QFocusEvent *event) override {
-        QQuickWindow::focusInEvent(event);
+        QWindow::focusInEvent(event);
         if (callbacks.input) callbacks.input(callbacks.context,10);
     }
     void focusOutEvent(QFocusEvent *event) override {
-        QQuickWindow::focusOutEvent(event);
+        QWindow::focusOutEvent(event);
         if (callbacks.input) callbacks.input(callbacks.context,11);
     }
-};
-class Animation : public QAbstractAnimation {
-    QQuickWindow &window;
-public:
-    explicit Animation(QQuickWindow &target) : window(target) {}
-    int duration() const override { return -1; }
-    void updateCurrentTime(int) override { window.update(); }
-};
-class SceneNode : public QSGRenderNode {
-public:
-    std::function<void()> draw;
-    void render(const RenderState *) override { draw(); }
-    StateFlags changedStates() const override {
-        return DepthState | StencilState | ScissorState | ColorState | BlendState | CullState | ViewportState;
+    void exposeEvent(QExposeEvent *event) override {
+        QWindow::exposeEvent(event);
+        if (onExpose) onExpose();
+    }
+    void resizeEvent(QResizeEvent *event) override {
+        QWindow::resizeEvent(event);
+        if (onResize) onResize();
+    }
+    bool event(QEvent *ev) override {
+        if (ev->type() == QEvent::PlatformSurface) {
+            auto *surfaceEvent = static_cast<QPlatformSurfaceEvent *>(ev);
+            if (surfaceEvent->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
+                if (onSurfaceAboutToBeDestroyed) onSurfaceAboutToBeDestroyed();
+            }
+        }
+        return QWindow::event(ev);
     }
 };
-class SceneItem : public QQuickItem {
+class RenderThread : public QThread {
+    std::function<void()> body;
 public:
-    std::function<void()> draw;
-    explicit SceneItem(QQuickItem *parent) : QQuickItem(parent) { setFlag(ItemHasContents); }
-    QSGNode *updatePaintNode(QSGNode *previous,UpdatePaintNodeData *) override {
-        auto *node=static_cast<SceneNode *>(previous);
-        if (!node) node=new SceneNode;
-        node->draw=draw;
-        return node;
-    }
+    explicit RenderThread(std::function<void()> fn) : body(std::move(fn)) {}
+    void run() override { body(); }
 };
 struct Scene {
     uint64_t serial = 0;
@@ -642,11 +644,31 @@ struct RsWindow {
     char *argv[2] = {name,nullptr};
     std::unique_ptr<QGuiApplication> application;
     std::unique_ptr<Window> window;
-    std::unique_ptr<Animation> animation;
+    std::unique_ptr<QOpenGLContext> renderContext;
+    std::unique_ptr<RenderThread> renderThread;
     QTimer *renderWake = nullptr;
-    SceneItem *item = nullptr;
     std::shared_ptr<UploadWorker> worker;
-    std::shared_ptr<Scene> pending, current, spareScene;
+    std::shared_ptr<Scene> current, spareScene;
+    std::shared_ptr<Scene> guiPendingScene;
+    bool guiCapturePending = false;
+    bool guiUpdateScheduled = false;
+    bool inGuiUpdate = false;
+    std::mutex renderMutex;
+    std::condition_variable renderCond;
+    std::condition_variable teardownCond;
+    std::shared_ptr<Scene> sharedPendingScene;
+    QSize sharedSize;
+    double sharedScale = 1.0;
+    uint32_t sharedRate = 60000;
+    bool sharedExposed = false;
+    bool sharedFrameRequested = false;
+    bool sharedAnimationActive = false;
+    bool sharedCapturePending = false;
+    bool sharedSurfaceInvalidated = false;
+    bool sharedSurfaceTeardown = false;
+    bool sharedSurfaceTeardownAck = false;
+    bool sharedStopping = false;
+    bool sharedRenderExited = false;
     GraphicsProgram graphicsSingle, graphicsPair, graphicsMulti, sharedGraphics;
     GraphicsProgram animatedGraphicsSingle, animatedGraphicsPair, animatedGraphicsMulti;
     std::unique_ptr<QOpenGLShaderProgram> pigment, sprites;
@@ -667,9 +689,7 @@ struct RsWindow {
     uint64_t paintEpoch = 0;
     GLuint vao = 0;
     QByteArray error;
-    bool capturePending = false;
     bool captureRequested = false;
-    std::atomic<bool> animationWanted{false};
     std::mutex captureMutex;
     std::vector<uint8_t> captured;
     RsCallbacks callbacks;
@@ -677,84 +697,49 @@ struct RsWindow {
     QSize renderSize;
     double renderScale = 1.0;
     uint32_t renderRate = 60000;
-    uint64_t nextSerial = 0;
+    std::atomic<uint64_t> nextSerial{0};
     std::atomic<uint64_t> renderedSerial{0};
-    std::atomic<bool> renderedNotifyPainted{true};
+    std::atomic<bool> renderedNotifyPainted{false};
 
     RsWindow(uint32_t width,uint32_t height,bool fullscreen,RsCallbacks input)
         : callbacks(input) {
-        QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
         QSurfaceFormat format;
         format.setVersion(3,3);
         format.setProfile(QSurfaceFormat::CoreProfile);
         format.setAlphaBufferSize(0);
         format.setDepthBufferSize(0);
         format.setStencilBufferSize(0);
+        format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
         format.setSwapInterval(1);
         QSurfaceFormat::setDefaultFormat(format);
-        QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
         application = std::make_unique<QGuiApplication>(argc,argv);
         application->setApplicationName("io.roonscape.Renderer");
         application->setDesktopFileName("io.roonscape.Renderer");
-        worker = std::make_shared<UploadWorker>(QOpenGLContext::globalShareContext());
+        renderContext = std::make_unique<QOpenGLContext>();
+        renderContext->setFormat(format);
+        if (!renderContext->create()) throw std::runtime_error("Cannot create OpenGL context");
+        worker = std::make_shared<UploadWorker>(renderContext.get());
         window = std::make_unique<Window>(callbacks);
+        window->setFormat(format);
+        window->setTitle("RoonScape");
+        window->resize(int(width),int(height));
         renderWake = new QTimer(window.get());
         renderWake->setSingleShot(true);
         renderWake->setTimerType(Qt::PreciseTimer);
-        QObject::connect(renderWake,&QTimer::timeout,window.get(),[this] { window->update(); });
-        QQuickGraphicsConfiguration graphicsConfig;
-        graphicsConfig.setDepthBufferFor2D(false);
-        window->setGraphicsConfiguration(graphicsConfig);
-        window->setTitle("RoonScape");
-        window->setColor(Qt::black);
-        window->resize(int(width),int(height));
-        item=new SceneItem(window->contentItem());
-        item->setSize(window->size());
-        QObject::connect(window.get(),&QQuickWindow::widthChanged,item,[this] { item->setWidth(window->width()); });
-        QObject::connect(window.get(),&QQuickWindow::heightChanged,item,[this] { item->setHeight(window->height()); });
-        item->draw=[this] {
-            try { paint(); } catch (const std::exception &e) { fail(e.what()); }
-        };
-        animation = std::make_unique<Animation>(*window);
-        QObject::connect(window.get(),&QQuickWindow::beforeFrameBegin,window.get(),[] {
-            submissionFrame = submissionScene = 0;
-            frameTime.store(rs_clock_micros(),std::memory_order_relaxed);
-            frameSerial.fetch_add(1,std::memory_order_relaxed);
-        },Qt::DirectConnection);
-        QObject::connect(window.get(),&QQuickWindow::afterAnimating,window.get(),[this] {
-            const auto rate = uint32_t(std::llround(window->screen()->refreshRate()*1000));
-            if (callbacks.update) callbacks.update(callbacks.context,rs_clock_micros(),window->width(),window->height(),rate);
+        QObject::connect(renderWake,&QTimer::timeout,window.get(),[this] { scheduleGuiUpdate(); });
+        window->onExpose = [this] { handleExpose(); };
+        window->onResize = [this] { handleResize(); };
+        window->onSurfaceAboutToBeDestroyed = [this] { handleSurfaceAboutToBeDestroyed(); };
+        QObject::connect(window.get(),&QWindow::screenChanged,window.get(),[this] {
+            pushGuiSnapshot(false, true);
+            scheduleGuiUpdate();
         });
-        QObject::connect(window.get(),&QQuickWindow::beforeSynchronizing,window.get(),[this] {
-            // Qt holds the GUI thread here, making window properties safe to copy.
-            renderSize = window->size();
-            renderScale = window->devicePixelRatio();
-            renderRate = uint32_t(std::llround(window->screen()->refreshRate()*1000));
-            if (pending) current = std::move(pending);
-            // A GUI request belongs to the next synchronized scene, never to
-            // a frame already painting concurrently on the render thread.
-            if (capturePending) {
-                captureRequested = true;
-                capturePending = false;
-            }
-        },Qt::DirectConnection);
-        QObject::connect(window.get(),&QQuickWindow::beforeRendering,window.get(),[this] {
-            try { initialize(); } catch (const std::exception &e) { fail(e.what()); }
-        },Qt::DirectConnection);
-        QObject::connect(window.get(),&QQuickWindow::frameSwapped,window.get(),[this] {
-            const auto serial=renderedSerial.load(std::memory_order_relaxed);
-            const auto frame=frameSerial.load(std::memory_order_relaxed);
-            const auto time=frameTime.load(std::memory_order_relaxed);
-            const bool notify=renderedNotifyPainted.load(std::memory_order_relaxed);
-            submissionFrame = submissionScene = 0;
-            if (!notify) return;
-            QMetaObject::invokeMethod(window.get(),[this,serial,frame,time] {
-                if (callbacks.painted) callbacks.painted(callbacks.context,serial,frame,time);
-            },Qt::QueuedConnection);
-        },Qt::DirectConnection);
-        QObject::connect(window.get(),&QQuickWindow::sceneGraphInvalidated,window.get(),[this] {
-            cleanup();
-        },Qt::DirectConnection);
+        sharedSize = window->size();
+        sharedScale = window->devicePixelRatio();
+        sharedRate = windowRefreshRate();
+        renderThread = std::make_unique<RenderThread>([this] { renderLoop(); });
+        renderContext->moveToThread(renderThread.get());
+        renderThread->start();
         if (fullscreen) {
             // Bare X11 sessions have no window manager to honor the state hint.
             if (application->screens().size()==1) window->setGeometry(window->screen()->geometry());
@@ -762,13 +747,278 @@ struct RsWindow {
         } else window->show();
     }
     ~RsWindow() {
-        animation->stop();
-        window->hide();
+        stopRenderThread();
+        if (window) window->hide();
         window.reset();
         current.reset();
         spareScene.reset();
-        pending.reset();
+        guiPendingScene.reset();
+        sharedPendingScene.reset();
         worker.reset();
+    }
+    uint32_t windowRefreshRate() const {
+        if (!window) return 60000;
+        auto *scr = window->screen();
+        const double hz = scr ? scr->refreshRate() : 60.0;
+        if (!std::isfinite(hz) || hz < 1.0) return 60000;
+        return uint32_t(std::llround(hz * 1000.0));
+    }
+    void pushGuiSnapshot(bool requestFrame, bool invalidateSurface) {
+        bool notify = false;
+        {
+            std::lock_guard lock(renderMutex);
+            const QSize nextSize = window ? window->size() : QSize();
+            const double nextScale = window ? window->devicePixelRatio() : 1.0;
+            const uint32_t nextRate = windowRefreshRate();
+            const bool nextExposed = window && window->isExposed()
+                && nextSize.width() > 0 && nextSize.height() > 0;
+            if (nextSize != sharedSize || nextScale != sharedScale || invalidateSurface) {
+                sharedSurfaceInvalidated = true;
+            }
+            sharedSize = nextSize;
+            sharedScale = nextScale;
+            sharedRate = nextRate;
+            sharedExposed = nextExposed;
+            if (guiPendingScene) {
+                sharedPendingScene = std::move(guiPendingScene);
+                requestFrame = true;
+            }
+            if (guiCapturePending) {
+                sharedCapturePending = true;
+                guiCapturePending = false;
+                requestFrame = true;
+            }
+            if (requestFrame && nextExposed) {
+                sharedFrameRequested = true;
+                notify = true;
+            } else if (nextExposed && sharedAnimationActive) {
+                notify = true;
+            }
+        }
+        if (notify) renderCond.notify_one();
+    }
+    void runGuiUpdate() {
+        guiUpdateScheduled = false;
+        if (!window) return;
+        const QSize sz = window->size();
+        const uint32_t rate = windowRefreshRate();
+        inGuiUpdate = true;
+        if (callbacks.update && sz.width() > 0 && sz.height() > 0) {
+            callbacks.update(callbacks.context, rs_clock_micros(),
+                uint32_t(sz.width()), uint32_t(sz.height()), rate);
+        }
+        inGuiUpdate = false;
+        pushGuiSnapshot(true, false);
+    }
+    void scheduleGuiUpdate() {
+        if (!window || guiUpdateScheduled) return;
+        guiUpdateScheduled = true;
+        QMetaObject::invokeMethod(window.get(), [this] { runGuiUpdate(); }, Qt::QueuedConnection);
+    }
+    void setAnimationActive(bool active) {
+        bool notify = false;
+        {
+            std::lock_guard lock(renderMutex);
+            if (sharedAnimationActive != active) {
+                sharedAnimationActive = active;
+                notify = active && sharedExposed;
+            }
+        }
+        if (notify) renderCond.notify_one();
+    }
+    void handleExpose() {
+        const bool nowExposed = window && window->isExposed()
+            && window->width() > 0 && window->height() > 0;
+        if (nowExposed) {
+            pushGuiSnapshot(false, true);
+            scheduleGuiUpdate();
+        } else {
+            std::lock_guard lock(renderMutex);
+            sharedExposed = false;
+            sharedSurfaceInvalidated = true;
+        }
+    }
+    void handleResize() {
+        pushGuiSnapshot(false, true);
+        scheduleGuiUpdate();
+    }
+    void handleSurfaceAboutToBeDestroyed() {
+        std::unique_lock lock(renderMutex);
+        if (sharedRenderExited) return;
+        sharedExposed = false;
+        sharedSurfaceInvalidated = true;
+        sharedSurfaceTeardown = true;
+        sharedSurfaceTeardownAck = false;
+        renderCond.notify_one();
+        teardownCond.wait(lock, [this] {
+            return sharedSurfaceTeardownAck || sharedRenderExited;
+        });
+    }
+    void stopRenderThread() {
+        if (!renderThread) return;
+        {
+            std::lock_guard lock(renderMutex);
+            sharedStopping = true;
+        }
+        renderCond.notify_one();
+        renderThread->wait();
+        renderThread.reset();
+    }
+    void renderLoop() {
+        bool glInitialized = false;
+        int consecutiveFastSwaps = 0;
+        int64_t nextAnimatedMicros = 0;
+        for (;;) {
+            bool doTeardown = false;
+            bool doStop = false;
+            bool animatedFrame = false;
+            bool invalidateSurface = false;
+            {
+                std::unique_lock lock(renderMutex);
+                for (;;) {
+                    if (sharedSurfaceTeardown) {
+                        doTeardown = true;
+                        break;
+                    }
+                    if (sharedStopping) {
+                        doStop = true;
+                        break;
+                    }
+                    if (sharedExposed && sharedFrameRequested) {
+                        sharedFrameRequested = false;
+                        animatedFrame = false;
+                        break;
+                    }
+                    if (sharedExposed && sharedAnimationActive) {
+                        const int64_t now = rs_clock_micros();
+                        if (consecutiveFastSwaps >= 5 && nextAnimatedMicros > now) {
+                            renderCond.wait_for(
+                                lock,
+                                std::chrono::microseconds(nextAnimatedMicros - now),
+                                [this] {
+                                    return sharedStopping || sharedSurfaceTeardown
+                                        || !sharedExposed || sharedFrameRequested
+                                        || !sharedAnimationActive;
+                                });
+                            continue;
+                        }
+                        animatedFrame = true;
+                        break;
+                    }
+                    consecutiveFastSwaps = 0;
+                    nextAnimatedMicros = 0;
+                    renderCond.wait(lock, [this] {
+                        return sharedStopping || sharedSurfaceTeardown
+                            || (sharedExposed && (sharedFrameRequested || sharedAnimationActive));
+                    });
+                }
+                if (!doTeardown && !doStop) {
+                    renderSize = sharedSize;
+                    renderScale = sharedScale;
+                    renderRate = sharedRate;
+                    if (sharedPendingScene) current = std::move(sharedPendingScene);
+                    if (sharedCapturePending) {
+                        captureRequested = true;
+                        sharedCapturePending = false;
+                    }
+                    if (sharedSurfaceInvalidated) {
+                        invalidateSurface = true;
+                        sharedSurfaceInvalidated = false;
+                    }
+                }
+            }
+            if (doTeardown) {
+                if (glInitialized && renderContext) {
+                    if (window && renderContext->makeCurrent(window.get())) {
+                        cleanup();
+                        renderContext->doneCurrent();
+                    } else {
+                        cleanup();
+                    }
+                    glInitialized = false;
+                }
+                {
+                    std::lock_guard lock(renderMutex);
+                    sharedSurfaceTeardown = false;
+                    sharedSurfaceTeardownAck = true;
+                }
+                teardownCond.notify_all();
+                continue;
+            }
+            if (doStop) {
+                break;
+            }
+            if (!renderContext || !window || renderSize.width() <= 0 || renderSize.height() <= 0) {
+                continue;
+            }
+            (void)invalidateSurface;
+            const int64_t beginMicros = rs_clock_micros();
+            submissionFrame = 0;
+            submissionScene = 0;
+            frameTime.store(beginMicros, std::memory_order_relaxed);
+            frameSerial.fetch_add(1, std::memory_order_relaxed);
+            if (!renderContext->makeCurrent(window.get())) {
+                consecutiveFastSwaps = 0;
+                continue;
+            }
+            try {
+                if (!glInitialized) {
+                    initialize();
+                    glInitialized = true;
+                }
+                paint();
+            } catch (const std::exception &e) {
+                submissionFrame = 0;
+                submissionScene = 0;
+                fail(e.what());
+                continue;
+            }
+            renderContext->swapBuffers(window.get());
+            const int64_t endMicros = rs_clock_micros();
+            const auto serial = renderedSerial.load(std::memory_order_relaxed);
+            const auto frame = frameSerial.load(std::memory_order_relaxed);
+            const auto time = frameTime.load(std::memory_order_relaxed);
+            const bool notify = renderedNotifyPainted.load(std::memory_order_relaxed);
+            submissionFrame = 0;
+            submissionScene = 0;
+            if (notify) {
+                QMetaObject::invokeMethod(window.get(), [this, serial, frame, time] {
+                    if (callbacks.painted) callbacks.painted(callbacks.context, serial, frame, time);
+                }, Qt::QueuedConnection);
+            }
+            const int64_t refreshMicros = std::max<int64_t>(
+                1000,
+                std::llround(1000000000.0 / double(std::max<uint32_t>(renderRate, 1000)))
+            );
+            const int64_t elapsedMicros = endMicros - beginMicros;
+            if (animatedFrame) {
+                if (elapsedMicros < refreshMicros / 2) {
+                    if (consecutiveFastSwaps < 10) ++consecutiveFastSwaps;
+                    nextAnimatedMicros = beginMicros + refreshMicros;
+                } else {
+                    consecutiveFastSwaps = 0;
+                    nextAnimatedMicros = 0;
+                }
+            } else {
+                consecutiveFastSwaps = 0;
+                nextAnimatedMicros = 0;
+            }
+        }
+        if (glInitialized && renderContext) {
+            if (window && renderContext->makeCurrent(window.get())) {
+                cleanup();
+                renderContext->doneCurrent();
+            } else {
+                cleanup();
+            }
+            glInitialized = false;
+        }
+        renderContext.reset();
+        {
+            std::lock_guard lock(renderMutex);
+            sharedRenderExited = true;
+        }
+        teardownCond.notify_all();
     }
     void fail(const char *message) {
         const QByteArray detail(message);
@@ -1207,6 +1457,10 @@ struct RsWindow {
         sprites->release();
         auto *gl = QOpenGLContext::currentContext()->extraFunctions();
         gl->glGenVertexArrays(1,&vao);
+        gl->glDisable(GL_DEPTH_TEST);
+        gl->glDisable(GL_STENCIL_TEST);
+        gl->glDisable(GL_SCISSOR_TEST);
+        gl->glDisable(GL_CULL_FACE);
     }
     GLuint resolvePaletteLut(Gl *gl, const float palette[3][3]) {
         for (auto &entry : paletteLuts) {
@@ -1303,6 +1557,7 @@ struct RsWindow {
         vao = 0;
     }
     void paint() {
+        renderedNotifyPainted.store(false, std::memory_order_relaxed);
         {
             std::lock_guard lock(renderCallbackMutex);
             if (callbacks.render) callbacks.render(callbacks.context,frameTime.load(std::memory_order_relaxed),
@@ -1316,7 +1571,6 @@ struct RsWindow {
         if (physical.width()<=0 || physical.height()<=0 || renderSize.width()<=0 || renderSize.height()<=0) return;
         if (!current || !graphicsSingle.shader || !pigment || !sprites) {
             gl->glViewport(0,0,physical.width(),physical.height());
-            gl->glDisable(GL_SCISSOR_TEST);
             gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
             gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
             gl->glClear(GL_COLOR_BUFFER_BIT);
@@ -1336,10 +1590,6 @@ struct RsWindow {
             int(std::lround(double(physical.width()) * double(fboHeight) / double(physical.height())))));
         const float logicalAspect = float(renderSize.width()) / float(renderSize.height());
         gl->glViewport(0,0,physical.width(),physical.height());
-        gl->glDisable(GL_DEPTH_TEST);
-        gl->glDisable(GL_STENCIL_TEST);
-        gl->glDisable(GL_SCISSOR_TEST);
-        gl->glDisable(GL_CULL_FACE);
         gl->glDisable(GL_BLEND);
         gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
         if (current->graphics.empty()) {
@@ -1355,8 +1605,7 @@ struct RsWindow {
             bool animated=false;
             GLuint noiseTexture = 0;
             std::array<GLuint, 3> batchPigmentTextures{0, 0, 0};
-            bool savedFbo = false;
-            GLint previousDrawFbo = 0, previousReadFbo = 0;
+            bool usedOffscreenFbo = false;
             for (size_t local=0;local<count;++local) {
                 const size_t i = batch+local;
                 const auto &g=current->graphics[i];
@@ -1394,10 +1643,8 @@ struct RsWindow {
                     }
                 }
                 if (!victim) victim = unused;
-                if (!savedFbo) {
-                    gl->glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDrawFbo);
-                    gl->glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFbo);
-                    savedFbo = true;
+                if (!usedOffscreenFbo) {
+                    usedOffscreenFbo = true;
                     gl->glDisable(GL_BLEND);
                     gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                     pigment->bind();
@@ -1417,9 +1664,8 @@ struct RsWindow {
                 victim->lastUsed = pigmentCacheTick;
                 batchPigmentTextures[local] = victim->texture;
             }
-            if (savedFbo) {
-                gl->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(previousDrawFbo));
-                gl->glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(previousReadFbo));
+            if (usedOffscreenFbo) {
+                gl->glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 gl->glViewport(0, 0, physical.width(), physical.height());
             }
             const PixelRect fullRect{0, 0, physical.width(), physical.height()};
@@ -1826,30 +2072,29 @@ RsWindow *rs_window_new(uint32_t width,uint32_t height,bool fullscreen,RsCallbac
 }
 int rs_window_run(RsWindow *window) { return window->application->exec(); }
 void rs_window_callbacks(RsWindow *window,RsCallbacks callbacks) {
-    std::lock_guard lock(window->renderCallbackMutex);
-    window->callbacks=callbacks;
-    window->window->callbacks=callbacks;
+    {
+        std::lock_guard lock(window->renderCallbackMutex);
+        window->callbacks=callbacks;
+        window->window->callbacks=callbacks;
+    }
+    if (!callbacks.update && !callbacks.render) {
+        window->setAnimationActive(false);
+    } else if (window->window->isExposed()) {
+        window->scheduleGuiUpdate();
+    }
 }
 void rs_window_delete(RsWindow *window) { delete window; }
 void rs_window_quit(RsWindow *window) {
     QMetaObject::invokeMethod(window->window.get(),[window] { window->application->quit(); },Qt::QueuedConnection);
 }
 void rs_window_wake(RsWindow *window) {
-    QMetaObject::invokeMethod(window->window.get(),[window] { window->window->update(); },Qt::QueuedConnection);
-}
-void rs_window_apply_animation(RsWindow *window) {
-    const bool active = window->animationWanted.load(std::memory_order_acquire);
-    if (active && window->animation->state()!=QAbstractAnimation::Running) window->animation->start();
-    else if (!active) window->animation->stop();
+    QMetaObject::invokeMethod(window->window.get(),[window] { window->scheduleGuiUpdate(); },Qt::QueuedConnection);
 }
 void rs_window_animate(RsWindow *window,bool active) {
-    window->animationWanted.store(active,std::memory_order_release);
-    rs_window_apply_animation(window);
+    window->setAnimationActive(active);
 }
 void rs_window_render_animate(RsWindow *window,bool active) {
-    window->animationWanted.store(active,std::memory_order_release);
-    // A later GUI request can supersede this queued render-thread request.
-    QMetaObject::invokeMethod(window->window.get(),[window] { rs_window_apply_animation(window); },Qt::QueuedConnection);
+    window->setAnimationActive(active);
 }
 void rs_window_render_wake_after(RsWindow *window,int32_t milliseconds) {
     QMetaObject::invokeMethod(window->window.get(),[window,milliseconds] {
@@ -1879,8 +2124,8 @@ void rs_window_resize(RsWindow *window,uint32_t width,uint32_t height) { window-
 void rs_window_watch(RsWindow *window,int fd,int32_t event) {
     auto *notifier = new QSocketNotifier(fd,QSocketNotifier::Read,window->window.get());
     QObject::connect(notifier,&QSocketNotifier::activated,window->window.get(),[window,event] {
-        window->callbacks.input(window->callbacks.context,event);
-        window->window->update();
+        if (window->callbacks.input) window->callbacks.input(window->callbacks.context,event);
+        window->scheduleGuiUpdate();
     });
 }
 uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graphicCount,const RsSprite *sprites,size_t spriteCount,bool direct,bool notify_painted) {
@@ -1896,7 +2141,8 @@ uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graph
     } else {
         scene = std::make_shared<Scene>();
     }
-    scene->serial = ++window->nextSerial;
+    const uint64_t serial = window->nextSerial.fetch_add(1, std::memory_order_relaxed) + 1;
+    scene->serial = serial;
     scene->notifyPainted = notify_painted;
     const auto retain = [&](const RsTexture *texture) -> GLuint {
         if (!texture) return 0;
@@ -1919,11 +2165,10 @@ uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graph
             window->spareScene->textures.clear();
         }
     } else {
-        window->pending = std::move(scene);
-        window->item->update();
-        window->window->update();
+        window->guiPendingScene = std::move(scene);
+        if (!window->inGuiUpdate) window->scheduleGuiUpdate();
     }
-    return window->nextSerial;
+    return serial;
 }
 uint32_t rs_texture_maximum_size(RsWindow *window) { return window->worker->maximumTextureSize(); }
 RsUpload *rs_texture_upload_start(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,const void *pixels) {
@@ -1986,7 +2231,7 @@ bool rs_window_capture(RsWindow *window,uint8_t *output,size_t length) {
     return true;
 }
 void rs_window_request_capture(RsWindow *window) {
-    window->capturePending=true;
-    window->window->update();
+    window->guiCapturePending=true;
+    if (!window->inGuiUpdate) window->scheduleGuiUpdate();
 }
 }

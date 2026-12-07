@@ -53,7 +53,7 @@ workload list.
   Git/tar, `qmake6`, nor Xvfb; they still need Node.js, Python 3, Fontconfig,
   `xwininfo`, D-Bus, Renderer runtime libraries, and C++17/XCB headers for the
   collector.
-- **Supported display path**: Linux X11, Qt Quick OpenGL over xcb/GLX, DRI3
+- **Supported display path**: Linux X11, Qt OpenGL over xcb/GLX, DRI3
   PresentPixmap/PresentPixmapSynced submissions on the draw thread, exactly one
   active connected output, and a fullscreen unit-scale viewport matching the
   existing mode.

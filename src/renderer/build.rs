@@ -43,7 +43,7 @@ fn main() {
     assert!(headers.is_absolute() && libraries.is_absolute());
     build.include(headers);
     println!("cargo:rustc-link-search=native={}", libraries.display());
-    for module in ["Quick", "OpenGL", "Gui", "Core"] {
+    for module in ["OpenGL", "Gui", "Core"] {
         build.include(headers.join(format!("Qt{module}")));
         println!("cargo:rustc-link-lib=Qt6{module}");
     }

@@ -70,7 +70,7 @@ export function qtDevelopmentFailures(environment = process.env) {
     return [
       "Qt installation metadata is missing absolute header/library paths",
     ];
-  return ["Core", "Gui", "Quick", "OpenGL"]
+  return ["Core", "Gui", "OpenGL"]
     .filter(
       (module) =>
         !existsSync(path.join(headers, `Qt${module}`, `Qt${module}`)) ||

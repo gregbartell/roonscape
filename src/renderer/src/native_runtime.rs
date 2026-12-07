@@ -784,6 +784,9 @@ impl WindowEvents for Runtime<'_> {
     fn render(&mut self, frame: &RenderFrame<'_>) {
         self.viewport = frame.viewport;
         self.refresh = frame.rate;
+        if let Some(diagnostics) = &mut self.diagnostics {
+            diagnostics.observe_frame(Duration::from_micros(frame.now.max(0) as u64));
+        }
         if (self.dirty || self.motion)
             && self.pacing.update_due(frame.now, frame.rate)
             && let Err(error) = self.render_inner(frame)
@@ -793,14 +796,11 @@ impl WindowEvents for Runtime<'_> {
         }
     }
 
-    fn update(&mut self, window: &Window, now: i64, viewport: Viewport, rate: u32) {
+    fn update(&mut self, window: &Window, _now: i64, viewport: Viewport, rate: u32) {
         self.refresh = rate;
         self.dirty |= self
             .wakeup
             .is_some_and(|deadline| self.clock.elapsed() >= deadline);
-        if let Some(diagnostics) = &mut self.diagnostics {
-            diagnostics.observe_frame(Duration::from_micros(now.max(0) as u64));
-        }
         let scale = window.scale();
         if viewport != self.viewport || self.key.as_ref().is_some_and(|key| key.scale != scale) {
             self.viewport = viewport;
