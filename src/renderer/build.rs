@@ -2,8 +2,10 @@ fn main() {
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let shaders = format!(
         "static const char *graphics_shader = R\"SHADER({})SHADER\";\n\
+         static const char *pigment_shader = R\"SHADER({})SHADER\";\n\
          static const char *sprite_shader = R\"SHADER({})SHADER\";\n",
         include_str!("native/graphics.frag"),
+        include_str!("native/pigment.frag"),
         include_str!("native/sprite.frag"),
     );
     std::fs::write(output.join("shaders.h"), shaders).unwrap();

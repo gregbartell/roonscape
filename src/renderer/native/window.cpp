@@ -236,22 +236,67 @@ bool decodeJpeg(const QByteArray &bytes, QSize size, QImage &pixels) {
 
 QVector4D vector(RsRect r) { return {r.x,r.y,r.width,r.height}; }
 QVector4D vector(RsColor c) { return {c.red,c.green,c.blue,c.alpha}; }
-void setPigmentCurrents(QOpenGLShaderProgram &shader, Gl &gl, size_t slot, const RsPigmentCurrents &frame) {
-    const QByteArray prefix = "pigmentCurrents["+QByteArray::number(slot)+"].";
-    const auto location = [&](const char *name) {
-        return shader.uniformLocation((prefix+name).constData());
-    };
-    gl.glUniform4fv(location("poolMotion[0]"),static_cast<GLsizei>(std::size(frame.pool_motion)),frame.pool_motion[0]);
-    gl.glUniform4fv(location("poolColorRadius[0]"),static_cast<GLsizei>(std::size(frame.pool_color_radius)),frame.pool_color_radius[0]);
-    gl.glUniform3fv(location("palette[0]"),static_cast<GLsizei>(std::size(frame.palette)),frame.palette[0]);
-    gl.glUniform4fv(location("flowBroad"),1,frame.flow_broad);
-    gl.glUniform4fv(location("flowDetail"),1,frame.flow_detail);
-    gl.glUniform2fv(location("railBounds"),1,frame.rail_bounds);
-    shader.setUniformValue(location("railLuminance"),frame.rail_luminance);
-    shader.setUniformValue(location("live"),frame.live);
-    shader.setUniformValue(location("mirrored"),frame.mirrored);
-    shader.setUniformValue(location("lightPalette"),frame.light_palette);
-    shader.setUniformValue(location("darkPaletteOnly"),frame.dark_palette_only);
+
+struct CanonicalPigmentKey {
+    int width;
+    int height;
+    float aspect;
+    float pool_motion[6][4];
+    float pool_color_radius[6][4];
+    float palette[3][3];
+    float flow_broad[4];
+    float flow_detail[4];
+    float rail_bounds[2];
+    float rail_luminance;
+    float live;
+    bool light_palette;
+    bool dark_palette_only;
+};
+
+CanonicalPigmentKey canonicalPigmentKey(int width, int height, float aspect, const RsPigmentCurrents &frame) {
+    CanonicalPigmentKey key;
+    std::memset(&key, 0, sizeof(key));
+    key.width = width;
+    key.height = height;
+    key.aspect = aspect;
+    std::memcpy(key.pool_motion, frame.pool_motion, sizeof(key.pool_motion));
+    std::memcpy(key.pool_color_radius, frame.pool_color_radius, sizeof(key.pool_color_radius));
+    std::memcpy(key.palette, frame.palette, sizeof(key.palette));
+    std::memcpy(key.flow_broad, frame.flow_broad, sizeof(key.flow_broad));
+    std::memcpy(key.flow_detail, frame.flow_detail, sizeof(key.flow_detail));
+    std::memcpy(key.rail_bounds, frame.rail_bounds, sizeof(key.rail_bounds));
+    key.rail_luminance = frame.rail_luminance;
+    key.live = frame.live;
+    key.light_palette = frame.light_palette;
+    key.dark_palette_only = frame.dark_palette_only;
+    return key;
+}
+
+bool pigmentKeysEqual(const CanonicalPigmentKey &a, const CanonicalPigmentKey &b) {
+    return std::memcmp(&a, &b, sizeof(CanonicalPigmentKey)) == 0;
+}
+
+struct PigmentFbo {
+    GLuint fbo = 0;
+    GLuint texture = 0;
+    int width = 0;
+    int height = 0;
+    CanonicalPigmentKey key{};
+    bool valid = false;
+    uint64_t lastUsed = 0;
+};
+
+void setPigmentCurrents(QOpenGLShaderProgram &shader, Gl &gl, const RsPigmentCurrents &frame) {
+    gl.glUniform4fv(shader.uniformLocation("poolMotion[0]"),static_cast<GLsizei>(std::size(frame.pool_motion)),frame.pool_motion[0]);
+    gl.glUniform4fv(shader.uniformLocation("poolColorRadius[0]"),static_cast<GLsizei>(std::size(frame.pool_color_radius)),frame.pool_color_radius[0]);
+    gl.glUniform3fv(shader.uniformLocation("palette[0]"),static_cast<GLsizei>(std::size(frame.palette)),frame.palette[0]);
+    gl.glUniform4fv(shader.uniformLocation("flowBroad"),1,frame.flow_broad);
+    gl.glUniform4fv(shader.uniformLocation("flowDetail"),1,frame.flow_detail);
+    gl.glUniform2fv(shader.uniformLocation("railBounds"),1,frame.rail_bounds);
+    shader.setUniformValue("railLuminance",frame.rail_luminance);
+    shader.setUniformValue("live",frame.live);
+    shader.setUniformValue("lightPalette",frame.light_palette);
+    shader.setUniformValue("darkPaletteOnly",frame.dark_palette_only);
 }
 class Window : public QQuickWindow {
 public:
@@ -329,7 +374,10 @@ struct RsWindow {
     SceneItem *item = nullptr;
     std::shared_ptr<UploadWorker> worker;
     std::shared_ptr<Scene> pending, current;
-    std::unique_ptr<QOpenGLShaderProgram> graphics, sharedGraphics, animatedGraphics, sprites;
+    std::unique_ptr<QOpenGLShaderProgram> graphicsSingle, graphicsMulti, sharedGraphics;
+    std::unique_ptr<QOpenGLShaderProgram> animatedGraphicsSingle, animatedGraphicsMulti, pigment, sprites;
+    std::array<PigmentFbo, 4> pigmentFbos{};
+    uint64_t pigmentCacheTick = 0;
     GLuint vao = 0;
     QByteArray error;
     bool capturePending = false;
@@ -440,7 +488,7 @@ struct RsWindow {
         return result;
     }
     void initialize() {
-        if (graphics) return;
+        if (graphicsSingle) return;
         const char *graphicsVertex=R"GLSL(#version 330 core
             out vec2 position;
             void main() {
@@ -449,13 +497,17 @@ struct RsWindow {
                 position = vec2(p.x,1.0-p.y);
             }
         )GLSL";
-        graphics = program(graphicsVertex,graphics_shader);
-        QByteArray sharedSource(graphics_shader);
-        sharedSource.replace("#version 330 core\n","#version 330 core\n#define SHARED_GEOMETRY\n");
-        sharedGraphics = program(graphicsVertex,sharedSource.constData());
-        QByteArray animatedSource(graphics_shader);
-        animatedSource.replace("#version 330 core\n","#version 330 core\n#define PIGMENT_CURRENTS\n");
-        animatedGraphics = program(graphicsVertex,animatedSource.constData());
+        const auto graphicsVariant = [](const char *defines) {
+            QByteArray source(graphics_shader);
+            source.replace("#version 330 core\n", QByteArray("#version 330 core\n") + defines);
+            return source;
+        };
+        graphicsSingle = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n").constData());
+        graphicsMulti = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n").constData());
+        sharedGraphics = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define SHARED_GEOMETRY\n").constData());
+        animatedGraphicsSingle = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n#define PIGMENT_CURRENTS\n").constData());
+        animatedGraphicsMulti = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define PIGMENT_CURRENTS\n").constData());
+        pigment = program(graphicsVertex, pigment_shader);
         sprites = program(R"GLSL(#version 330 core
             uniform vec2 viewport;
             uniform vec4 bounds;
@@ -471,13 +523,48 @@ struct RsWindow {
         )GLSL",sprite_shader);
         QOpenGLContext::currentContext()->extraFunctions()->glGenVertexArrays(1,&vao);
     }
+    void ensurePigmentFbo(Gl *gl, PigmentFbo &entry, int width, int height) {
+        if (entry.fbo && entry.width == width && entry.height == height) return;
+        gl->glActiveTexture(GL_TEXTURE0);
+        if (!entry.texture) gl->glGenTextures(1, &entry.texture);
+        gl->glBindTexture(GL_TEXTURE_2D, entry.texture);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
+        if (!entry.fbo) {
+            gl->glGenFramebuffers(1, &entry.fbo);
+            gl->glBindFramebuffer(GL_FRAMEBUFFER, entry.fbo);
+            gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, entry.texture, 0);
+            if (gl->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+                throw std::runtime_error("Cannot create Pigment Currents framebuffer");
+        }
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+        entry.width = width;
+        entry.height = height;
+        entry.valid = false;
+    }
     void cleanup() {
         current.reset();
-        graphics.reset();
+        graphicsSingle.reset();
+        graphicsMulti.reset();
         sharedGraphics.reset();
-        animatedGraphics.reset();
+        animatedGraphicsSingle.reset();
+        animatedGraphicsMulti.reset();
+        pigment.reset();
         sprites.reset();
-        if (vao) QOpenGLContext::currentContext()->extraFunctions()->glDeleteVertexArrays(1,&vao);
+        if (auto *context = QOpenGLContext::currentContext()) {
+            auto *gl = context->extraFunctions();
+            for (auto &entry : pigmentFbos) {
+                if (entry.fbo) gl->glDeleteFramebuffers(1, &entry.fbo);
+                if (entry.texture) gl->glDeleteTextures(1, &entry.texture);
+                entry = {};
+            }
+            if (vao) gl->glDeleteVertexArrays(1,&vao);
+        } else {
+            for (auto &entry : pigmentFbos) entry = {};
+        }
         vao = 0;
     }
     void paint() {
@@ -486,7 +573,7 @@ struct RsWindow {
             if (callbacks.render) callbacks.render(callbacks.context,frameTime.load(std::memory_order_relaxed),
                 renderSize.width(),renderSize.height(),renderRate,renderScale);
         }
-        if (!current || !graphics || !sprites) return;
+        if (!current || !graphicsSingle || !pigment || !sprites) return;
         auto *gl = QOpenGLContext::currentContext()->extraFunctions();
         for (auto &texture : current->textures) {
             if (texture->ready) {
@@ -497,6 +584,11 @@ struct RsWindow {
             }
         }
         const QSize physical = renderSize*renderScale;
+        if (physical.width()<=0 || physical.height()<=0 || renderSize.width()<=0 || renderSize.height()<=0) return;
+        const int fboHeight = std::min(physical.height(), 360);
+        const int fboWidth = std::max(1, std::min(physical.width(),
+            int(std::lround(double(physical.width()) * double(fboHeight) / double(physical.height())))));
+        const float logicalAspect = float(renderSize.width()) / float(renderSize.height());
         gl->glViewport(0,0,physical.width(),physical.height());
         gl->glDisable(GL_DEPTH_TEST);
         gl->glDisable(GL_STENCIL_TEST);
@@ -505,38 +597,92 @@ struct RsWindow {
         gl->glDisable(GL_BLEND);
         gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
         gl->glBindVertexArray(vao);
+        ++pigmentCacheTick;
         for (size_t batch=0;batch<current->graphics.size();batch+=3) {
+            const size_t count = std::min<size_t>(3, current->graphics.size()-batch);
             const auto &first=current->graphics[batch];
             bool shared=first.artwork_bounds.width>0 && first.artwork_bounds.height>0;
             bool animated=false;
             GLuint noiseTexture=0;
-            for (size_t i=batch;i<std::min(batch+3,current->graphics.size());++i) {
+            std::array<GLuint, 3> batchPigmentTextures{0, 0, 0};
+            bool savedFbo = false;
+            GLint previousDrawFbo = 0, previousReadFbo = 0;
+            for (size_t local=0;local<count;++local) {
+                const size_t i = batch+local;
                 const auto &g=current->graphics[i];
-                animated=animated || (g.has_pigment_currents && g.weight>0);
+                const bool slotAnimated = g.has_pigment_currents && g.weight>0;
+                animated=animated || slotAnimated;
                 if (current->graphicTextures[i][2]) noiseTexture=current->graphicTextures[i][2];
                 shared=shared && current->opaqueArtwork[i] && g.artwork_opacity==1.0f
                     && vector(g.artwork_bounds)==vector(first.artwork_bounds)
                     && vector(g.plate_bounds)==vector(first.plate_bounds)
                     && g.border_width==first.border_width
                     && g.shadow_radius==first.shadow_radius && g.shadow_y==first.shadow_y;
+                if (!slotAnimated) continue;
+                const CanonicalPigmentKey key = canonicalPigmentKey(fboWidth, fboHeight, logicalAspect, g.pigment_currents);
+                PigmentFbo *matched = nullptr;
+                for (auto &entry : pigmentFbos) {
+                    if (entry.valid && pigmentKeysEqual(entry.key, key)) {
+                        matched = &entry;
+                        break;
+                    }
+                }
+                if (matched) {
+                    matched->lastUsed = pigmentCacheTick;
+                    batchPigmentTextures[local] = matched->texture;
+                    continue;
+                }
+                PigmentFbo *victim = nullptr;
+                for (auto &entry : pigmentFbos) {
+                    if (entry.lastUsed == pigmentCacheTick) continue;
+                    if (!entry.valid) { victim = &entry; break; }
+                    if (!victim || entry.lastUsed < victim->lastUsed) victim = &entry;
+                }
+                if (!savedFbo) {
+                    gl->glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDrawFbo);
+                    gl->glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFbo);
+                    savedFbo = true;
+                    gl->glDisable(GL_BLEND);
+                    gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+                    pigment->bind();
+                }
+                ensurePigmentFbo(gl, *victim, fboWidth, fboHeight);
+                gl->glBindFramebuffer(GL_FRAMEBUFFER, victim->fbo);
+                gl->glViewport(0, 0, fboWidth, fboHeight);
+                pigment->setUniformValue("fboSize", QVector2D(fboWidth, fboHeight));
+                pigment->setUniformValue("aspect", logicalAspect);
+                setPigmentCurrents(*pigment, *gl, g.pigment_currents);
+                gl->glDrawArrays(GL_TRIANGLES, 0, 3);
+                victim->key = key;
+                victim->valid = true;
+                victim->lastUsed = pigmentCacheTick;
+                batchPigmentTextures[local] = victim->texture;
             }
-            shared=shared && !animated;
-            auto *shader=graphics.get();
-            if (animated) shader=animatedGraphics.get();
-            else if (shared) shader=sharedGraphics.get();
+            if (savedFbo) {
+                pigment->release();
+                gl->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(previousDrawFbo));
+                gl->glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(previousReadFbo));
+                gl->glViewport(0, 0, physical.width(), physical.height());
+            }
+            shared=shared && !animated && count>1;
+            const size_t slotCapacity = (count==1) ? 1 : 3;
+            auto *shader = (count==1)
+                ? (animated ? animatedGraphicsSingle.get() : graphicsSingle.get())
+                : (animated ? animatedGraphicsMulti.get() : (shared ? sharedGraphics.get() : graphicsMulti.get()));
             shader->bind();
             shader->setUniformValue("viewport",QVector2D(renderSize.width(),renderSize.height()));
             shader->setUniformValue("physicalViewport",QVector2D(physical.width(),physical.height()));
             shader->setUniformValue("noise",6);
             gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D,noiseTexture);
-            for (size_t i=0;i<3;++i) {
+            for (size_t i=0;i<slotCapacity;++i) {
                 shader->setUniformValue(("art"+QByteArray::number(i)).constData(),int(i*2));
                 shader->setUniformValue(("gradient"+QByteArray::number(i)).constData(),int(i*2+1));
+                if (animated) shader->setUniformValue(("pigment"+QByteArray::number(i)).constData(),int(7+i));
                 const QByteArray prefix = "graphics["+QByteArray::number(i)+"].";
                 const auto set = [&](const char *name,auto value) {
                     shader->setUniformValue((prefix+name).constData(),value);
                 };
-                if (batch+i>=current->graphics.size()) { set("weight",0.f); continue; }
+                if (i>=count) { set("weight",0.f); continue; }
                 const auto &g = current->graphics[batch+i];
                 const auto &textures = current->graphicTextures[batch+i];
                 if (!shared || i==0) {
@@ -555,15 +701,22 @@ struct RsWindow {
                 set("hasGradient",textures[1]!=0);
                 if (animated) {
                     set("hasPigmentCurrents",g.has_pigment_currents);
-                    if (g.has_pigment_currents && g.weight>0) {
-                        setPigmentCurrents(*shader,*gl,i,g.pigment_currents);
-                    }
+                    set("pigmentMirrored",g.pigment_currents.mirrored);
+                    gl->glActiveTexture(GL_TEXTURE7+i);
+                    gl->glBindTexture(GL_TEXTURE_2D,batchPigmentTextures[i]);
                 }
                 gl->glUniform3ui(shader->uniformLocation((prefix+"steps").constData()),g.origin,g.step_x,g.step_y);
                 gl->glActiveTexture(GL_TEXTURE0+i*2); gl->glBindTexture(GL_TEXTURE_2D,textures[0]);
                 gl->glActiveTexture(GL_TEXTURE0+i*2+1); gl->glBindTexture(GL_TEXTURE_2D,textures[1]);
             }
-            if (batch) { gl->glEnable(GL_BLEND); gl->glBlendFunc(GL_ONE,GL_ONE); gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE); }
+            if (batch) {
+                gl->glEnable(GL_BLEND);
+                gl->glBlendFunc(GL_ONE,GL_ONE);
+                gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
+            } else {
+                gl->glDisable(GL_BLEND);
+                gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+            }
             gl->glDrawArrays(GL_TRIANGLES,0,3);
             shader->release();
         }

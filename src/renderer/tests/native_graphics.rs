@@ -142,6 +142,8 @@ impl WindowEvents for GradientCheck<'_> {
 }
 
 const CURRENTS_VIEWPORT: Viewport = Viewport::new(641, 367);
+const UPSCALED_ODD_VIEWPORT: Viewport = Viewport::new(1291, 733);
+const UPSCALED_HD_VIEWPORT: Viewport = Viewport::new(1920, 1080);
 const PIGMENT_TEST_ARTWORK_PIXEL: [u8; 4] = [184, 160, 179, 255];
 const BLENDS: [(&str, [f32; 3]); 4] = [
     ("reveal early", [0.83, 0.17, 0.0]),
@@ -159,7 +161,8 @@ fn quadrant_cover(colors: [[u8; 3]; 4]) -> gdk_pixbuf::Pixbuf {
     gdk_pixbuf::Pixbuf::from_mut_slice(pixels, gdk_pixbuf::Colorspace::Rgb, false, 8, 64, 64, 192)
 }
 
-fn currents_graphic<'a>(
+fn currents_graphic_at<'a>(
+    viewport: Viewport,
     currents: &PigmentCurrents,
     palette: PresentationPalette,
     preference: PalettePreference,
@@ -172,7 +175,7 @@ fn currents_graphic<'a>(
             currents,
             palette,
             preference,
-            CURRENTS_VIEWPORT,
+            viewport,
             flip,
             Duration::from_millis(millis),
             live,
@@ -186,16 +189,40 @@ fn currents_graphic<'a>(
     }
 }
 
-fn currents_layouts() -> (NowPlayingLayout, NowPlayingLayout) {
+fn currents_graphic<'a>(
+    currents: &PigmentCurrents,
+    palette: PresentationPalette,
+    preference: PalettePreference,
+    flip: LayoutFlip,
+    millis: u64,
+    live: f32,
+) -> Graphic<'a> {
+    currents_graphic_at(
+        CURRENTS_VIEWPORT,
+        currents,
+        palette,
+        preference,
+        flip,
+        millis,
+        live,
+    )
+}
+
+fn currents_layouts_at(viewport: Viewport, flip: LayoutFlip) -> (NowPlayingLayout, NowPlayingLayout) {
     let snapshot = parse_snapshot(include_str!("../../shared/fixtures/playing.json")).unwrap();
-    let Presentation::NowPlaying(presentation) = presentation_from_snapshot(&snapshot).unwrap()
+    let Presentation::NowPlaying(mut presentation) = presentation_from_snapshot(&snapshot).unwrap()
     else {
         panic!("Playing Fixture Scenario needs a Now Playing Screen");
     };
+    presentation.layout_flip = flip;
     (
-        NowPlayingLayout::for_composition_progress(&presentation, CURRENTS_VIEWPORT, 0.0),
-        NowPlayingLayout::for_composition_progress(&presentation, CURRENTS_VIEWPORT, 1.0),
+        NowPlayingLayout::for_composition_progress(&presentation, viewport, 0.0),
+        NowPlayingLayout::for_composition_progress(&presentation, viewport, 1.0),
     )
+}
+
+fn currents_layouts() -> (NowPlayingLayout, NowPlayingLayout) {
+    currents_layouts_at(CURRENTS_VIEWPORT, LayoutFlip::ArtworkLeft)
 }
 
 fn add_pigment_currents_cases<'a>(
@@ -412,6 +439,226 @@ fn add_pigment_currents_cases<'a>(
             viewport: CURRENTS_VIEWPORT,
         });
     }
+
+    // Upscaled odd (1291x733) and HD (1920x1080) viewports exceed the FBO
+    // height cap so bilinear upsampling, canonical deduplication, cache
+    // invalidation, and border clamping are exercised directly.
+    let mono_dark_cover = quadrant_cover([[24, 24, 24]; 4]);
+    let (mono_dark_palette, mono_dark) =
+        PigmentCurrents::prepare(&mono_dark_cover, dark_only).unwrap();
+    let capture_at = |cases: &mut VecDeque<GradientCase<'a>>,
+                      viewport,
+                      name,
+                      graphics,
+                      sprites| {
+        cases.push_back(GradientCase {
+            scene: Scene { graphics, sprites },
+            expected: ExpectedPixels::Capture(name),
+            viewport,
+        });
+    };
+
+    let odd = UPSCALED_ODD_VIEWPORT;
+    let odd_lookup = NowPlayingGradientLookup::new(bright_palette, odd);
+    let odd_gradient = uploader.lookup(&odd_lookup.colors).unwrap();
+    let odd_bright = |millis| {
+        let mut frame = currents_graphic_at(odd, &bright, bright_palette, balanced, left, millis, 1.0);
+        frame.gradient = Some(odd_gradient.clone());
+        frame.noise = Some(noise.clone());
+        frame.geometry.origin = odd_lookup.origin;
+        frame.geometry.step_x = odd_lookup.step_x;
+        frame.geometry.step_y = odd_lookup.step_y;
+        frame
+    };
+    let odd_vivid = |flip, millis, live| {
+        currents_graphic_at(odd, &vivid, vivid_palette, balanced, flip, millis, live)
+    };
+    let odd_oled = currents_graphic_at(odd, &dark, dark_palette, dark_only, left, 0, 1.0);
+    let odd_mono = currents_graphic_at(odd, &mono_dark, mono_dark_palette, dark_only, left, 0, 1.0);
+    let odd_vivid_left = odd_vivid(left, 0, 1.0);
+    let odd_vivid_right = odd_vivid(right, 0, 1.0);
+    let odd_vivid_later = odd_vivid(left, 5000, 1.0);
+    let odd_vivid_settled = odd_vivid(left, 5000, 0.0);
+    let mut odd_vivid_dimmed = odd_vivid_settled.clone();
+    odd_vivid_dimmed.geometry.weight = 0.35;
+    let mut odd_static = odd_bright(0);
+    odd_static.pigment_currents = None;
+
+    for (name, frame) in [
+        ("up1291 start", odd_bright(0)),
+        ("up1291 next", odd_bright(16)),
+        ("up1291 later", odd_bright(5000)),
+        ("up1291 oled", odd_oled),
+        ("up1291 mono dark", odd_mono),
+        ("up1291 vivid left", odd_vivid_left.clone()),
+        ("up1291 vivid right", odd_vivid_right.clone()),
+        ("up1291 vivid later", odd_vivid_later),
+        ("up1291 vivid settled", odd_vivid_settled),
+        ("up1291 vivid dimmed", odd_vivid_dimmed),
+    ] {
+        capture_at(cases, odd, name, vec![frame], vec![]);
+    }
+
+    // Canonical FBO deduplication & same-artwork Layout Flip blends at 1291x733.
+    let mut flip_left = odd_vivid_left.clone();
+    flip_left.geometry.weight = 0.31;
+    let mut flip_right = odd_vivid_right.clone();
+    flip_right.geometry.weight = 0.69;
+    capture_at(cases, odd, "up1291 flip blend", vec![flip_left, flip_right], vec![]);
+
+    let mut same_a = odd_vivid_left.clone();
+    same_a.geometry.weight = 0.5;
+    let mut same_b = odd_vivid_left.clone();
+    same_b.geometry.weight = 0.5;
+    capture_at(cases, odd, "up1291 same blend", vec![same_a, same_b], vec![]);
+
+    // Static <-> animated toggle at 1291x733.
+    capture_at(cases, odd, "up1291 static", vec![odd_static], vec![]);
+
+    // Multi-slot (1, 2, 3, 4 slots) & single-slot Pigment Currents parity
+    // with and without artwork, including multi-batch additive blending (4 slots).
+    let make_slot = |artwork: Option<Texture<'a>>, weight: f32| {
+        let mut frame = odd_vivid_left.clone();
+        frame.geometry.weight = weight;
+        if let Some(texture) = artwork {
+            let bounds = Rect::new(160.25, 150.5, 320.75, 320.125);
+            frame.artwork = Some(texture);
+            frame.geometry.artwork_bounds = bounds;
+            frame.geometry.border = Color::new(vivid_palette.primary_text, 0.2);
+            frame.geometry.border_width = 2.0;
+            frame.geometry.plate_bounds = Rect::new(
+                bounds.x + 12.0,
+                bounds.y + 8.0,
+                bounds.width,
+                bounds.height,
+            );
+            frame.geometry.plate = Color::new(vivid_palette.accent, 1.0);
+            frame.geometry.shadow_radius = 20.0;
+            frame.geometry.shadow_y = 6.0;
+            frame.geometry.shadow_alpha = 0.4;
+        }
+        frame
+    };
+    for with_artwork in [false, true] {
+        let art = || with_artwork.then(|| opaque_artwork.clone());
+        cases.push_back(GradientCase {
+            scene: Scene {
+                graphics: vec![make_slot(art(), 1.0)],
+                sprites: vec![],
+            },
+            expected: ExpectedPixels::SaveReference,
+            viewport: odd,
+        });
+        for weights in [
+            vec![0.5_f32, 0.5],
+            vec![0.5, 0.25, 0.25],
+            vec![0.25, 0.25, 0.25, 0.25],
+        ] {
+            cases.push_back(GradientCase {
+                scene: Scene {
+                    graphics: weights.into_iter().map(|w| make_slot(art(), w)).collect(),
+                    sprites: vec![],
+                },
+                expected: ExpectedPixels::SavedReferenceWithin(1),
+                viewport: odd,
+            });
+        }
+    }
+
+    // Fractional artwork edges: opaque RGB vs RGBA exact equivalence (0 LSB)
+    // and OLED pixel-shift parity (scale 1.0 and 2.0) on Pigment Currents.
+    let shifted_currents = |artwork: Texture<'a>, x: f32, y: f32| {
+        let mut frame = odd_vivid_left.clone();
+        let bounds = Rect::new(160.25 + x, 150.5 + y, 320.75, 320.125);
+        frame.artwork = Some(artwork);
+        frame.geometry.artwork_bounds = bounds;
+        frame.geometry.border = Color::new(vivid_palette.primary_text, 0.16);
+        frame.geometry.border_width = 2.0;
+        frame.geometry.plate_bounds = Rect::new(
+            bounds.x + 12.0,
+            bounds.y + 8.0,
+            bounds.width,
+            bounds.height,
+        );
+        frame.geometry.plate = Color::new(vivid_palette.accent, 1.0);
+        frame.geometry.shadow_radius = 28.0;
+        frame.geometry.shadow_y = 6.0;
+        frame.geometry.shadow_alpha = 0.38;
+        Scene {
+            graphics: vec![frame],
+            sprites: vec![],
+        }
+    };
+    cases.push_back(GradientCase {
+        scene: shifted_currents(rgba_artwork.clone(), 0.0, 0.0),
+        expected: ExpectedPixels::SaveReference,
+        viewport: odd,
+    });
+    cases.push_back(GradientCase {
+        scene: shifted_currents(opaque_artwork.clone(), 0.0, 0.0),
+        expected: ExpectedPixels::SavedReference,
+        viewport: odd,
+    });
+    for (device_scale, offset, logical_x, logical_y) in [
+        (1.0, LayoutOffset { x: 18.0, y: -12.0 }, 18.0, -12.0),
+        (2.0, LayoutOffset { x: 3.0, y: 2.0 }, 1.5, 1.0),
+    ] {
+        cases.push_back(GradientCase {
+            scene: shifted_currents(opaque_artwork.clone(), logical_x, logical_y),
+            expected: ExpectedPixels::SaveReference,
+            viewport: odd,
+        });
+        let mut shifted = shifted_currents(opaque_artwork.clone(), 0.0, 0.0);
+        shifted.apply_oled_protection(offset, device_scale, 1.0);
+        cases.push_back(GradientCase {
+            scene: shifted,
+            expected: ExpectedPixels::SavedReference,
+            viewport: odd,
+        });
+    }
+
+    // Upscaled 1920x1080 captures (also exercises viewport resize invalidation).
+    let hd = UPSCALED_HD_VIEWPORT;
+    capture_at(
+        cases,
+        hd,
+        "up1080 oled",
+        vec![currents_graphic_at(hd, &dark, dark_palette, dark_only, left, 0, 1.0)],
+        vec![],
+    );
+    capture_at(
+        cases,
+        hd,
+        "up1080 vivid left",
+        vec![currents_graphic_at(hd, &vivid, vivid_palette, balanced, left, 0, 1.0)],
+        vec![],
+    );
+    capture_at(
+        cases,
+        hd,
+        "up1080 vivid right",
+        vec![currents_graphic_at(hd, &vivid, vivid_palette, balanced, right, 0, 1.0)],
+        vec![],
+    );
+
+    // Return to 1291x733 after resize and static toggle to confirm clean cache
+    // invalidation and determinism.
+    capture_at(cases, odd, "up1291 start repeat", vec![odd_bright(0)], vec![]);
+
+    // Empty-graphics clear check: bright Pigment Currents frame immediately
+    // followed by graphics: vec![] with a small sprite must leave every pixel
+    // outside the sprite solid black [0, 0, 0, 255].
+    let empty_sprite = Sprite {
+        geometry: SpriteGeometry {
+            bounds: Rect::new(40.0, 40.0, 60.0, 40.0),
+            clip: Rect::viewport(odd),
+            color: Color::new(Rgb { red: 200, green: 120, blue: 80 }, 1.0),
+            ..SpriteGeometry::default()
+        },
+        ..Sprite::default()
+    };
+    capture_at(cases, odd, "up1291 empty after bright", vec![], vec![empty_sprite]);
+
     [bright_palette, vivid_palette]
 }
 
@@ -617,6 +864,297 @@ fn check_currents_blends(captures: &Captures, bright_palette: PresentationPalett
             }
         }
     }
+}
+
+fn max_identical_run(pixels: &[[u8; 4]], width: usize, height: usize) -> (usize, usize) {
+    let mut max_h = 1usize;
+    for row in pixels.chunks_exact(width) {
+        let mut run = 1usize;
+        for pair in row.windows(2) {
+            if pair[0] == pair[1] {
+                run += 1;
+                max_h = max_h.max(run);
+            } else {
+                run = 1;
+            }
+        }
+    }
+    let mut max_v = 1usize;
+    for x in 0..width {
+        let mut run = 1usize;
+        for y in 1..height {
+            if pixels[y * width + x] == pixels[(y - 1) * width + x] {
+                run += 1;
+                max_v = max_v.max(run);
+            } else {
+                run = 1;
+            }
+        }
+    }
+    (max_h, max_v)
+}
+
+fn check_upscaled_pigment_currents(
+    captures: &Captures,
+    bright_palette: PresentationPalette,
+    vivid_palette: PresentationPalette,
+) {
+    let pixels = |name| captured_pixels(captures, name);
+    let channel_step =
+        |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    let luminance = |p: [u8; 4]| pixel_rgb(p).relative_luminance();
+
+    let check_viewport_invariants = |viewport: Viewport,
+                                     label: &str,
+                                     oled_name: &str,
+                                     left_name: &str,
+                                     right_name: &str| {
+        let width = viewport.width_px as usize;
+        let height = viewport.height_px as usize;
+        let oled = captured_pixels(captures, oled_name);
+        let left = captured_pixels(captures, left_name);
+        let right = captured_pixels(captures, right_name);
+
+        // Bit-exact 0 LSB horizontal ArtworkRight mirroring across entire viewport.
+        for (y, (l_row, r_row)) in left
+            .chunks_exact(width)
+            .zip(right.chunks_exact(width))
+            .enumerate()
+        {
+            assert!(
+                l_row.iter().eq(r_row.iter().rev()),
+                "{label}: ArtworkRight must mirror ArtworkLeft bit-exactly on row {y}"
+            );
+        }
+
+        // darkPaletteOnly OLED luminance bounds (< 0.042 everywhere, > 0.015 visible).
+        let mut max_lum = 0.0_f64;
+        let mut min_lum = 1.0_f64;
+        for &p in oled {
+            let l = luminance(p);
+            max_lum = max_lum.max(l);
+            min_lum = min_lum.min(l);
+        }
+        assert!(
+            max_lum < 0.042,
+            "{label}: OLED darkPaletteOnly luminance {max_lum:.6} exceeded 0.042"
+        );
+        assert!(
+            max_lum > 0.015,
+            "{label}: OLED darkPaletteOnly max luminance {max_lum:.6} fell below 0.015"
+        );
+
+        // Full-height horizontal and vertical longest dark run <= 24 (including edges).
+        let (max_h, max_v) = max_identical_run(oled, width, height);
+        assert!(
+            max_h <= 24 && max_v <= 24,
+            "{label}: OLED dark runs exceeded 24px (H={max_h}, V={max_v})"
+        );
+
+        // Clean border/edge clamping and full-frame neighbor smoothness <= 5 LSB.
+        let mut max_neighbor_step = 0u8;
+        for frame in [oled, left, right] {
+            for y in 0..height {
+                for x in 0..width {
+                    let i = y * width + x;
+                    if x + 1 < width {
+                        let step = channel_step(&frame[i], &frame[i + 1]);
+                        max_neighbor_step = max_neighbor_step.max(step);
+                        assert!(
+                            step <= 5,
+                            "{label}: horizontal step {step} > 5 at ({x}, {y})"
+                        );
+                    }
+                    if y + 1 < height {
+                        let step = channel_step(&frame[i], &frame[i + width]);
+                        max_neighbor_step = max_neighbor_step.max(step);
+                        assert!(
+                            step <= 5,
+                            "{label}: vertical step {step} > 5 at ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Lyric Reel rail contrast >= 7.0:1 (primary) and >= 3.5:1 (secondary)
+        // on both ArtworkLeft and ArtworkRight.
+        let mut min_primary = f64::INFINITY;
+        let mut min_secondary = f64::INFINITY;
+        for (flip, frame) in [
+            (LayoutFlip::ArtworkLeft, left),
+            (LayoutFlip::ArtworkRight, right),
+        ] {
+            let (_, lyrics) = currents_layouts_at(viewport, flip);
+            let rail_start = lyrics.information.left_viewport_x_px as usize;
+            let rail_end = rail_start + lyrics.lyric_width_px as usize;
+            for (y, row) in frame.chunks_exact(width).enumerate() {
+                for (dx, &p) in row[rail_start..rail_end].iter().enumerate() {
+                    let bg = pixel_rgb(p);
+                    let primary = bg.contrast_ratio(vivid_palette.primary_text);
+                    let secondary = bg.contrast_ratio(vivid_palette.secondary_text);
+                    min_primary = min_primary.min(primary);
+                    min_secondary = min_secondary.min(secondary);
+                    assert!(
+                        primary >= 7.0 && secondary >= 3.5,
+                        "{label} ({flip:?}): rail contrast at ({}, {y}) primary={primary:.2} secondary={secondary:.2}",
+                        rail_start + dx
+                    );
+                }
+            }
+        }
+
+        println!(
+            "upscaled {label} ({}x{}): mirror=0LSB, dark_lum=[{min_lum:.5}, {max_lum:.5}], dark_run=(H={max_h}, V={max_v}), rail_contrast=(primary>={min_primary:.2}:1, secondary>={min_secondary:.2}:1), max_neighbor_step={max_neighbor_step}LSB",
+            width, height
+        );
+    };
+
+    check_viewport_invariants(
+        UPSCALED_ODD_VIEWPORT,
+        "1291x733",
+        "up1291 oled",
+        "up1291 vivid left",
+        "up1291 vivid right",
+    );
+    check_viewport_invariants(
+        UPSCALED_HD_VIEWPORT,
+        "1920x1080",
+        "up1080 oled",
+        "up1080 vivid left",
+        "up1080 vivid right",
+    );
+
+    // Monochrome dark cover full-height H/V dithering check at 1291x733.
+    let odd_w = UPSCALED_ODD_VIEWPORT.width_px as usize;
+    let odd_h = UPSCALED_ODD_VIEWPORT.height_px as usize;
+    let mono = pixels("up1291 mono dark");
+    let mono_max_lum = mono.iter().map(|&p| luminance(p)).fold(0.0_f64, f64::max);
+    let (mono_h, mono_v) = max_identical_run(mono, odd_w, odd_h);
+    assert!(
+        mono_max_lum < 0.042,
+        "1291x733 mono dark luminance {mono_max_lum:.6} exceeded 0.042"
+    );
+    assert!(
+        mono_h <= 24 && mono_v <= 24,
+        "1291x733 mono dark runs exceeded 24px (H={mono_h}, V={mono_v})"
+    );
+    println!(
+        "upscaled 1291x733 mono dark: max_lum={mono_max_lum:.5}, dark_run=(H={mono_h}, V={mono_v})"
+    );
+
+    // Temporal smoothness (16 ms <= 3 LSB) and cache invalidation across time,
+    // live, static toggle, and viewport resize at 1291x733.
+    let start = pixels("up1291 start");
+    let next = pixels("up1291 next");
+    let later = pixels("up1291 later");
+    let max_16ms_step = start
+        .iter()
+        .zip(next)
+        .map(|(a, b)| channel_step(a, b))
+        .max()
+        .unwrap();
+    assert!(
+        max_16ms_step <= 3,
+        "1291x733 16ms step {max_16ms_step} exceeded 3 LSB"
+    );
+    let moved = start
+        .iter()
+        .zip(later)
+        .filter(|(a, b)| channel_step(a, b) >= 5)
+        .count();
+    assert!(
+        moved > start.len() / 10,
+        "1291x733 time change only moved {moved} pixels (stale cache?)"
+    );
+    assert_eq!(
+        captures["up1291 start"], captures["up1291 start repeat"],
+        "1291x733 frame after static toggle and resize must match start bit-exactly"
+    );
+    assert_eq!(
+        captures["up1291 static"],
+        NowPlayingGradient::new(bright_palette, UPSCALED_ODD_VIEWPORT).rgba8(),
+        "1291x733 static fallback after animated frame must match bit-exactly"
+    );
+
+    // Live -> settled (cache invalidation on live) & settled -> dimmed (weight scaling).
+    let vivid_later = pixels("up1291 vivid later");
+    let vivid_settled = pixels("up1291 vivid settled");
+    let lit = vivid_later
+        .iter()
+        .zip(vivid_settled)
+        .filter(|(live, rest)| luminance(**live) > luminance(**rest) + 0.004)
+        .count();
+    assert!(
+        lit > vivid_later.len() / 20,
+        "1291x733 live->settled glow difference only hit {lit} pixels (stale cache?)"
+    );
+    let vivid_dimmed = pixels("up1291 vivid dimmed");
+    for (i, (dimmed, settled)) in vivid_dimmed.iter().zip(vivid_settled).enumerate() {
+        for c in 0..3 {
+            let expected = (f32::from(settled[c]) * 0.35).round() as u8;
+            assert!(
+                dimmed[c].abs_diff(expected) <= 1,
+                "1291x733 dimmed pixel {i} channel {c}: got {}, expected {expected}",
+                dimmed[c]
+            );
+        }
+    }
+
+    // Canonical FBO deduplication blends: (vivid_left @ 0.31) + (vivid_right @ 0.69)
+    // and (vivid_left @ 0.5) + (vivid_left @ 0.5).
+    let vivid_left = pixels("up1291 vivid left");
+    let vivid_right = pixels("up1291 vivid right");
+    for (i, actual) in pixels("up1291 flip blend").iter().enumerate() {
+        for c in 0..3 {
+            let expected =
+                (f32::from(vivid_left[i][c]) * 0.31 + f32::from(vivid_right[i][c]) * 0.69).round()
+                    as u8;
+            assert!(
+                actual[c].abs_diff(expected) <= 1,
+                "1291x733 flip blend mismatch at pixel {i} channel {c}: got {}, expected {expected}",
+                actual[c]
+            );
+        }
+    }
+    for (i, actual) in pixels("up1291 same blend").iter().enumerate() {
+        for c in 0..3 {
+            assert!(
+                actual[c].abs_diff(vivid_left[i][c]) <= 1,
+                "1291x733 same-artwork blend mismatch at pixel {i} channel {c}: got {}, expected {}",
+                actual[c],
+                vivid_left[i][c]
+            );
+        }
+    }
+
+    // Empty-graphics clear check after bright Pigment Currents frame.
+    let empty_after_bright = pixels("up1291 empty after bright");
+    let mut non_black_sprite_pixels = 0usize;
+    for y in 0..odd_h {
+        for x in 0..odd_w {
+            let p = empty_after_bright[y * odd_w + x];
+            let inside_sprite = (38..102).contains(&x) && (38..82).contains(&y);
+            if inside_sprite {
+                if p != [0, 0, 0, 255] {
+                    non_black_sprite_pixels += 1;
+                }
+            } else {
+                assert_eq!(
+                    p,
+                    [0, 0, 0, 255],
+                    "Expected cleared black background outside sprite at ({x}, {y}), got {p:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        non_black_sprite_pixels > 0,
+        "Empty-graphics sprite should still render inside its bounds"
+    );
+    println!(
+        "upscaled 1291x733 cache/dedup/clear: max_16ms_step={max_16ms_step}LSB, moved={moved}, glow_lit={lit}, flip_blend<=1LSB, same_blend<=1LSB, empty_clear=OK"
+    );
 }
 
 fn pixel_rgb([red, green, blue, _]: [u8; 4]) -> Rgb {
@@ -1253,4 +1791,5 @@ fn main() {
     check_currents_motion_and_polarity(&check.captures);
     check_lyric_rail_and_foreground(&check.captures, vivid_palette);
     check_currents_blends(&check.captures, bright_palette);
+    check_upscaled_pigment_currents(&check.captures, bright_palette, vivid_palette);
 }
