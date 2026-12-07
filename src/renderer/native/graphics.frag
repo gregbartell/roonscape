@@ -125,6 +125,8 @@ vec3 drawGraphic(int slot, sampler2D artwork, isampler2D lookup) {
 #endif
     background = g.hasGradient ? gradientColor(g, lookup) : g.background.rgb;
     if (g.bounds.z <= 0.0 || g.bounds.w <= 0.0 || g.artworkOpacity <= 0.0) return background;
+    if (g.hasArtwork && inner == 1.0 && texel.a == 1.0 && g.borderWidth >= 0.0)
+        return mix(background, texel.rgb, g.artworkOpacity);
     vec3 result = background;
     vec4 shadowBounds = g.bounds + vec4(0, g.shadowY, 0, 0);
     result = mix(result, g.background.rgb, shadow(p, shadowBounds, g.shadowRadius)*g.shadowAlpha);

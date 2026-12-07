@@ -890,6 +890,7 @@ struct RsWindow {
     }
     void renderLoop() {
         bool glInitialized = false;
+        bool glCurrent = false;
         int consecutiveFastSwaps = 0;
         int64_t nextAnimatedMicros = 0;
         for (;;) {
@@ -952,15 +953,20 @@ struct RsWindow {
                 }
             }
             if (doTeardown) {
-                if (glInitialized && renderContext) {
-                    if (window && renderContext->makeCurrent(window.get())) {
-                        cleanup();
+                if (renderContext) {
+                    if (glInitialized) {
+                        if (window && (glCurrent || renderContext->makeCurrent(window.get()))) {
+                            cleanup();
+                            renderContext->doneCurrent();
+                        } else {
+                            cleanup();
+                        }
+                        glInitialized = false;
+                    } else if (glCurrent) {
                         renderContext->doneCurrent();
-                    } else {
-                        cleanup();
                     }
-                    glInitialized = false;
                 }
+                glCurrent = false;
                 {
                     std::lock_guard lock(renderMutex);
                     sharedSurfaceTeardown = false;
@@ -983,23 +989,39 @@ struct RsWindow {
             submissionScene = 0;
             frameTime.store(beginMicros, std::memory_order_relaxed);
             frameSerial.fetch_add(1, std::memory_order_relaxed);
-            if (!renderContext->makeCurrent(window.get())) {
-                bufferAgeTracker.invalidate();
-                consecutiveFastSwaps = 0;
-                continue;
+            const bool alreadyCurrent = glCurrent
+                && !invalidateSurface
+                && QOpenGLContext::currentContext() == renderContext.get()
+                && renderContext->surface() == window.get();
+            if (!alreadyCurrent) {
+                if (!renderContext->makeCurrent(window.get())) {
+                    glCurrent = false;
+                    bufferAgeTracker.invalidate();
+                    consecutiveFastSwaps = 0;
+                    continue;
+                }
+                glCurrent = true;
             }
+            bool shouldSwap = false;
             try {
                 if (!glInitialized) {
                     initialize();
                     glInitialized = true;
                 }
                 const uint32_t bufferAge = queryBufferAge();
-                paint(bufferAge);
+                shouldSwap = paint(bufferAge);
             } catch (const std::exception &e) {
                 bufferAgeTracker.invalidate();
                 submissionFrame = 0;
                 submissionScene = 0;
                 fail(e.what());
+                break;
+            }
+            if (!shouldSwap) {
+                consecutiveFastSwaps = 0;
+                nextAnimatedMicros = 0;
+                submissionFrame = 0;
+                submissionScene = 0;
                 continue;
             }
             renderContext->swapBuffers(window.get());
@@ -1033,14 +1055,19 @@ struct RsWindow {
                 nextAnimatedMicros = 0;
             }
         }
-        if (glInitialized && renderContext) {
-            if (window && renderContext->makeCurrent(window.get())) {
-                cleanup();
+        if (renderContext) {
+            if (glInitialized) {
+                if (window && (glCurrent || renderContext->makeCurrent(window.get()))) {
+                    cleanup();
+                    renderContext->doneCurrent();
+                } else {
+                    cleanup();
+                }
+                glInitialized = false;
+            } else if (glCurrent) {
                 renderContext->doneCurrent();
-            } else {
-                cleanup();
             }
-            glInitialized = false;
+            glCurrent = false;
         }
         renderContext.reset();
         {
@@ -1251,17 +1278,27 @@ struct RsWindow {
                 const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
                 return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
             }
-            vec3 samplePigment(sampler2D tex, bool mirrored) {
-                ivec2 pixel = ivec2(gl_FragCoord.xy);
-                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+            vec3 samplePigment(sampler2D tex, ivec2 basePixel, bool mirrored) {
+                ivec2 pixel = basePixel;
                 if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
                 vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
                 return clamp(texture(tex, uv).rgb + ignDither(pixel), 0.0, 1.0);
             }
             void main() {
+                ivec2 basePixel = ivec2(gl_FragCoord.xy);
+                basePixel.y = int(physicalViewport.y) - 1 - basePixel.y;
                 vec3 result = vec3(0.0);
-                if (weight0 > 0.0) result += samplePigment(pigment0, mirrored0) * weight0;
-                if (weight1 > 0.0) result += samplePigment(pigment1, mirrored1) * weight1;
+                if (mirrored0 == mirrored1) {
+                    ivec2 pixel = basePixel;
+                    if (mirrored0) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
+                    vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
+                    vec3 d = ignDither(pixel);
+                    if (weight0 > 0.0) result += clamp(texture(pigment0, uv).rgb + d, 0.0, 1.0) * weight0;
+                    if (weight1 > 0.0) result += clamp(texture(pigment1, uv).rgb + d, 0.0, 1.0) * weight1;
+                } else {
+                    if (weight0 > 0.0) result += samplePigment(pigment0, basePixel, mirrored0) * weight0;
+                    if (weight1 > 0.0) result += samplePigment(pigment1, basePixel, mirrored1) * weight1;
+                }
                 color = vec4(result, 1.0);
             }
         )GLSL";
@@ -1649,7 +1686,7 @@ struct RsWindow {
         glxQueryDrawable = nullptr;
         lastGlxDrawable = 0;
     }
-    void paint(uint32_t bufferAge) {
+    bool paint(uint32_t bufferAge) {
         renderedNotifyPainted.store(false, std::memory_order_relaxed);
         {
             std::lock_guard lock(renderCallbackMutex);
@@ -1659,14 +1696,14 @@ struct RsWindow {
         auto *context = QOpenGLContext::currentContext();
         if (!context) {
             bufferAgeTracker.invalidate();
-            return;
+            return false;
         }
         auto *gl = context->extraFunctions();
         if (worker) worker->retirePaintFences(gl);
         const QSize physical = renderSize*renderScale;
         if (physical.width()<=0 || physical.height()<=0 || renderSize.width()<=0 || renderSize.height()<=0) {
             bufferAgeTracker.invalidate();
-            return;
+            return false;
         }
         if (!current || !graphicsSingle.shader || !pigment || !sprites) {
             gl->glViewport(0,0,physical.width(),physical.height());
@@ -1674,7 +1711,7 @@ struct RsWindow {
             gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
             gl->glClear(GL_COLOR_BUFFER_BIT);
             bufferAgeTracker.invalidate();
-            return;
+            return true;
         }
         bool didEmptyClear = false;
         bool hasCleanInnerArt = false;
@@ -1929,6 +1966,7 @@ struct RsWindow {
                 if (!active0 && !active1) {
                     gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
                     gl->glClear(GL_COLOR_BUFFER_BIT);
+                    didEmptyClear = true;
                     continue;
                 }
                 const SlotRegions reg0 = computeSlotRegions(g0, current->opaqueArtwork[0], renderSize, physical);
@@ -2191,10 +2229,13 @@ struct RsWindow {
             for (auto &texture : current->textures)
                 texture->lastUseEpoch.store(epoch, std::memory_order_release);
         }
+        const bool notifyPainted = current->notifyPainted || wasCaptured;
+        current->notifyPainted = false;
         renderedSerial.store(current->serial,std::memory_order_relaxed);
-        renderedNotifyPainted.store(current->notifyPainted || wasCaptured,std::memory_order_relaxed);
+        renderedNotifyPainted.store(notifyPainted,std::memory_order_relaxed);
         submissionFrame = frameSerial.load(std::memory_order_relaxed);
         submissionScene = current->serial;
+        return true;
     }
 };
 
