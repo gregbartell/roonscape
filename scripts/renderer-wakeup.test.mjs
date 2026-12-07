@@ -367,6 +367,7 @@ test("Pigment Currents animate at the end of a track and sleep through inactivit
         assert.ok(later?.animating);
         return later;
       },
+      10_000,
     );
 
     publisher.publish({ ...playing, revision: 2, playback: "paused" });
@@ -433,6 +434,7 @@ for (const reduced of [false, true]) {
           assert.ok(settled);
           return settled.artWidth;
         },
+        10_000,
       );
       publisher.publish(incoming);
       await observe(

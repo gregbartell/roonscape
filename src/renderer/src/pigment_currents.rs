@@ -18,8 +18,12 @@ const WOBBLE_SECONDS: Range<f64> = 19.0..31.0;
 const PROBE_HORIZONTAL_SECONDS: Range<f64> = 11.0..19.0;
 const PROBE_VERTICAL_SECONDS: Range<f64> = 13.0..22.0;
 
+const FLOW_ORBIT_RADIUS: f64 = 24.0;
+const FLOW_BROAD_SPEEDS: [f64; 2] = [0.048, 0.045];
+const FLOW_DETAIL_SPEEDS: [f64; 2] = [0.072, 0.066];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ColorPocket {
+struct ColorPocket {
     pub color: Oklab,
     pub share: f64,
     pub home: [f64; 2],
@@ -57,8 +61,8 @@ impl PigmentCurrents {
         ]
         .map(Rgb::oklab);
         let lightness_bounds = pool_lightness_bounds(preference, palette_fields);
-        let cover = Cover::prepare(&sampled, palette_fields, palette.accent.oklab());
-        let pools = prepare_pools(&cover.pockets, palette_fields, lightness_bounds, cover.seed);
+        let (cover, pockets) = Cover::prepare(&sampled, palette_fields, palette.accent.oklab());
+        let pools = prepare_pools(&pockets, palette_fields, lightness_bounds, cover.seed);
         Ok((
             palette,
             Self {
@@ -70,11 +74,13 @@ impl PigmentCurrents {
     }
 
     /// Row-major OKLab texels, with the first row at the top of the cover.
-    pub fn cover_field(&self) -> &[Oklab] {
+    #[cfg(test)]
+    fn cover_field(&self) -> &[Oklab] {
         &self.cover.field
     }
 
-    pub fn pockets(&self) -> &[ColorPocket] {
+    #[cfg(test)]
+    fn pockets(&self) -> &[ColorPocket] {
         &self.cover.pockets
     }
 
@@ -82,8 +88,36 @@ impl PigmentCurrents {
         self.cover.seed
     }
 
-    pub fn chroma_gain(&self) -> f64 {
+    #[cfg(test)]
+    fn chroma_gain(&self) -> f64 {
         self.cover.chroma_gain
+    }
+
+    /// Bounded periodic noise-space offsets computed in f64 so continuous
+    /// multi-day uptime never loses f32 precision in the flow-warp shader.
+    pub fn flow_offsets(&self, animated_time: Duration) -> ([f32; 4], [f32; 4]) {
+        let seconds = animated_time.as_secs_f64();
+        let seed_bytes = self.cover.seed.to_le_bytes();
+        let base: [f64; 4] = std::array::from_fn(|index| {
+            let pair = [seed_bytes[2 * index], seed_bytes[2 * index + 1]];
+            f64::from(u16::from_le_bytes(pair)) * (128.0 / 65536.0)
+        });
+        let orbit = |speed: f64, origin_x: f64, origin_y: f64, phase: f64| -> [f32; 2] {
+            let period = TAU * FLOW_ORBIT_RADIUS / speed;
+            let (sine, cosine) = angle(seconds, period, phase).sin_cos();
+            [
+                (origin_x + FLOW_ORBIT_RADIUS * cosine) as f32,
+                (origin_y + FLOW_ORBIT_RADIUS * sine) as f32,
+            ]
+        };
+        let broad_a = orbit(FLOW_BROAD_SPEEDS[0], base[0], 0.0, 0.0);
+        let broad_b = orbit(FLOW_BROAD_SPEEDS[1], 0.0, base[1], 1.7);
+        let detail_a = orbit(FLOW_DETAIL_SPEEDS[0], 0.0, base[2], 3.4);
+        let detail_b = orbit(FLOW_DETAIL_SPEEDS[1], base[3], 0.0, 5.1);
+        (
+            [broad_a[0], broad_a[1], broad_b[0], broad_b[1]],
+            [detail_a[0], detail_a[1], detail_b[0], detail_b[1]],
+        )
     }
 
     /// Use the ordinary artwork reservation in artwork-left coordinates.

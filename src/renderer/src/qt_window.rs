@@ -177,18 +177,26 @@ pub(crate) struct Graphic<'window> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
-pub(crate) struct PigmentCurrentsFrame {
+struct RawPigmentCurrents {
     pool_motion: [[f32; 4]; 6],
     pool_color_radius: [[f32; 4]; 6],
     palette: [[f32; 3]; 3],
-    flow_seed: [f32; 4],
+    flow_broad: [f32; 4],
+    flow_detail: [f32; 4],
     rail_bounds: [f32; 2],
     rail_luminance: f32,
-    pub seconds: f32,
-    pub live: f32,
-    pub mirrored: bool,
+    live: f32,
+    mirrored: bool,
     light_palette: bool,
     dark_palette_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PigmentCurrentsFrame {
+    raw: RawPigmentCurrents,
+    pub seconds: f64,
+    pub live: f32,
+    pub mirrored: bool,
 }
 
 impl PigmentCurrentsFrame {
@@ -206,6 +214,7 @@ impl PigmentCurrentsFrame {
             viewport,
             NowPlayingLayout::ordinary_artwork_reservation_px(viewport),
         );
+        let (flow_broad, flow_detail) = currents.flow_offsets(time);
         let rail = NowPlayingLayout::lyrics_rail_transition_px(viewport);
         let width = viewport.width_px as f32;
         let stops = [
@@ -225,34 +234,37 @@ impl PigmentCurrentsFrame {
                 .max(background_luminance)
                 .max(metadata_luminance)
         };
-        let seed = currents.seed().to_le_bytes();
+        let live = live.clamp(0.0, 1.0);
+        let mirrored = flip == LayoutFlip::ArtworkRight;
         Self {
-            pool_motion: pools.map(|pool| {
-                let [x, y] = pool.position;
-                let [dx, dy] = pool.tangent;
-                [x, y, dx, dy]
-            }),
-            pool_color_radius: pools.map(|pool| {
-                let lab = pool.color;
-                [
-                    lab.lightness as f32,
-                    lab.a as f32,
-                    lab.b as f32,
-                    pool.radius,
-                ]
-            }),
-            palette: stops.map(|stop| stop.linear_rgb().map(|channel| channel as f32)),
-            flow_seed: std::array::from_fn(|i| {
-                let bytes = [seed[2 * i], seed[2 * i + 1]];
-                f32::from(u16::from_le_bytes(bytes)) * (128.0 / 65536.0)
-            }),
-            rail_bounds: [rail.start as f32 / width, rail.end as f32 / width],
-            rail_luminance: rail_luminance as f32,
-            seconds: time.as_secs_f32(),
-            live: live.clamp(0.0, 1.0),
-            mirrored: flip == LayoutFlip::ArtworkRight,
-            light_palette,
-            dark_palette_only: matches!(preference, PalettePreference::DarkOnly),
+            raw: RawPigmentCurrents {
+                pool_motion: pools.map(|pool| {
+                    let [x, y] = pool.position;
+                    let [dx, dy] = pool.tangent;
+                    [x, y, dx, dy]
+                }),
+                pool_color_radius: pools.map(|pool| {
+                    let lab = pool.color;
+                    [
+                        lab.lightness as f32,
+                        lab.a as f32,
+                        lab.b as f32,
+                        pool.radius,
+                    ]
+                }),
+                palette: stops.map(|stop| stop.linear_rgb().map(|channel| channel as f32)),
+                flow_broad,
+                flow_detail,
+                rail_bounds: [rail.start as f32 / width, rail.end as f32 / width],
+                rail_luminance: rail_luminance as f32,
+                live,
+                mirrored,
+                light_palette,
+                dark_palette_only: matches!(preference, PalettePreference::DarkOnly),
+            },
+            seconds: time.as_secs_f64(),
+            live,
+            mirrored,
         }
     }
 }
@@ -409,7 +421,7 @@ struct RawGraphic {
     gradient: *const NativeTexture,
     noise: *const NativeTexture,
     geometry: GraphicGeometry,
-    pigment_currents: PigmentCurrentsFrame,
+    pigment_currents: RawPigmentCurrents,
     has_pigment_currents: bool,
 }
 #[repr(C)]
@@ -777,7 +789,9 @@ fn submit_scene(native: NonNull<NativeWindow>, scene: &Scene<'_>, direct: bool) 
             gradient: pointer(&g.gradient),
             noise: pointer(&g.noise),
             geometry: g.geometry,
-            pigment_currents: g.pigment_currents.unwrap_or_default(),
+            pigment_currents: g
+                .pigment_currents
+                .map_or_else(RawPigmentCurrents::default, |frame| frame.raw),
             has_pigment_currents: g.pigment_currents.is_some(),
         })
         .collect();

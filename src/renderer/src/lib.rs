@@ -56,7 +56,7 @@ pub use metadata::{
     MetadataTypography, metadata_layout,
 };
 pub use palette::{Oklab, PaletteError, PalettePreference, PresentationPalette, Rgb};
-pub use pigment_currents::{ColorPocket, PigmentCurrents, PigmentPool};
+pub use pigment_currents::{PigmentCurrents, PigmentPool};
 pub use pixbuf_pixels::pixbuf_rgba;
 pub use presentation::{
     LayoutFlip, LayoutOffset, LyricHandoff, LyricPresentation, NowPlayingPresentation,

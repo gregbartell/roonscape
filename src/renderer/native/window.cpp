@@ -244,10 +244,10 @@ void setPigmentCurrents(QOpenGLShaderProgram &shader, Gl &gl, size_t slot, const
     gl.glUniform4fv(location("poolMotion[0]"),static_cast<GLsizei>(std::size(frame.pool_motion)),frame.pool_motion[0]);
     gl.glUniform4fv(location("poolColorRadius[0]"),static_cast<GLsizei>(std::size(frame.pool_color_radius)),frame.pool_color_radius[0]);
     gl.glUniform3fv(location("palette[0]"),static_cast<GLsizei>(std::size(frame.palette)),frame.palette[0]);
-    gl.glUniform4fv(location("flowSeed"),1,frame.flow_seed);
+    gl.glUniform4fv(location("flowBroad"),1,frame.flow_broad);
+    gl.glUniform4fv(location("flowDetail"),1,frame.flow_detail);
     gl.glUniform2fv(location("railBounds"),1,frame.rail_bounds);
     shader.setUniformValue(location("railLuminance"),frame.rail_luminance);
-    shader.setUniformValue(location("seconds"),frame.seconds);
     shader.setUniformValue(location("live"),frame.live);
     shader.setUniformValue(location("mirrored"),frame.mirrored);
     shader.setUniformValue(location("lightPalette"),frame.light_palette);

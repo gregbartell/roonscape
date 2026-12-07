@@ -373,9 +373,9 @@ fn layout_flip_fades_the_whole_foreground(
     for graphic in &revealing.graphics {
         let pigment = graphic.pigment_currents.unwrap();
         assert!(pigment.seconds > old.seconds);
-        close(
+        assert_eq!(
             pigment.seconds,
-            revealing.graphics[0].pigment_currents.unwrap().seconds,
+            revealing.graphics[0].pigment_currents.unwrap().seconds
         );
         if pigment.mirrored {
             mirrored_weight += graphic.geometry.weight;
@@ -695,7 +695,7 @@ fn transitions(preparation: &mut PresentationPreparation<'_>, repository: &Path)
     let outgoing = middle.graphics[0].pigment_currents.unwrap();
     let incoming = middle.graphics[1].pigment_currents.unwrap();
     assert_ne!(outgoing, incoming);
-    close(outgoing.seconds, incoming.seconds);
+    assert_eq!(outgoing.seconds, incoming.seconds);
     assert!((0.49..0.51).contains(&middle.graphics[1].geometry.weight));
     assert_eq!(view.render(ms(459), true).graphics.len(), 2);
     let completed = view.render(ms(460), true);

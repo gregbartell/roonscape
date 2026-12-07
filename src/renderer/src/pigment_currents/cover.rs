@@ -16,24 +16,33 @@ const PROBE_FILTER_RADIUS_PX: usize = 2;
 #[derive(Debug, PartialEq)]
 pub(super) struct Cover {
     pub field: Box<[Oklab]>,
+    #[cfg(test)]
     pub pockets: Box<[ColorPocket]>,
     pub seed: u64,
     pub chroma_gain: f64,
 }
 
 impl Cover {
-    pub(super) fn prepare(sample: &Pixbuf, palette_fields: [Oklab; 3], accent: Oklab) -> Self {
+    pub(super) fn prepare(
+        sample: &Pixbuf,
+        palette_fields: [Oklab; 3],
+        accent: Oklab,
+    ) -> (Self, Box<[ColorPocket]>) {
         let cover = CoverSample::new(sample);
         let mean = mean_color(cover.pixels.iter().flatten().copied());
         let pockets = cover.pockets(mean);
         let field = cover.smoothed_field(mean, PigmentCurrents::COVER_SIZE);
         let chroma_gain = cover.chroma_gain(&pockets, palette_fields, accent);
-        Self {
-            field,
+        (
+            Self {
+                field,
+                #[cfg(test)]
+                pockets: pockets.clone(),
+                seed: cover.seed,
+                chroma_gain,
+            },
             pockets,
-            seed: cover.seed,
-            chroma_gain,
-        }
+        )
     }
 
     pub(super) fn sample(&self, uv: [f64; 2]) -> Oklab {

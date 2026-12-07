@@ -341,3 +341,35 @@ fn gain_is_conservative_when_chroma_is_concentrated_in_a_meaningful_pocket() {
     assert_eq!(currents.pockets().len(), 2);
     assert!((1.05..=1.5).contains(&currents.chroma_gain()));
 }
+
+#[test]
+fn flow_offsets_stay_bounded_and_smooth_after_multi_day_uptime() {
+    let artwork = artwork(|x, _y| {
+        if x < 32 {
+            [210, 80, 40]
+        } else {
+            [40, 110, 210]
+        }
+    });
+    let (_, currents) =
+        PigmentCurrents::prepare(&artwork, PalettePreference::Balanced).expect("visible artwork");
+    let thirty_days = Duration::from_secs(30 * 24 * 60 * 60);
+    let (broad_a, detail_a) = currents.flow_offsets(thirty_days);
+    let (broad_b, detail_b) = currents.flow_offsets(thirty_days + Duration::from_millis(16));
+    for value in broad_a.into_iter().chain(detail_a) {
+        assert!(
+            value.is_finite() && value.abs() < 200.0,
+            "Flow offset must stay tightly bounded for f32 precision; got {value}"
+        );
+    }
+    let step_broad = (broad_b[0] - broad_a[0]).hypot(broad_b[1] - broad_a[1]);
+    let step_detail = (detail_b[0] - detail_a[0]).hypot(detail_b[1] - detail_a[1]);
+    assert!(
+        (0.000_5..0.002).contains(&step_broad),
+        "Broad flow step at 30 days should stay smooth at ~0.00077; got {step_broad}"
+    );
+    assert!(
+        (0.000_8..0.003).contains(&step_detail),
+        "Detail flow step at 30 days should stay smooth at ~0.00115; got {step_detail}"
+    );
+}

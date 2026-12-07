@@ -28,7 +28,7 @@ struct GraphicValues {
 }
 #[derive(Serialize)]
 struct PigmentCurrentsValues {
-    seconds: f32,
+    seconds: f64,
     live: f32,
     mirrored: bool,
 }

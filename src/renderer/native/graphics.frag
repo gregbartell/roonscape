@@ -23,9 +23,9 @@ struct PigmentCurrents {
     vec4 poolMotion[poolCount];
     vec4 poolColorRadius[poolCount];
     vec3 palette[3];
-    vec4 flowSeed;
+    vec4 flowBroad, flowDetail;
     vec2 railBounds;
-    float railLuminance, seconds, live;
+    float railLuminance, live;
     bool mirrored, lightPalette, darkPaletteOnly;
 };
 uniform PigmentCurrents pigmentCurrents[3];
@@ -60,13 +60,13 @@ float simplex(vec2 p) {
     return 70.0*dot(falloff*falloff, gradient);
 }
 
-vec2 flowWarp(vec2 stage, float seconds, vec4 seed) {
+vec2 flowWarp(vec2 stage, vec4 flowBroad, vec4 flowDetail) {
     vec2 broad = stage*1.2;
     vec2 detail = stage*2.6;
-    return 0.085*vec2(simplex(broad + vec2(seed.x, seconds*0.048)),
-                      simplex(broad + vec2(seconds*0.045, seed.y)))
-         + 0.035*vec2(simplex(detail + vec2(-seconds*0.072, seed.z)),
-                      simplex(detail + vec2(seed.w, seconds*0.066)));
+    return 0.085*vec2(simplex(broad + flowBroad.xy),
+                      simplex(broad + flowBroad.zw))
+         + 0.035*vec2(simplex(detail + flowDetail.xy),
+                      simplex(detail + flowDetail.zw));
 }
 
 vec3 linearToOklab(vec3 linear) {
@@ -149,7 +149,7 @@ vec3 pigmentColor(PigmentCurrents frame) {
     float aspect = viewport.x/viewport.y;
     vec2 stage = vec2(uv.x*aspect, uv.y);
     float rail = smoothstep(frame.railBounds.x, frame.railBounds.y, uv.x);
-    vec2 warped = stage + flowWarp(stage, frame.seconds, frame.flowSeed)*mix(1.0, 0.5, rail);
+    vec2 warped = stage + flowWarp(stage, frame.flowBroad, frame.flowDetail)*mix(1.0, 0.5, rail);
     vec3 base = paletteGradient(frame.palette, warped, aspect);
 
     const float baseWeight = 0.22;
