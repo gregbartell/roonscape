@@ -238,6 +238,15 @@ bool decodeJpeg(const QByteArray &bytes, QSize size, QImage &pixels) {
 QVector4D vector(RsRect r) { return {r.x,r.y,r.width,r.height}; }
 QVector4D vector(RsColor c) { return {c.red,c.green,c.blue,c.alpha}; }
 
+struct PixelRect {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool empty() const { return x0 >= x1 || y0 >= y1; }
+    bool equals(const PixelRect &other) const {
+        return x0 == other.x0 && y0 == other.y0 && x1 == other.x1 && y1 == other.y1;
+    }
+    QVector4D vec4() const { return {float(x0), float(y0), float(x1), float(y1)}; }
+};
+
 struct CanonicalPigmentKey {
     int width;
     int height;
@@ -377,6 +386,7 @@ struct RsWindow {
     std::shared_ptr<Scene> pending, current;
     std::unique_ptr<QOpenGLShaderProgram> graphicsSingle, graphicsMulti, sharedGraphics;
     std::unique_ptr<QOpenGLShaderProgram> animatedGraphicsSingle, animatedGraphicsMulti, pigment, sprites;
+    std::unique_ptr<QOpenGLShaderProgram> artworkOnly, backgroundOnlyStatic, backgroundOnlyAnimated;
     std::array<PigmentFbo, 4> pigmentFbos{};
     uint64_t pigmentCacheTick = 0;
     GLuint vao = 0;
@@ -495,12 +505,95 @@ struct RsWindow {
     }
     void initialize() {
         if (graphicsSingle) return;
-        const char *graphicsVertex=R"GLSL(#version 330 core
-            out vec2 position;
+        const char *fullscreenVertex=R"GLSL(#version 330 core
             void main() {
                 vec2 p = vec2((gl_VertexID << 1)&2,gl_VertexID&2);
                 gl_Position = vec4(p*2.0-1.0,0,1);
-                position = vec2(p.x,1.0-p.y);
+            }
+        )GLSL";
+        const char *regionVertex=R"GLSL(#version 330 core
+            uniform vec2 physicalViewport;
+            uniform vec4 outerRect;
+            uniform vec4 innerRect;
+            void main() {
+                int strip = gl_VertexID / 6;
+                vec4 r;
+                if (strip == 0)      r = vec4(outerRect.x, outerRect.y, outerRect.z, innerRect.y);
+                else if (strip == 1) r = vec4(outerRect.x, innerRect.w, outerRect.z, outerRect.w);
+                else if (strip == 2) r = vec4(outerRect.x, innerRect.y, innerRect.x, innerRect.w);
+                else                 r = vec4(innerRect.z, innerRect.y, outerRect.z, innerRect.w);
+                int corner = gl_VertexID % 6;
+                vec2 q = vec2(
+                    (corner == 2 || corner == 3 || corner == 5) ? r.z : r.x,
+                    (corner == 1 || corner == 4 || corner == 5) ? r.w : r.y
+                );
+                gl_Position = vec4(q.x / physicalViewport.x * 2.0 - 1.0,
+                                   1.0 - q.y / physicalViewport.y * 2.0, 0.0, 1.0);
+            }
+        )GLSL";
+        const char *artworkOnlyFragment=R"GLSL(#version 330 core
+            out vec4 color;
+            uniform vec2 viewport, physicalViewport;
+            uniform vec4 inside;
+            uniform float weight;
+            uniform sampler2D art0;
+            void main() {
+                ivec2 pixel = ivec2(gl_FragCoord.xy);
+                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+                vec2 p = (vec2(pixel) + 0.5) * (viewport / physicalViewport);
+                color = vec4(texture(art0, (p - inside.xy) / inside.zw).rgb * weight, 1.0);
+            }
+        )GLSL";
+        const char *backgroundOnlyStaticFragment=R"GLSL(#version 330 core
+            out vec4 color;
+            uniform vec2 physicalViewport;
+            uniform isampler2D noise;
+            uniform isampler2D gradient0;
+            uniform vec4 background;
+            uniform uvec3 steps;
+            uniform bool hasGradient;
+            uniform float weight;
+            void main() {
+                ivec2 pixel = ivec2(gl_FragCoord.xy);
+                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+                vec3 bg = background.rgb;
+                if (hasGradient) {
+                    uvec2 upixel = uvec2(pixel);
+                    uint index = (steps.x + upixel.x*steps.y + upixel.y*steps.z) >> 16;
+                    ivec4 entry = texelFetch(gradient0, ivec2(index & 255u, index >> 8), 0);
+                    ivec3 value = entry.rgb;
+                    if (entry.a != 0) value += texelFetch(noise, ivec2(upixel & uvec2(127u)), 0).rgb;
+                    ivec3 rounded = (max(value, ivec3(0)) + 8192) >> 14;
+                    bg = vec3(min(rounded, ivec3(255))) / 255.0;
+                }
+                color = vec4(bg * weight, 1.0);
+            }
+        )GLSL";
+        const char *backgroundOnlyAnimatedFragment=R"GLSL(#version 330 core
+            out vec4 color;
+            uniform vec2 physicalViewport;
+            uniform sampler2D pigment0;
+            uniform bool pigmentMirrored;
+            uniform float weight;
+            uvec3 pigmentHash(uvec3 bits) {
+                bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
+                bits = (bits ^ (bits >> 15u)) * 0x846ca68bu;
+                return bits ^ (bits >> 16u);
+            }
+            vec3 triangularDither(ivec2 pixel) {
+                uint seed = uint(pixel.x) ^ (uint(pixel.y)*0x9e3779b9u);
+                uvec3 bits = pigmentHash(uvec3(seed, seed ^ 0x85ebca6bu, seed ^ 0xc2b2ae35u));
+                vec3 a = vec3(bits & 65535u) / 65535.0;
+                vec3 b = vec3(bits >> 16u) / 65535.0;
+                return (a + b - 1.0) / 255.0;
+            }
+            void main() {
+                ivec2 pixel = ivec2(gl_FragCoord.xy);
+                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+                if (pigmentMirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
+                vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
+                vec3 bg = clamp(texture(pigment0, uv).rgb + triangularDither(pixel), 0.0, 1.0);
+                color = vec4(bg * weight, 1.0);
             }
         )GLSL";
         const auto graphicsVariant = [](const char *defines) {
@@ -508,12 +601,15 @@ struct RsWindow {
             source.replace("#version 330 core\n", QByteArray("#version 330 core\n") + defines);
             return source;
         };
-        graphicsSingle = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n").constData());
-        graphicsMulti = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n").constData());
-        sharedGraphics = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define SHARED_GEOMETRY\n").constData());
-        animatedGraphicsSingle = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n#define PIGMENT_CURRENTS\n").constData());
-        animatedGraphicsMulti = program(graphicsVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define PIGMENT_CURRENTS\n").constData());
-        pigment = program(graphicsVertex, pigment_shader);
+        graphicsSingle = program(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n").constData());
+        graphicsMulti = program(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n").constData());
+        sharedGraphics = program(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define SHARED_GEOMETRY\n").constData());
+        animatedGraphicsSingle = program(regionVertex, graphicsVariant("#define GRAPHIC_COUNT 1\n#define PIGMENT_CURRENTS\n").constData());
+        animatedGraphicsMulti = program(fullscreenVertex, graphicsVariant("#define GRAPHIC_COUNT 3\n#define PIGMENT_CURRENTS\n").constData());
+        artworkOnly = program(regionVertex, artworkOnlyFragment);
+        backgroundOnlyStatic = program(regionVertex, backgroundOnlyStaticFragment);
+        backgroundOnlyAnimated = program(regionVertex, backgroundOnlyAnimatedFragment);
+        pigment = program(fullscreenVertex, pigment_shader);
         sprites = program(R"GLSL(#version 330 core
             uniform vec2 viewport;
             uniform vec4 bounds;
@@ -560,6 +656,9 @@ struct RsWindow {
         animatedGraphicsMulti.reset();
         pigment.reset();
         sprites.reset();
+        artworkOnly.reset();
+        backgroundOnlyStatic.reset();
+        backgroundOnlyAnimated.reset();
         if (auto *context = QOpenGLContext::currentContext()) {
             auto *gl = context->extraFunctions();
             for (auto &entry : pigmentFbos) {
@@ -683,6 +782,169 @@ struct RsWindow {
                 gl->glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(previousReadFbo));
                 gl->glViewport(0, 0, physical.width(), physical.height());
             }
+            const PixelRect fullRect{0, 0, physical.width(), physical.height()};
+            if (batch == 0 && current->graphics.size() == 1) {
+                const auto &g = current->graphics[0];
+                const auto &textures = current->graphicTextures[0];
+                gl->glDisable(GL_BLEND);
+                gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+                if (g.weight <= 0.0f) {
+                    gl->glClearColor(0.0f,0.0f,0.0f,1.0f);
+                    gl->glClear(GL_COLOR_BUFFER_BIT);
+                    continue;
+                }
+                const QVector2D logicalVec(renderSize.width(), renderSize.height());
+                const QVector2D physicalVec(physical.width(), physical.height());
+                const double sx = double(physical.width()) / double(renderSize.width());
+                const double sy = double(physical.height()) / double(renderSize.height());
+                const bool hasDecorations = g.artwork_bounds.width > 0.0f
+                    && g.artwork_bounds.height > 0.0f && g.artwork_opacity > 0.0f;
+                PixelRect haloRect{};
+                PixelRect innerRect{};
+                const float insideX = g.artwork_bounds.x + g.border_width;
+                const float insideY = g.artwork_bounds.y + g.border_width;
+                const float insideW = g.artwork_bounds.width - 2.0f * g.border_width;
+                const float insideH = g.artwork_bounds.height - 2.0f * g.border_width;
+                if (hasDecorations) {
+                    double hx0_l = double(g.artwork_bounds.x) - 0.5;
+                    double hy0_l = double(g.artwork_bounds.y) - 0.5;
+                    double hx1_l = double(g.artwork_bounds.x) + double(g.artwork_bounds.width) + 0.5;
+                    double hy1_l = double(g.artwork_bounds.y) + double(g.artwork_bounds.height) + 0.5;
+                    if (insideW > 0.0f && insideH > 0.0f) {
+                        hx0_l = std::min(hx0_l, double(insideX) - 0.5);
+                        hy0_l = std::min(hy0_l, double(insideY) - 0.5);
+                        hx1_l = std::max(hx1_l, double(insideX) + double(insideW) + 0.5);
+                        hy1_l = std::max(hy1_l, double(insideY) + double(insideH) + 0.5);
+                    }
+                    if (g.shadow_alpha > 0.0f) {
+                        const double sigma = std::max(double(g.shadow_radius) * 0.5, 0.01);
+                        const double pad = 6.0 * sigma;
+                        hx0_l = std::min(hx0_l, double(g.artwork_bounds.x) - pad);
+                        hy0_l = std::min(hy0_l, double(g.artwork_bounds.y) + double(g.shadow_y) - pad);
+                        hx1_l = std::max(hx1_l, double(g.artwork_bounds.x) + double(g.artwork_bounds.width) + pad);
+                        hy1_l = std::max(hy1_l, double(g.artwork_bounds.y) + double(g.shadow_y) + double(g.artwork_bounds.height) + pad);
+                    }
+                    if (g.plate_bounds.width > 0.0f && g.plate_bounds.height > 0.0f && g.plate.alpha > 0.0f) {
+                        hx0_l = std::min(hx0_l, double(g.plate_bounds.x) - 0.5);
+                        hy0_l = std::min(hy0_l, double(g.plate_bounds.y) - 0.5);
+                        hx1_l = std::max(hx1_l, double(g.plate_bounds.x) + double(g.plate_bounds.width) + 0.5);
+                        hy1_l = std::max(hy1_l, double(g.plate_bounds.y) + double(g.plate_bounds.height) + 0.5);
+                    }
+                    haloRect = {
+                        std::clamp(int(std::floor(hx0_l * sx - 0.5 - 1e-3)), 0, physical.width()),
+                        std::clamp(int(std::floor(hy0_l * sy - 0.5 - 1e-3)), 0, physical.height()),
+                        std::clamp(int(std::ceil(hx1_l * sx - 0.5 + 1e-3)) + 1, 0, physical.width()),
+                        std::clamp(int(std::ceil(hy1_l * sy - 0.5 + 1e-3)) + 1, 0, physical.height()),
+                    };
+                    if (current->opaqueArtwork[0] && g.artwork_opacity == 1.0f
+                        && insideW > 0.0f && insideH > 0.0f && !haloRect.empty()) {
+                        innerRect = {
+                            std::clamp(int(std::ceil((double(insideX) + 0.5) * sx - 0.5 + 1e-3)), haloRect.x0, haloRect.x1),
+                            std::clamp(int(std::ceil((double(insideY) + 0.5) * sy - 0.5 + 1e-3)), haloRect.y0, haloRect.y1),
+                            std::clamp(int(std::floor((double(insideX) + double(insideW) - 0.5) * sx - 0.5 - 1e-3)) + 1, haloRect.x0, haloRect.x1),
+                            std::clamp(int(std::floor((double(insideY) + double(insideH) - 0.5) * sy - 0.5 - 1e-3)) + 1, haloRect.y0, haloRect.y1),
+                        };
+                    }
+                }
+                const auto drawBackground = [&](const PixelRect &outer, const PixelRect &inner, bool ring) {
+                    if (animated) {
+                        backgroundOnlyAnimated->bind();
+                        backgroundOnlyAnimated->setUniformValue("physicalViewport", physicalVec);
+                        backgroundOnlyAnimated->setUniformValue("outerRect", outer.vec4());
+                        backgroundOnlyAnimated->setUniformValue("innerRect", inner.vec4());
+                        backgroundOnlyAnimated->setUniformValue("pigment0", 7);
+                        backgroundOnlyAnimated->setUniformValue("pigmentMirrored", g.pigment_currents.mirrored);
+                        backgroundOnlyAnimated->setUniformValue("weight", g.weight);
+                        gl->glActiveTexture(GL_TEXTURE7);
+                        gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
+                        gl->glDrawArrays(GL_TRIANGLES, ring ? 0 : 6, ring ? 24 : 6);
+                        backgroundOnlyAnimated->release();
+                    } else {
+                        backgroundOnlyStatic->bind();
+                        backgroundOnlyStatic->setUniformValue("physicalViewport", physicalVec);
+                        backgroundOnlyStatic->setUniformValue("outerRect", outer.vec4());
+                        backgroundOnlyStatic->setUniformValue("innerRect", inner.vec4());
+                        backgroundOnlyStatic->setUniformValue("noise", 6);
+                        backgroundOnlyStatic->setUniformValue("gradient0", 1);
+                        backgroundOnlyStatic->setUniformValue("background", vector(g.background));
+                        gl->glUniform3ui(backgroundOnlyStatic->uniformLocation("steps"), g.origin, g.step_x, g.step_y);
+                        backgroundOnlyStatic->setUniformValue("hasGradient", textures[1] != 0);
+                        backgroundOnlyStatic->setUniformValue("weight", g.weight);
+                        if (textures[1] != 0) {
+                            gl->glActiveTexture(GL_TEXTURE6);
+                            gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                            gl->glActiveTexture(GL_TEXTURE1);
+                            gl->glBindTexture(GL_TEXTURE_2D, textures[1]);
+                        }
+                        gl->glDrawArrays(GL_TRIANGLES, ring ? 0 : 6, ring ? 24 : 6);
+                        backgroundOnlyStatic->release();
+                    }
+                };
+                // Region 1: outer pure background ring outside the decoration halo.
+                if (haloRect.empty()) {
+                    drawBackground(fullRect, {0, 0, 0, 0}, false);
+                } else if (!haloRect.equals(fullRect)) {
+                    drawBackground(fullRect, haloRect, true);
+                }
+                // Region 2: inner strictly-opaque artwork interior.
+                if (!innerRect.empty()) {
+                    artworkOnly->bind();
+                    artworkOnly->setUniformValue("viewport", logicalVec);
+                    artworkOnly->setUniformValue("physicalViewport", physicalVec);
+                    artworkOnly->setUniformValue("outerRect", innerRect.vec4());
+                    artworkOnly->setUniformValue("innerRect", QVector4D(innerRect.x0, innerRect.y0, innerRect.x0, innerRect.y0));
+                    artworkOnly->setUniformValue("inside", QVector4D(insideX, insideY, insideW, insideH));
+                    artworkOnly->setUniformValue("weight", g.weight);
+                    artworkOnly->setUniformValue("art0", 0);
+                    gl->glActiveTexture(GL_TEXTURE0);
+                    gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
+                    gl->glDrawArrays(GL_TRIANGLES, 6, 6);
+                    artworkOnly->release();
+                }
+                // Region 3: thin decoration halo ring (shadow, plate, border, AA edges).
+                if (!haloRect.empty() && !innerRect.equals(haloRect)) {
+                    auto *shader = animated ? animatedGraphicsSingle.get() : graphicsSingle.get();
+                    shader->bind();
+                    shader->setUniformValue("viewport", logicalVec);
+                    shader->setUniformValue("physicalViewport", physicalVec);
+                    shader->setUniformValue("outerRect", haloRect.vec4());
+                    shader->setUniformValue("innerRect", innerRect.empty()
+                        ? QVector4D(haloRect.x0, haloRect.y0, haloRect.x0, haloRect.y0)
+                        : innerRect.vec4());
+                    shader->setUniformValue("noise", 6);
+                    gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
+                    shader->setUniformValue("art0", 0);
+                    shader->setUniformValue("gradient0", 1);
+                    if (animated) shader->setUniformValue("pigment0", 7);
+                    shader->setUniformValue("graphics[0].bounds", vector(g.artwork_bounds));
+                    shader->setUniformValue("graphics[0].plateBounds", vector(g.plate_bounds));
+                    shader->setUniformValue("graphics[0].borderWidth", g.border_width);
+                    shader->setUniformValue("graphics[0].shadowRadius", g.shadow_radius);
+                    shader->setUniformValue("graphics[0].shadowY", g.shadow_y);
+                    shader->setUniformValue("graphics[0].background", vector(g.background));
+                    shader->setUniformValue("graphics[0].border", vector(g.border));
+                    shader->setUniformValue("graphics[0].plate", vector(g.plate));
+                    shader->setUniformValue("graphics[0].quiet", vector(g.quiet));
+                    shader->setUniformValue("graphics[0].muted", vector(g.muted));
+                    shader->setUniformValue("graphics[0].hasArtwork", textures[0] != 0);
+                    shader->setUniformValue("graphics[0].artworkOpacity", g.artwork_opacity);
+                    shader->setUniformValue("graphics[0].shadowAlpha", g.shadow_alpha);
+                    shader->setUniformValue("graphics[0].weight", g.weight);
+                    shader->setUniformValue("graphics[0].hasGradient", textures[1] != 0);
+                    if (animated) {
+                        shader->setUniformValue("graphics[0].hasPigmentCurrents", g.has_pigment_currents);
+                        shader->setUniformValue("graphics[0].pigmentMirrored", g.pigment_currents.mirrored);
+                        gl->glActiveTexture(GL_TEXTURE7);
+                        gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
+                    }
+                    gl->glUniform3ui(shader->uniformLocation("graphics[0].steps"), g.origin, g.step_x, g.step_y);
+                    gl->glActiveTexture(GL_TEXTURE0); gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
+                    gl->glActiveTexture(GL_TEXTURE1); gl->glBindTexture(GL_TEXTURE_2D, textures[1]);
+                    gl->glDrawArrays(GL_TRIANGLES, innerRect.empty() ? 6 : 0, innerRect.empty() ? 6 : 24);
+                    shader->release();
+                }
+                continue;
+            }
             shared=shared && !animated && count>1;
             const size_t slotCapacity = (count==1) ? 1 : 3;
             auto *shader = (count==1)
@@ -691,6 +953,10 @@ struct RsWindow {
             shader->bind();
             shader->setUniformValue("viewport",QVector2D(renderSize.width(),renderSize.height()));
             shader->setUniformValue("physicalViewport",QVector2D(physical.width(),physical.height()));
+            if (count == 1) {
+                shader->setUniformValue("outerRect", fullRect.vec4());
+                shader->setUniformValue("innerRect", QVector4D(0, 0, 0, 0));
+            }
             shader->setUniformValue("noise",6);
             gl->glActiveTexture(GL_TEXTURE6); gl->glBindTexture(GL_TEXTURE_2D,noiseTexture);
             for (size_t i=0;i<slotCapacity;++i) {
@@ -736,7 +1002,7 @@ struct RsWindow {
                 gl->glDisable(GL_BLEND);
                 gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
             }
-            gl->glDrawArrays(GL_TRIANGLES,0,3);
+            gl->glDrawArrays(GL_TRIANGLES, count == 1 ? 6 : 0, count == 1 ? 6 : 3);
             shader->release();
         }
         gl->glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);

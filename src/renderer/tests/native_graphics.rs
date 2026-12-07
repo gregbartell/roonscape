@@ -617,8 +617,209 @@ fn add_pigment_currents_cases<'a>(
         });
     }
 
+    // Ring-boundary continuity, 0 LSB parity vs monolithic 2-slot & RGBA,
+    // and 0 LSB ArtworkLeft <-> ArtworkRight mirroring with artwork present.
+    // Build a horizontally symmetric opaque RGB (format=5) texture with a
+    // vertical color gradient so horizontal mirroring is exact to 0 LSB even
+    // under bilinear filtering across odd viewports.
+    let sym_dir = tempfile::tempdir().unwrap();
+    let sym_path = sym_dir.path().join("sym-opaque.png");
+    let sym_pixels: Vec<u8> = vec![
+        210, 90, 60, 210, 90, 60, 210, 90, 60, 210, 90, 60, // row 0 (stride 12)
+        45, 175, 220, 45, 175, 220, 45, 175, 220, 45, 175, 220, // row 1 (stride 12)
+    ];
+    gdk_pixbuf::Pixbuf::from_mut_slice(
+        sym_pixels,
+        gdk_pixbuf::Colorspace::Rgb,
+        false,
+        8,
+        4,
+        2,
+        12,
+    )
+    .savev(&sym_path, "png", &[])
+    .unwrap();
+    let sym_decoded = qt_window::DecodedImage::open(&sym_path)
+        .unwrap()
+        .palette_image()
+        .unwrap();
+    let sym_opaque = uploader.image(&sym_decoded).unwrap();
+
+    let ring_scene = |viewport: Viewport,
+                      flip: LayoutFlip,
+                      animated: bool,
+                      artwork: Texture<'a>,
+                      bounds: Rect,
+                      plate_bounds: Rect,
+                      weight: f32,
+                      artwork_opacity: f32| {
+        let mut frame = if animated {
+            currents_graphic_at(viewport, &vivid, vivid_palette, balanced, flip, 0, 1.0)
+        } else {
+            let mut g = odd_bright(0);
+            g.pigment_currents = None;
+            g
+        };
+        frame.artwork = Some(artwork);
+        frame.geometry.artwork_bounds = bounds;
+        frame.geometry.border = Color::new(vivid_palette.primary_text, 0.2);
+        frame.geometry.border_width = 2.0;
+        frame.geometry.plate_bounds = plate_bounds;
+        frame.geometry.plate = Color::new(vivid_palette.accent, 1.0);
+        frame.geometry.shadow_radius = 28.0;
+        frame.geometry.shadow_y = 6.0;
+        frame.geometry.shadow_alpha = 0.38;
+        frame.geometry.weight = weight;
+        frame.geometry.artwork_opacity = artwork_opacity;
+        frame
+    };
+
+    // 3-region ring (1-slot opaque RGB) vs monolithic fullscreen (2-slot 0.5+0.5)
+    // and vs 2-region RGBA (format=0) across ArtworkLeft/Right, fractional OLED
+    // pixel-shift offsets, dimmed weight, partial artwork_opacity, static & animated.
+    let odd_w_f = odd.width_px as f32;
+    for (flip, animated, bounds, weight, art_opacity) in [
+        (left, true, Rect::new(160.25 + 18.0, 150.5 - 12.0, 320.75, 320.125), 1.0_f32, 1.0_f32),
+        (right, true, Rect::new(odd_w_f - 160.25 - 320.75 - 18.0, 150.5 + 12.0, 320.75, 320.125), 1.0, 1.0),
+        (left, true, Rect::new(160.25 - 18.0, 150.5 + 12.0, 320.75, 320.125), 0.35, 1.0),
+        (left, true, Rect::new(160.25, 150.5, 320.75, 320.125), 1.0, 0.6),
+        (left, false, Rect::new(160.25 + 18.0, 150.5 - 12.0, 320.75, 320.125), 1.0, 1.0),
+        (left, false, Rect::new(160.25 - 18.0, 150.5 + 12.0, 320.75, 320.125), 0.35, 1.0),
+    ] {
+        let plate = Rect::new(bounds.x + 12.0, bounds.y + 8.0, bounds.width, bounds.height);
+        let single_rgba = ring_scene(
+            odd,
+            flip,
+            animated,
+            rgba_artwork.clone(),
+            bounds,
+            plate,
+            weight,
+            art_opacity,
+        );
+        let single_opaque = ring_scene(
+            odd,
+            flip,
+            animated,
+            opaque_artwork.clone(),
+            bounds,
+            plate,
+            weight,
+            art_opacity,
+        );
+        let half_opaque = ring_scene(
+            odd,
+            flip,
+            animated,
+            opaque_artwork.clone(),
+            bounds,
+            plate,
+            weight * 0.5,
+            art_opacity,
+        );
+        // Save monolithic 2-slot fullscreen reference, then verify BOTH 1-slot
+        // RGBA (2-region) and 1-slot opaque RGB (3-region) match to 0 LSB!
+        cases.push_back(GradientCase {
+            scene: Scene {
+                graphics: vec![half_opaque.clone(), half_opaque],
+                sprites: vec![],
+            },
+            expected: ExpectedPixels::SaveReference,
+            viewport: odd,
+        });
+        cases.push_back(GradientCase {
+            scene: Scene {
+                graphics: vec![single_rgba],
+                sprites: vec![],
+            },
+            expected: ExpectedPixels::SavedReference,
+            viewport: odd,
+        });
+        cases.push_back(GradientCase {
+            scene: Scene {
+                graphics: vec![single_opaque],
+                sprites: vec![],
+            },
+            expected: ExpectedPixels::SavedReference,
+            viewport: odd,
+        });
+    }
+
+    // Mirrored ArtworkLeft vs ArtworkRight with opaque RGB artwork present at odd 1291x733.
+    let mirror_left_bounds = Rect::new(160.25, 150.5, 320.5, 320.25);
+    let mirror_right_bounds = Rect::new(
+        odd_w_f - mirror_left_bounds.x - mirror_left_bounds.width,
+        mirror_left_bounds.y,
+        mirror_left_bounds.width,
+        mirror_left_bounds.height,
+    );
+    let mirror_left_plate = Rect::new(
+        mirror_left_bounds.x + 12.0,
+        mirror_left_bounds.y + 8.0,
+        mirror_left_bounds.width,
+        mirror_left_bounds.height,
+    );
+    let mirror_right_plate = Rect::new(
+        odd_w_f - mirror_left_plate.x - mirror_left_plate.width,
+        mirror_left_plate.y,
+        mirror_left_plate.width,
+        mirror_left_plate.height,
+    );
+    capture_at(
+        cases,
+        odd,
+        "up1291 ring art left",
+        vec![ring_scene(
+            odd,
+            left,
+            true,
+            sym_opaque.clone(),
+            mirror_left_bounds,
+            mirror_left_plate,
+            1.0,
+            1.0,
+        )],
+        vec![],
+    );
+    capture_at(
+        cases,
+        odd,
+        "up1291 ring art right",
+        vec![ring_scene(
+            odd,
+            right,
+            true,
+            sym_opaque,
+            mirror_right_bounds,
+            mirror_right_plate,
+            1.0,
+            1.0,
+        )],
+        vec![],
+    );
+
     // Upscaled 1920x1080 captures (also exercises viewport resize invalidation).
     let hd = UPSCALED_HD_VIEWPORT;
+    let hd_bounds = Rect::new(220.25, 180.5, 520.75, 520.25);
+    let hd_plate = Rect::new(hd_bounds.x + 16.0, hd_bounds.y + 10.0, hd_bounds.width, hd_bounds.height);
+    let hd_half = ring_scene(hd, left, true, opaque_artwork.clone(), hd_bounds, hd_plate, 0.5, 1.0);
+    let hd_single = ring_scene(hd, left, true, opaque_artwork.clone(), hd_bounds, hd_plate, 1.0, 1.0);
+    cases.push_back(GradientCase {
+        scene: Scene {
+            graphics: vec![hd_half.clone(), hd_half],
+            sprites: vec![],
+        },
+        expected: ExpectedPixels::SaveReference,
+        viewport: hd,
+    });
+    cases.push_back(GradientCase {
+        scene: Scene {
+            graphics: vec![hd_single],
+            sprites: vec![],
+        },
+        expected: ExpectedPixels::SavedReference,
+        viewport: hd,
+    });
     capture_at(
         cases,
         hd,
@@ -1125,6 +1326,67 @@ fn check_upscaled_pigment_currents(
                 actual[c],
                 vivid_left[i][c]
             );
+        }
+    }
+
+    // Ring-boundary continuity & 0 LSB ArtworkLeft <-> ArtworkRight mirroring
+    // with opaque RGB artwork present across odd 1291x733 viewport.
+    let ring_left = pixels("up1291 ring art left");
+    let ring_right = pixels("up1291 ring art right");
+    for (y, (l_row, r_row)) in ring_left
+        .chunks_exact(odd_w)
+        .zip(ring_right.chunks_exact(odd_w))
+        .enumerate()
+    {
+        if let Some(x) = l_row
+            .iter()
+            .zip(r_row.iter().rev())
+            .position(|(a, b)| a != b)
+        {
+            panic!(
+                "1291x733 ring artwork mirror mismatch at ({x}, {y}): left {:?} vs right {:?}",
+                l_row[x],
+                r_row[odd_w - 1 - x]
+            );
+        }
+    }
+    // Verify zero seams along the outer halo boundary (where backgroundOnly
+    // meets the decoration halo ring) on both left and right frames.
+    for (label, frame) in [("ring left", ring_left), ("ring right", ring_right)] {
+        for y in 0..odd_h {
+            for x in 0..odd_w {
+                // Outside the artwork + plate + border box (shadow + background only),
+                // every adjacent pixel pair must remain smooth (<= 5 LSB), including
+                // right across the haloRect boundary.
+                let in_solid_decor = (156..498).contains(&x) && (146..485).contains(&y)
+                    || (odd_w - 498..odd_w - 156).contains(&x) && (146..485).contains(&y);
+                if in_solid_decor {
+                    continue;
+                }
+                let i = y * odd_w + x;
+                if x + 1 < odd_w {
+                    let next_in = (156..498).contains(&(x + 1)) && (146..485).contains(&y)
+                        || (odd_w - 498..odd_w - 156).contains(&(x + 1)) && (146..485).contains(&y);
+                    if !next_in {
+                        let step = channel_step(&frame[i], &frame[i + 1]);
+                        assert!(
+                            step <= 5,
+                            "{label}: halo-boundary seam (horizontal step {step}) at ({x}, {y})"
+                        );
+                    }
+                }
+                if y + 1 < odd_h {
+                    let next_in = (156..498).contains(&x) && (146..485).contains(&(y + 1))
+                        || (odd_w - 498..odd_w - 156).contains(&x) && (146..485).contains(&(y + 1));
+                    if !next_in {
+                        let step = channel_step(&frame[i], &frame[i + odd_w]);
+                        assert!(
+                            step <= 5,
+                            "{label}: halo-boundary seam (vertical step {step}) at ({x}, {y})"
+                        );
+                    }
+                }
+            }
         }
     }
 

@@ -2,7 +2,6 @@
 #ifndef GRAPHIC_COUNT
 #define GRAPHIC_COUNT 3
 #endif
-in vec2 position;
 out vec4 color;
 uniform vec2 viewport, physicalViewport;
 uniform isampler2D noise;
@@ -30,6 +29,12 @@ struct Graphic {
 };
 uniform Graphic graphics[GRAPHIC_COUNT];
 
+ivec2 fragPixel() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+    return pixel;
+}
+
 #ifdef PIGMENT_CURRENTS
 uvec3 pigmentHash(uvec3 bits) {
     bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
@@ -46,8 +51,7 @@ vec3 triangularDither(ivec2 pixel) {
 }
 
 vec3 pigmentSample(sampler2D pigmentTex, bool mirrored) {
-    ivec2 pixel = ivec2(gl_FragCoord.xy);
-    pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+    ivec2 pixel = fragPixel();
     if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
     vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
     return clamp(texture(pigmentTex, uv).rgb + triangularDither(pixel), 0.0, 1.0);
@@ -59,9 +63,9 @@ float coverage(vec2 p, vec4 r) {
     vec2 amount = clamp(edge + vec2(0.5), 0.0, 1.0);
     return amount.x * amount.y;
 }
-vec3 erfApprox(vec3 x) {
-    vec3 s = sign(x), a = abs(x);
-    vec3 t = 1.0 / (1.0 + 0.3275911 * a);
+vec2 erfApprox(vec2 x) {
+    vec2 s = sign(x), a = abs(x);
+    vec2 t = 1.0 / (1.0 + 0.3275911 * a);
     return s * (1.0 - (((((1.061405429*t - 1.453152027)*t)
         + 1.421413741)*t - 0.284496736)*t + 0.254829592)*t*exp(-a*a));
 }
@@ -71,13 +75,14 @@ float shadow(vec2 p, vec4 r, float radius) {
     // in float precision, so this product is exactly zero.
     if (any(lessThan(p, r.xy-vec2(6.0*sigma)))
         || any(greaterThan(p, r.xy+r.zw+vec2(6.0*sigma)))) return 0.0;
-    vec2 low = (p-r.xy) / (sigma * 1.41421356237);
-    vec2 high = (p-r.xy-r.zw) / (sigma * 1.41421356237);
-    vec2 c = (erfApprox(vec3(low, 0)).xy - erfApprox(vec3(high, 0)).xy) * 0.5;
+    float invSigmaSqrt2 = 1.0 / (sigma * 1.41421356237);
+    vec2 low = (p-r.xy) * invSigmaSqrt2;
+    vec2 high = (p-r.xy-r.zw) * invSigmaSqrt2;
+    vec2 c = (erfApprox(low) - erfApprox(high)) * 0.5;
     return c.x*c.y;
 }
 vec3 gradientColor(Graphic g, isampler2D lookup) {
-    uvec2 pixel = uvec2(position * physicalViewport);
+    uvec2 pixel = uvec2(fragPixel());
     uint index = (g.steps.x + pixel.x*g.steps.y + pixel.y*g.steps.z) >> 16;
     ivec4 entry = texelFetch(lookup, ivec2(index & 255u, index >> 8), 0);
     ivec3 value = entry.rgb;
@@ -102,7 +107,7 @@ vec3 drawGraphic(int slot, sampler2D artwork, isampler2D lookup) {
     g.hasArtwork = true;
     g.artworkOpacity = 1.0;
 #endif
-    vec2 p = position * viewport;
+    vec2 p = (vec2(fragPixel()) + 0.5) * (viewport / physicalViewport);
     vec4 inside = g.bounds + vec4(g.borderWidth, g.borderWidth, -2*g.borderWidth, -2*g.borderWidth);
     float inner = coverage(p, inside);
     vec4 texel = vec4(0);
