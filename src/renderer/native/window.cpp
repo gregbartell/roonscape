@@ -827,11 +827,7 @@ struct RsWindow {
         window->onResize = [this] { handleResize(); };
         window->onSurfaceAboutToBeDestroyed = [this] { handleSurfaceAboutToBeDestroyed(); };
         QObject::connect(window.get(),&QWindow::screenChanged,window.get(),[this] {
-            {
-                std::lock_guard lock(renderMutex);
-                sharedScreenChanged = true;
-            }
-            pushGuiSnapshot(false, true);
+            pushGuiSnapshot(false, true, true);
             scheduleGuiUpdate();
         });
         sharedSize = window->size();
@@ -863,7 +859,7 @@ struct RsWindow {
         if (!std::isfinite(hz) || hz < 1.0) return 60000;
         return uint32_t(std::llround(hz * 1000.0));
     }
-    void pushGuiSnapshot(bool requestFrame, bool invalidateSurface) {
+    void pushGuiSnapshot(bool requestFrame, bool invalidateSurface, bool screenChanged = false) {
         bool notify = false;
         {
             std::lock_guard lock(renderMutex);
@@ -872,6 +868,7 @@ struct RsWindow {
             const uint32_t nextRate = windowRefreshRate();
             const bool nextExposed = window && window->isExposed()
                 && nextSize.width() > 0 && nextSize.height() > 0;
+            if (screenChanged) sharedScreenChanged = true;
             if (nextSize != sharedSize || nextScale != sharedScale || invalidateSurface) {
                 sharedSurfaceInvalidated = true;
             }
@@ -954,6 +951,12 @@ struct RsWindow {
             return sharedSurfaceTeardownAck || sharedRenderExited;
         });
     }
+    void postQuit() {
+        if (!window) return;
+        QMetaObject::invokeMethod(window.get(), [this] {
+            if (error.isEmpty()) application->quit();
+        }, Qt::QueuedConnection);
+    }
     void requestQuit() {
         bool postNow = false;
         {
@@ -964,11 +967,7 @@ struct RsWindow {
             postNow = sharedRenderExited;
         }
         renderCond.notify_one();
-        if (postNow && window) {
-            QMetaObject::invokeMethod(window.get(), [this] {
-                application->quit();
-            }, Qt::QueuedConnection);
-        }
+        if (postNow) postQuit();
     }
     void stopRenderThread() {
         if (!renderThread) return;
@@ -1111,6 +1110,7 @@ struct RsWindow {
                 if (!renderContext->makeCurrent(window.get())) {
                     glCurrent = false;
                     bufferAgeTracker.invalidate();
+                    consecutiveFastSwaps = 0;
                     paceNextAnimated = true;
                     nextAnimatedMicros = beginMicros + refreshMicros;
                     continue;
@@ -1133,6 +1133,7 @@ struct RsWindow {
                 break;
             }
             if (!shouldSwap) {
+                consecutiveFastSwaps = 0;
                 paceNextAnimated = true;
                 nextAnimatedMicros = beginMicros + refreshMicros;
                 submissionFrame = 0;
@@ -1179,11 +1180,7 @@ struct RsWindow {
             shouldQuit = sharedQuitRequested;
         }
         teardownCond.notify_all();
-        if (shouldQuit && window) {
-            QMetaObject::invokeMethod(window.get(), [this] {
-                application->quit();
-            }, Qt::QueuedConnection);
-        }
+        if (shouldQuit) postQuit();
     }
     void fail(const char *message) {
         const QByteArray detail(message);

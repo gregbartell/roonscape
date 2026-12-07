@@ -3945,6 +3945,8 @@ fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
     struct Probe {
         phase: Phase,
         warmup_paints: usize,
+        warmup_paced: usize,
+        last_warmup_time: Option<i64>,
         resumed_times: Vec<i64>,
         refresh_millihertz: u32,
         final_serial: Option<u64>,
@@ -3988,7 +3990,20 @@ fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
             match self.phase {
                 Phase::Warmup => {
                     self.warmup_paints += 1;
-                    if self.warmup_paints >= 8 {
+                    let refresh_micros =
+                        (1_000_000_000i64 / i64::from(self.refresh_millihertz.max(1000))).max(1);
+                    if let Some(prev) = self.last_warmup_time {
+                        if self.warmup_paints > 2 && frame.time_micros - prev >= refresh_micros / 2
+                        {
+                            self.warmup_paced += 1;
+                        } else {
+                            self.warmup_paced = 0;
+                        }
+                    }
+                    self.last_warmup_time = Some(frame.time_micros);
+                    if (self.warmup_paints >= 8 && self.warmup_paced >= 2)
+                        || self.warmup_paints >= 24
+                    {
                         self.phase = Phase::Idle;
                         window.animate(false);
                         window.timer_once(Duration::from_millis(80), RESUME_EVENT);
@@ -4015,6 +4030,8 @@ fn render_loop_paces_after_idle_and_drains_painted_on_quit(window: &Window) {
     let mut probe = Probe {
         phase: Phase::Warmup,
         warmup_paints: 0,
+        warmup_paced: 0,
+        last_warmup_time: None,
         resumed_times: Vec::new(),
         refresh_millihertz: 60_000,
         final_serial: None,
