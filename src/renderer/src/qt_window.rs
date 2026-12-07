@@ -265,7 +265,8 @@ impl PigmentCurrentsFrame {
                 pool_motion: pools.map(|pool| {
                     let [x, y] = pool.position;
                     let [dx, dy] = pool.tangent;
-                    [x, y, dx, dy]
+                    let scale = (std::f64::consts::LOG2_E.sqrt() / f64::from(pool.radius)) as f32;
+                    [x, y, dx * scale, dy * scale]
                 }),
                 pool_color_radius: pools.map(|pool| {
                     let lab = pool.color;

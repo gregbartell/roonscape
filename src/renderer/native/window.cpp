@@ -360,9 +360,54 @@ void uniformPixelRect(Gl *gl, GLint loc, PixelRect r) {
     if (loc >= 0) gl->glUniform4f(loc, float(r.x0), float(r.y0), float(r.x1), float(r.y1));
 }
 
+// 79 * 7 + 1 aligns stops 0.21, 0.57, and 1.00 onto exact texel centers (0, 252, 553).
+constexpr int kPaletteLutWidth = 554;
+
+struct PaletteLut {
+    GLuint texture = 0;
+    float palette[3][3]{};
+    bool valid = false;
+    uint64_t lastUsed = 0;
+};
+
+void buildPaletteLut(const float palette[3][3], std::array<float, kPaletteLutWidth * 4> &out) {
+    constexpr double artworkHold = 0.21;
+    constexpr double backgroundStop = 0.57;
+    for (int i = 0; i < kPaletteLutWidth; ++i) {
+        const double along = artworkHold + 0.79 * (double(i) / double(kPaletteLutWidth - 1));
+        double r = 0.0, g = 0.0, b = 0.0;
+        if (along <= artworkHold) {
+            r = palette[0][0]; g = palette[0][1]; b = palette[0][2];
+        } else if (along < backgroundStop) {
+            const double t = (along - artworkHold) / (backgroundStop - artworkHold);
+            r = palette[0][0] + (palette[1][0] - palette[0][0]) * t;
+            g = palette[0][1] + (palette[1][1] - palette[0][1]) * t;
+            b = palette[0][2] + (palette[1][2] - palette[0][2]) * t;
+        } else if (along < 1.0) {
+            const double t = (along - backgroundStop) / (1.0 - backgroundStop);
+            r = palette[1][0] + (palette[2][0] - palette[1][0]) * t;
+            g = palette[1][1] + (palette[2][1] - palette[1][1]) * t;
+            b = palette[1][2] + (palette[2][2] - palette[1][2]) * t;
+        } else {
+            r = palette[2][0]; g = palette[2][1]; b = palette[2][2];
+        }
+        const double l = std::cbrt(std::max(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b, 0.0));
+        const double m = std::cbrt(std::max(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b, 0.0));
+        const double s = std::cbrt(std::max(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b, 0.0));
+        const double labL = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+        const double labA = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+        const double labB = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+        const size_t base = size_t(i) * 4;
+        out[base + 0] = float(labL);
+        out[base + 1] = float(labA);
+        out[base + 2] = float(labB);
+        out[base + 3] = float(std::hypot(labA, labB) * 1.1);
+    }
+}
+
 struct PigmentLocations {
     GLint fboSize = -1, aspect = -1;
-    GLint poolMotion = -1, poolColorRadius = -1, palette = -1;
+    GLint poolMotion = -1, poolColorRadius = -1;
     GLint flowBroad = -1, flowDetail = -1, railBounds = -1;
     GLint railLuminance = -1, live = -1, lightPalette = -1, darkPaletteOnly = -1;
 };
@@ -408,7 +453,6 @@ struct SpriteLocations {
 void setPigmentCurrents(const PigmentLocations &loc, Gl &gl, const RsPigmentCurrents &frame) {
     gl.glUniform4fv(loc.poolMotion, static_cast<GLsizei>(std::size(frame.pool_motion)), frame.pool_motion[0]);
     gl.glUniform4fv(loc.poolColorRadius, static_cast<GLsizei>(std::size(frame.pool_color_radius)), frame.pool_color_radius[0]);
-    gl.glUniform3fv(loc.palette, static_cast<GLsizei>(std::size(frame.palette)), frame.palette[0]);
     gl.glUniform4fv(loc.flowBroad, 1, frame.flow_broad);
     gl.glUniform4fv(loc.flowDetail, 1, frame.flow_detail);
     gl.glUniform2fv(loc.railBounds, 1, frame.rail_bounds);
@@ -503,7 +547,9 @@ struct RsWindow {
     BackgroundAnimatedLocations backgroundAnimatedLoc{};
     SpriteLocations spriteLoc{};
     std::array<PigmentFbo, 4> pigmentFbos{};
+    std::array<PaletteLut, 4> paletteLuts{};
     uint64_t pigmentCacheTick = 0;
+    uint64_t paletteLutTick = 0;
     uint64_t paintEpoch = 0;
     GLuint vao = 0;
     const int16_t *defaultNoiseData = nullptr;
@@ -795,11 +841,12 @@ struct RsWindow {
         backgroundOnlyAnimated->release();
 
         pigment = program(fullscreenVertex, pigment_shader);
+        pigment->bind();
+        pigment->setUniformValue("paletteLut", 0);
         pigmentLoc.fboSize = pigment->uniformLocation("fboSize");
         pigmentLoc.aspect = pigment->uniformLocation("aspect");
         pigmentLoc.poolMotion = pigment->uniformLocation("poolMotion[0]");
         pigmentLoc.poolColorRadius = pigment->uniformLocation("poolColorRadius[0]");
-        pigmentLoc.palette = pigment->uniformLocation("palette[0]");
         pigmentLoc.flowBroad = pigment->uniformLocation("flowBroad");
         pigmentLoc.flowDetail = pigment->uniformLocation("flowDetail");
         pigmentLoc.railBounds = pigment->uniformLocation("railBounds");
@@ -807,6 +854,7 @@ struct RsWindow {
         pigmentLoc.live = pigment->uniformLocation("live");
         pigmentLoc.lightPalette = pigment->uniformLocation("lightPalette");
         pigmentLoc.darkPaletteOnly = pigment->uniformLocation("darkPaletteOnly");
+        pigment->release();
 
         sprites = program(R"GLSL(#version 330 core
             uniform vec2 viewport;
@@ -871,6 +919,40 @@ struct RsWindow {
             gl->glBindTexture(GL_TEXTURE_2D, 0);
         }
     }
+    GLuint resolvePaletteLut(Gl *gl, const float palette[3][3]) {
+        for (auto &entry : paletteLuts) {
+            if (entry.valid && std::memcmp(entry.palette, palette, sizeof(entry.palette)) == 0) {
+                entry.lastUsed = ++paletteLutTick;
+                return entry.texture;
+            }
+        }
+        PaletteLut *victim = nullptr;
+        for (auto &entry : paletteLuts) {
+            if (!entry.valid) { victim = &entry; break; }
+            if (!victim || entry.lastUsed < victim->lastUsed) victim = &entry;
+        }
+        std::array<float, kPaletteLutWidth * 4> data{};
+        buildPaletteLut(palette, data);
+        gl->glActiveTexture(GL_TEXTURE0);
+        const bool created = victim->texture == 0;
+        if (created) gl->glGenTextures(1, &victim->texture);
+        gl->glBindTexture(GL_TEXTURE_2D, victim->texture);
+        if (created) {
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, kPaletteLutWidth, 1, 0, GL_RGBA, GL_FLOAT, data.data());
+        } else {
+            gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kPaletteLutWidth, 1, GL_RGBA, GL_FLOAT, data.data());
+        }
+        std::memcpy(victim->palette, palette, sizeof(victim->palette));
+        victim->valid = true;
+        victim->lastUsed = ++paletteLutTick;
+        return victim->texture;
+    }
     void ensurePigmentFbo(Gl *gl, PigmentFbo &entry, int width, int height) {
         if (entry.fbo && entry.width == width && entry.height == height) return;
         gl->glActiveTexture(GL_TEXTURE0);
@@ -913,10 +995,15 @@ struct RsWindow {
                 if (entry.texture) gl->glDeleteTextures(1, &entry.texture);
                 entry = {};
             }
+            for (auto &entry : paletteLuts) {
+                if (entry.texture) gl->glDeleteTextures(1, &entry.texture);
+                entry = {};
+            }
             if (defaultNoiseTexture) gl->glDeleteTextures(1, &defaultNoiseTexture);
             if (vao) gl->glDeleteVertexArrays(1,&vao);
         } else {
             for (auto &entry : pigmentFbos) entry = {};
+            for (auto &entry : paletteLuts) entry = {};
         }
         current.reset();
         defaultNoiseTexture = 0;
@@ -1017,8 +1104,11 @@ struct RsWindow {
                     pigment->bind();
                 }
                 ensurePigmentFbo(gl, *victim, fboWidth, fboHeight);
+                const GLuint lutTexture = resolvePaletteLut(gl, g.pigment_currents.palette);
                 gl->glBindFramebuffer(GL_FRAMEBUFFER, victim->fbo);
                 gl->glViewport(0, 0, fboWidth, fboHeight);
+                gl->glActiveTexture(GL_TEXTURE0);
+                gl->glBindTexture(GL_TEXTURE_2D, lutTexture);
                 gl->glUniform2f(pigmentLoc.fboSize, float(fboWidth), float(fboHeight));
                 gl->glUniform1f(pigmentLoc.aspect, logicalAspect);
                 setPigmentCurrents(pigmentLoc, *gl, g.pigment_currents);
