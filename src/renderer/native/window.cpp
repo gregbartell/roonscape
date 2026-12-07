@@ -279,40 +279,111 @@ struct Texture {
     }
 };
 
-struct JpegError { jpeg_error_mgr base; jmp_buf jump; };
-bool decodeJpeg(const QByteArray &bytes, QSize size, QImage &pixels) {
-    // Allocate C++ objects before the libjpeg error jump. Its error path only
-    // crosses C operations; no object requiring destruction is bypassed.
-    if (pixels.size() != size || pixels.format() != QImage::Format_RGB888)
-        pixels = QImage(size,QImage::Format_RGB888);
-    if (pixels.isNull()) return false;
-    auto *base = pixels.bits();
+static void zeroRgbRowPadding(QImage &pixels) {
+    const int used = pixels.width() * 3;
     const int stride = pixels.bytesPerLine();
-    if (stride>size.width()*3) for (int y=0;y<size.height();++y)
-        std::memset(base+y*stride+size.width()*3,0,stride-size.width()*3);
+    if (stride > used) {
+        auto *base = pixels.bits();
+        for (int y = 0; y < pixels.height(); ++y) {
+            std::memset(base + y * stride + used, 0, size_t(stride - used));
+        }
+    }
+}
+
+struct JpegError { jpeg_error_mgr base; jmp_buf jump; };
+static bool probeJpegDecodeSize(
+    const QByteArray &bytes,
+    QSize size,
+    uint32_t maxDim,
+    QSize &outputSize,
+    unsigned &scaleNum
+) {
     jpeg_decompress_struct decoder{};
     JpegError error{};
     decoder.err = jpeg_std_error(&error.base);
     error.base.error_exit = [](j_common_ptr common) {
-        longjmp(reinterpret_cast<JpegError *>(common->err)->jump,1);
+        longjmp(reinterpret_cast<JpegError *>(common->err)->jump, 1);
     };
-    if (setjmp(error.jump)) { jpeg_destroy_decompress(&decoder); return false; }
+    if (setjmp(error.jump)) {
+        jpeg_destroy_decompress(&decoder);
+        return false;
+    }
     jpeg_create_decompress(&decoder);
-    jpeg_mem_src(&decoder,reinterpret_cast<const unsigned char *>(bytes.constData()),bytes.size());
-    if (jpeg_read_header(&decoder,TRUE) != JPEG_HEADER_OK
+    jpeg_mem_src(&decoder, reinterpret_cast<const unsigned char *>(bytes.constData()), bytes.size());
+    if (jpeg_read_header(&decoder, TRUE) != JPEG_HEADER_OK
         || decoder.image_width != unsigned(size.width()) || decoder.image_height != unsigned(size.height())
         || (decoder.jpeg_color_space != JCS_YCbCr && decoder.jpeg_color_space != JCS_RGB
             && decoder.jpeg_color_space != JCS_GRAYSCALE)) {
         jpeg_destroy_decompress(&decoder);
         return false;
     }
+    scaleNum = 8;
+    if (maxDim > 0 && std::max(decoder.image_width, decoder.image_height) > maxDim) {
+        for (unsigned num = 1; num <= 8; ++num) {
+            decoder.scale_num = num;
+            decoder.scale_denom = 8;
+            jpeg_calc_output_dimensions(&decoder);
+            if (std::max(decoder.output_width, decoder.output_height) >= maxDim) {
+                scaleNum = num;
+                break;
+            }
+        }
+    }
+    decoder.scale_num = scaleNum;
+    decoder.scale_denom = 8;
+    decoder.out_color_space = JCS_RGB;
+    jpeg_calc_output_dimensions(&decoder);
+    outputSize = QSize(int(decoder.output_width), int(decoder.output_height));
+    jpeg_destroy_decompress(&decoder);
+    return outputSize.width() > 0 && outputSize.height() > 0;
+}
+
+bool decodeJpeg(const QByteArray &bytes, QSize size, uint32_t maxDim, QImage &pixels) {
+    // Allocate C++ objects before the libjpeg error jump. Its error path only
+    // crosses C operations; no object requiring destruction is bypassed.
+    QSize outputSize = size;
+    unsigned scaleNum = 8;
+    if (maxDim > 0 && std::max(size.width(), size.height()) > int(maxDim)) {
+        if (!probeJpegDecodeSize(bytes, size, maxDim, outputSize, scaleNum)) return false;
+    }
+    if (pixels.size() != outputSize || pixels.format() != QImage::Format_RGB888)
+        pixels = QImage(outputSize, QImage::Format_RGB888);
+    if (pixels.isNull()) return false;
+    auto *base = pixels.bits();
+    const int stride = pixels.bytesPerLine();
+    zeroRgbRowPadding(pixels);
+    jpeg_decompress_struct decoder{};
+    JpegError error{};
+    decoder.err = jpeg_std_error(&error.base);
+    error.base.error_exit = [](j_common_ptr common) {
+        longjmp(reinterpret_cast<JpegError *>(common->err)->jump, 1);
+    };
+    if (setjmp(error.jump)) { jpeg_destroy_decompress(&decoder); return false; }
+    jpeg_create_decompress(&decoder);
+    jpeg_mem_src(&decoder, reinterpret_cast<const unsigned char *>(bytes.constData()), bytes.size());
+    if (jpeg_read_header(&decoder, TRUE) != JPEG_HEADER_OK
+        || decoder.image_width != unsigned(size.width()) || decoder.image_height != unsigned(size.height())
+        || (decoder.jpeg_color_space != JCS_YCbCr && decoder.jpeg_color_space != JCS_RGB
+            && decoder.jpeg_color_space != JCS_GRAYSCALE)) {
+        jpeg_destroy_decompress(&decoder);
+        return false;
+    }
+    if (scaleNum < 8) {
+        decoder.scale_num = scaleNum;
+        decoder.scale_denom = 8;
+    }
     decoder.out_color_space = JCS_RGB;
     jpeg_start_decompress(&decoder);
+    if (decoder.output_width != unsigned(outputSize.width())
+        || decoder.output_height != unsigned(outputSize.height())) {
+        jpeg_destroy_decompress(&decoder);
+        return false;
+    }
     while (decoder.output_scanline < decoder.output_height) {
         JSAMPROW rows[16];
-        const unsigned count = std::min(16u,decoder.output_height-decoder.output_scanline);
-        for (unsigned row=0;row<count;++row) rows[row] = base+(decoder.output_scanline+row)*stride;
-        jpeg_read_scanlines(&decoder,rows,count);
+        const unsigned count = std::min(16u, decoder.output_height - decoder.output_scanline);
+        for (unsigned row = 0; row < count; ++row) rows[row] = base + (decoder.output_scanline + row) * stride;
+        jpeg_read_scanlines(&decoder, rows, count);
     }
     jpeg_finish_decompress(&decoder);
     jpeg_destroy_decompress(&decoder);
@@ -2379,21 +2450,53 @@ RsTexture *rs_texture_upload_finish(RsUpload *pending) {
 RsTexture *rs_texture_upload(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,const void *pixels) {
     return rs_texture_upload_finish(rs_texture_upload_start(window,width,height,format,pixels));
 }
-RsImage *rs_image_decode(const char *path,uint32_t *width,uint32_t *height) {
+RsImage *rs_image_decode(
+    const char *path,
+    uint32_t max_dim,
+    uint32_t *width,
+    uint32_t *height,
+    uint32_t *intrinsic_width,
+    uint32_t *intrinsic_height
+) {
     QImageReader reader(QString::fromUtf8(path));
-    const QSize size = reader.size();
-    static thread_local QImage pixels;
+    const QSize headerSize = reader.size();
+    QImage pixels;
     bool decoded = false;
-    if (reader.format()=="jpeg" && size.isValid()) {
+    if (reader.format() == "jpeg" && headerSize.isValid()) {
         QFile file(QString::fromUtf8(path));
-        if (file.open(QIODevice::ReadOnly)) decoded=decodeJpeg(file.readAll(),size,pixels);
+        if (file.open(QIODevice::ReadOnly)) {
+            decoded = decodeJpeg(file.readAll(), headerSize, max_dim, pixels);
+        }
     }
     if (!decoded && !reader.read(&pixels)) return nullptr;
+    const QSize intrinsic = headerSize.isValid() ? headerSize : pixels.size();
     const bool hasAlpha = !decoded && pixels.hasAlphaChannel();
-    if (!decoded) pixels=pixels.convertToFormat(QImage::Format_RGBA8888);
+    if (!decoded) pixels = pixels.convertToFormat(QImage::Format_RGBA8888);
     if (pixels.isNull()) return nullptr;
-    *width=pixels.width(); *height=pixels.height();
-    return new RsImage{pixels,hasAlpha};
+    if (max_dim > 0 && std::max(pixels.width(), pixels.height()) > int(max_dim)) {
+        QSize target = intrinsic.scaled(int(max_dim), int(max_dim), Qt::KeepAspectRatio);
+        target.setWidth(std::max(1, target.width()));
+        target.setHeight(std::max(1, target.height()));
+        if (pixels.size() != target) {
+            pixels = pixels.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            if (pixels.isNull()) return nullptr;
+            if (decoded) {
+                if (pixels.format() != QImage::Format_RGB888) {
+                    pixels = pixels.convertToFormat(QImage::Format_RGB888);
+                }
+                if (pixels.isNull()) return nullptr;
+                zeroRgbRowPadding(pixels);
+            } else if (pixels.format() != QImage::Format_RGBA8888) {
+                pixels = pixels.convertToFormat(QImage::Format_RGBA8888);
+                if (pixels.isNull()) return nullptr;
+            }
+        }
+    }
+    *width = uint32_t(pixels.width());
+    *height = uint32_t(pixels.height());
+    if (intrinsic_width) *intrinsic_width = uint32_t(intrinsic.width());
+    if (intrinsic_height) *intrinsic_height = uint32_t(intrinsic.height());
+    return new RsImage{std::move(pixels), hasAlpha};
 }
 RsImage *rs_image_palette(const RsImage *image) {
     QImage pixels=image->pixels.convertToFormat(image->hasAlpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);

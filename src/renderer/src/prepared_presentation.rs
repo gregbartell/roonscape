@@ -292,6 +292,8 @@ pub(crate) struct PreparedPresentation<'window> {
     pub pigment_currents: Option<Arc<PigmentCurrents>>,
     pub artwork: Option<Texture<'window>>,
     pub artwork_dimensions: Option<ArtworkDimensions>,
+    artwork_decoded_cap: u32,
+    artwork_downscaled: bool,
     pub gradient: Option<Texture<'window>>,
     lazy_gradient: Arc<OnceLock<Option<Texture<'window>>>>,
     gradient_cache: Arc<GradientCache<'window>>,
@@ -399,12 +401,29 @@ impl<'window> PreparedPresentation<'window> {
     }
 }
 
+const MIN_LIVE_ARTWORK_CAP_PX: u32 = 1814;
+
+fn artwork_decode_cap(physical: Viewport, cap_enabled: bool) -> u32 {
+    if !cap_enabled {
+        return 0;
+    }
+    NowPlayingLayout::for_viewport(physical)
+        .artwork_field_width_px
+        .max(MIN_LIVE_ARTWORK_CAP_PX)
+}
+
+fn artwork_cap_satisfies(downscaled: bool, decoded_cap: u32, requested_cap: u32) -> bool {
+    !downscaled || (requested_cap != 0 && decoded_cap >= requested_cap)
+}
+
 #[derive(Clone)]
 struct PreparedArtwork<'window> {
     palette: PresentationPalette,
     pigment_currents: Arc<PigmentCurrents>,
     texture: Texture<'window>,
     size: Viewport,
+    decoded_cap: u32,
+    downscaled: bool,
 }
 
 struct PreparedGradient<'window> {
@@ -474,6 +493,8 @@ pub(crate) struct PresentationPreparation<'window> {
     noise: Texture<'window>,
     scale: f64,
     palette_preference: PalettePreference,
+    cap_artwork: bool,
+    max_artwork_dim: u32,
     recent: VecDeque<PreparedPresentation<'window>>,
     gradients: Arc<GradientCache<'window>>,
     statuses: RefCell<VecDeque<(String, PreparedStatus<'window>)>>,
@@ -497,6 +518,8 @@ impl<'window> PresentationPreparation<'window> {
             } else {
                 PalettePreference::Balanced
             },
+            cap_artwork: true,
+            max_artwork_dim: MIN_LIVE_ARTWORK_CAP_PX,
             recent: VecDeque::new(),
             gradients: Arc::new(GradientCache::new(uploader)),
             statuses: RefCell::new(VecDeque::new()),
@@ -504,20 +527,35 @@ impl<'window> PresentationPreparation<'window> {
         })
     }
 
+    #[allow(dead_code)]
+    pub fn configure_artwork_cap(&mut self, enabled: bool, viewport: Viewport) {
+        self.cap_artwork = enabled;
+        let physical = Viewport::new(
+            (viewport.width_px as f64 * self.scale).round() as u32,
+            (viewport.height_px as f64 * self.scale).round() as u32,
+        );
+        self.max_artwork_dim = artwork_decode_cap(physical, enabled);
+    }
+
     pub fn prepare_arriving_artwork(&mut self, artwork: ArtworkReference, repository: &Path) {
         let key = Some((artwork.path.as_str(), Some(artwork.revision)));
-        if self
-            .arriving_artwork
-            .as_ref()
-            .is_some_and(|(previous, _)| *previous == artwork)
-            || self
-                .recent
-                .iter()
-                .any(|previous| artwork_key(&previous.presentation) == key)
-        {
+        let max_dim = self.max_artwork_dim;
+        if self.arriving_artwork.as_ref().is_some_and(|(previous, result)| {
+            *previous == artwork
+                && result.as_ref().is_ok_and(|art| {
+                    artwork_cap_satisfies(art.downscaled, art.decoded_cap, max_dim)
+                })
+        }) || self.recent.iter().any(|previous| {
+            artwork_key(&previous.presentation) == key
+                && artwork_cap_satisfies(
+                    previous.artwork_downscaled,
+                    previous.artwork_decoded_cap,
+                    max_dim,
+                )
+        }) {
             return;
         }
-        let result = self.image(&repository.join(&artwork.path));
+        let result = self.image(&repository.join(&artwork.path), max_dim);
         self.arriving_artwork = Some((artwork, result));
     }
 
@@ -541,13 +579,24 @@ impl<'window> PresentationPreparation<'window> {
         strict_artwork: bool,
         eager_static_gradient: bool,
     ) -> Result<PreparedPresentation<'window>, String> {
-        let previous_art = self
-            .recent
-            .iter()
-            .rev()
-            .find(|previous| artwork_key(&previous.presentation) == artwork_key(presentation));
+        let physical = Viewport::new(
+            (viewport.width_px as f64 * self.scale).round() as u32,
+            (viewport.height_px as f64 * self.scale).round() as u32,
+        );
+        let max_dim = artwork_decode_cap(physical, self.cap_artwork && !strict_artwork);
+        self.max_artwork_dim = max_dim;
+        let previous_art = self.recent.iter().rev().find(|previous| {
+            artwork_key(&previous.presentation) == artwork_key(presentation)
+                && artwork_cap_satisfies(
+                    previous.artwork_downscaled,
+                    previous.artwork_decoded_cap,
+                    max_dim,
+                )
+        });
         let mut artwork = None;
         let mut dimensions = None;
+        let mut artwork_decoded_cap = 0;
+        let mut artwork_downscaled = false;
         let mut artwork_palette = None;
         let mut pigment_currents = None;
         if let Presentation::NowPlaying(now_playing) = presentation
@@ -565,17 +614,22 @@ impl<'window> PresentationPreparation<'window> {
                         pigment_currents,
                         texture,
                         size: Viewport::new(size.width_px, size.height_px),
+                        decoded_cap: previous.artwork_decoded_cap,
+                        downscaled: previous.artwork_downscaled,
                     })
                     .ok_or_else(|| "Artwork could not be decoded".to_owned())
             } else if let Some((_, result)) =
-                self.arriving_artwork.as_ref().filter(|(reference, _)| {
+                self.arriving_artwork.as_ref().filter(|(reference, result)| {
                     artwork_key(presentation)
                         == Some((reference.path.as_str(), Some(reference.revision)))
+                        && result.as_ref().is_ok_and(|art| {
+                            artwork_cap_satisfies(art.downscaled, art.decoded_cap, max_dim)
+                        })
                 })
             {
                 result.clone()
             } else {
-                self.image(&path)
+                self.image(&path, max_dim)
             };
             match result {
                 Ok(PreparedArtwork {
@@ -583,11 +637,15 @@ impl<'window> PresentationPreparation<'window> {
                     pigment_currents: currents,
                     texture,
                     size,
+                    decoded_cap,
+                    downscaled,
                 }) => {
                     artwork_palette = Some(palette);
                     pigment_currents = Some(currents);
                     artwork = Some(texture);
                     dimensions = Some(ArtworkDimensions::new(size.width_px, size.height_px));
+                    artwork_decoded_cap = decoded_cap;
+                    artwork_downscaled = downscaled;
                 }
                 Err(error) if strict_artwork => {
                     return Err(format!(
@@ -599,10 +657,6 @@ impl<'window> PresentationPreparation<'window> {
             }
         }
         let resolved = resolve_presentation_with_palette(presentation, artwork_palette);
-        let physical = Viewport::new(
-            (viewport.width_px as f64 * self.scale).round() as u32,
-            (viewport.height_px as f64 * self.scale).round() as u32,
-        );
         let (gradient, gradient_steps) =
             if let Presentation::NowPlaying(value) = &resolved.presentation {
                 let gradient = if pigment_currents.is_none() || eager_static_gradient {
@@ -642,6 +696,8 @@ impl<'window> PresentationPreparation<'window> {
             pigment_currents,
             artwork,
             artwork_dimensions: dimensions,
+            artwork_decoded_cap,
+            artwork_downscaled,
             gradient,
             lazy_gradient: Arc::new(OnceLock::new()),
             gradient_cache: self.gradients.clone(),
@@ -652,7 +708,15 @@ impl<'window> PresentationPreparation<'window> {
             diagnostics: None,
             viewport,
         };
-        if self.recent.len() >= 3 {
+        if let Some(key) = artwork_key(&prepared.presentation)
+            && let Some(index) = self
+                .recent
+                .iter()
+                .position(|previous| artwork_key(&previous.presentation) == Some(key))
+        {
+            self.recent.remove(index);
+        }
+        if self.recent.len() >= 2 {
             self.recent.pop_front();
         }
         self.recent.push_back(prepared.clone());
@@ -666,20 +730,22 @@ impl<'window> PresentationPreparation<'window> {
         )
     }
 
-    fn image(&self, path: &Path) -> Result<PreparedArtwork<'window>, String> {
+    fn image(&self, path: &Path, max_dim: u32) -> Result<PreparedArtwork<'window>, String> {
         crate::content_evidence::record(
             || serde_json::json!({"event":"artwork-started","path":path}),
         );
-        let result = self.decode_image(path);
+        let result = self.decode_image(path, max_dim);
         crate::content_evidence::record(
             || serde_json::json!({"event":"artwork-completed","path":path,"resource":result.as_ref().ok().map(|image|image.texture.identity()),"success":result.is_ok()}),
         );
         result
     }
 
-    fn decode_image(&self, path: &Path) -> Result<PreparedArtwork<'window>, String> {
-        if let Ok(image) = crate::qt_window::DecodedImage::open(path) {
-            let size = image.size;
+    fn decode_image(&self, path: &Path, max_dim: u32) -> Result<PreparedArtwork<'window>, String> {
+        if let Ok(image) = crate::qt_window::DecodedImage::open_capped(path, max_dim) {
+            let decoded_size = image.size;
+            let intrinsic_size = image.intrinsic_size;
+            let downscaled = decoded_size != intrinsic_size;
             let pending = self.uploader.start_image(&image)?;
             let sample = image.palette_image()?;
             let has_alpha = sample.has_alpha;
@@ -689,8 +755,8 @@ impl<'window> PresentationPreparation<'window> {
                 gdk_pixbuf::Colorspace::Rgb,
                 has_alpha,
                 8,
-                size.width_px as i32,
-                size.height_px as i32,
+                decoded_size.width_px as i32,
+                decoded_size.height_px as i32,
                 stride as i32,
             );
             let (palette, pigment_currents) =
@@ -701,7 +767,9 @@ impl<'window> PresentationPreparation<'window> {
                 palette,
                 pigment_currents: Arc::new(pigment_currents),
                 texture,
-                size,
+                size: intrinsic_size,
+                decoded_cap: max_dim,
+                downscaled,
             });
         }
         // Fixture artwork includes vector formats supported by the existing
@@ -718,6 +786,8 @@ impl<'window> PresentationPreparation<'window> {
                 .uploader
                 .rgba(viewport.width_px, viewport.height_px, &rgba)?,
             size: viewport,
+            decoded_cap: max_dim,
+            downscaled: false,
         })
     }
 

@@ -1965,15 +1965,15 @@ fn repeated_replacements_evict_old_prepared_artwork(
 }
 
 fn decoded_artwork(repository: &Path) {
-    let first =
-        qt_window::DecodedImage::open(&repository.join("src/shared/fixtures/artwork/playing.jpg"))
-            .unwrap();
+    let playing_path = repository.join("src/shared/fixtures/artwork/playing.jpg");
+    let first = qt_window::DecodedImage::open(&playing_path).unwrap();
     let original = first.pixels().to_vec();
     let second =
         qt_window::DecodedImage::open(&repository.join("src/shared/fixtures/artwork/light.jpg"))
             .unwrap();
     assert!(!first.has_alpha);
     assert_eq!(first.size, Viewport::new(1600, 1600));
+    assert_eq!(first.intrinsic_size, Viewport::new(1600, 1600));
     assert_eq!(
         first.pixels(),
         original,
@@ -1982,6 +1982,62 @@ fn decoded_artwork(repository: &Path) {
     assert_ne!(first.pixels(), second.pixels());
     assert_eq!(first.stride, 1600 * 3);
     assert_eq!(first.channels, 3);
+
+    // Fixtures within the 1814 px cap decode bit-identically.
+    let capped_fixture = qt_window::DecodedImage::open_capped(&playing_path, 1814).unwrap();
+    assert_eq!(capped_fixture.size, Viewport::new(1600, 1600));
+    assert_eq!(capped_fixture.intrinsic_size, Viewport::new(1600, 1600));
+    assert_eq!(capped_fixture.pixels(), original);
+
+    // Oversized Live Mode square and non-square covers downscale cleanly while
+    // retaining intrinsic dimensions for aspect-ratio layout calculations.
+    let temp_dir = std::env::temp_dir().join(format!("roonscape-art-cap-{}", std::process::id()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let write_test_image = |name: &str, format: &str, width: i32, height: i32, alpha: bool| {
+        let path = temp_dir.join(name);
+        let pixbuf =
+            gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, alpha, 8, width, height).unwrap();
+        pixbuf.fill(0x3a6e_9cff);
+        pixbuf.savev(&path, format, &[]).unwrap();
+        path
+    };
+    let square_jpg = write_test_image("square.jpg", "jpeg", 2400, 2400, false);
+    let wide_jpg = write_test_image("wide.jpg", "jpeg", 3000, 1500, false);
+    let wide_png = write_test_image("wide.png", "png", 2400, 1200, true);
+
+    let decoded_square = qt_window::DecodedImage::open_capped(&square_jpg, 1814).unwrap();
+    assert_eq!(decoded_square.size, Viewport::new(1814, 1814));
+    assert_eq!(decoded_square.intrinsic_size, Viewport::new(2400, 2400));
+    assert_eq!(decoded_square.channels, 3);
+    assert!(!decoded_square.has_alpha);
+    let used = decoded_square.size.width_px as usize * 3;
+    let stride = decoded_square.stride as usize;
+    if stride > used {
+        for row in decoded_square.pixels().chunks_exact(stride) {
+            assert!(
+                row[used..].iter().all(|&byte| byte == 0),
+                "RGB8 row padding must remain zero-initialized after downscaling"
+            );
+        }
+    }
+
+    let decoded_wide_jpg = qt_window::DecodedImage::open_capped(&wide_jpg, 1814).unwrap();
+    assert_eq!(decoded_wide_jpg.size, Viewport::new(1814, 907));
+    assert_eq!(decoded_wide_jpg.intrinsic_size, Viewport::new(3000, 1500));
+    assert_eq!(decoded_wide_jpg.channels, 3);
+
+    let decoded_wide_png = qt_window::DecodedImage::open_capped(&wide_png, 1814).unwrap();
+    assert_eq!(decoded_wide_png.size, Viewport::new(1814, 907));
+    assert_eq!(decoded_wide_png.intrinsic_size, Viewport::new(2400, 1200));
+    assert_eq!(decoded_wide_png.channels, 4);
+    assert!(decoded_wide_png.has_alpha);
+
+    // Uncapped decode (max_dim = 0, used by StaticFixture mode) retains full dimensions.
+    let uncapped_wide = qt_window::DecodedImage::open_capped(&wide_jpg, 0).unwrap();
+    assert_eq!(uncapped_wide.size, Viewport::new(3000, 1500));
+    assert_eq!(uncapped_wide.intrinsic_size, Viewport::new(3000, 1500));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 fn gradient_reuse_survives_content_changes(

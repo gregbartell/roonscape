@@ -80,7 +80,7 @@ uint32_t rs_texture_maximum_size(RsWindow *);
 RsUpload *rs_texture_upload_start(RsWindow *, uint32_t, uint32_t, uint32_t, const void *);
 RsTexture *rs_texture_upload_finish(RsUpload *);
 RsTexture *rs_texture_upload(RsWindow *, uint32_t, uint32_t, uint32_t, const void *);
-RsImage *rs_image_decode(const char *, uint32_t *, uint32_t *);
+RsImage *rs_image_decode(const char *, uint32_t max_dim, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
 RsImage *rs_image_palette(const RsImage *);
 uint32_t rs_image_channels(const RsImage *);
 uint32_t rs_image_stride(const RsImage *);

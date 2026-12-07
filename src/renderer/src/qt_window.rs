@@ -38,22 +38,38 @@ struct NativeImage {
 pub(crate) struct DecodedImage {
     native: NonNull<NativeImage>,
     pub size: Viewport,
+    pub intrinsic_size: Viewport,
     pub has_alpha: bool,
     pub stride: u32,
     pub channels: u32,
 }
 
 impl DecodedImage {
+    #[allow(dead_code)]
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_capped(path, 0)
+    }
+
+    pub fn open_capped(path: &Path, max_dim: u32) -> Result<Self, String> {
         use std::os::unix::ffi::OsStrExt;
         let path = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
         let (mut width, mut height) = (0, 0);
-        let native =
-            NonNull::new(unsafe { rs_image_decode(path.as_ptr(), &mut width, &mut height) })
-                .ok_or_else(|| "Artwork could not be decoded".to_owned())?;
+        let (mut intrinsic_width, mut intrinsic_height) = (0, 0);
+        let native = NonNull::new(unsafe {
+            rs_image_decode(
+                path.as_ptr(),
+                max_dim,
+                &mut width,
+                &mut height,
+                &mut intrinsic_width,
+                &mut intrinsic_height,
+            )
+        })
+        .ok_or_else(|| "Artwork could not be decoded".to_owned())?;
         Ok(Self {
             native,
             size: Viewport::new(width, height),
+            intrinsic_size: Viewport::new(intrinsic_width, intrinsic_height),
             has_alpha: unsafe { rs_image_has_alpha(native.as_ptr()) },
             stride: unsafe { rs_image_stride(native.as_ptr()) },
             channels: unsafe { rs_image_channels(native.as_ptr()) },
@@ -66,6 +82,7 @@ impl DecodedImage {
         Ok(Self {
             native,
             size: self.size,
+            intrinsic_size: self.intrinsic_size,
             has_alpha: self.has_alpha,
             stride: unsafe { rs_image_stride(native.as_ptr()) },
             channels: unsafe { rs_image_channels(native.as_ptr()) },
@@ -512,7 +529,14 @@ unsafe extern "C" {
     fn rs_texture_upload_finish(pending: *mut NativeUpload) -> *mut NativeTexture;
     fn rs_image_palette(image: *const NativeImage) -> *mut NativeImage;
     fn rs_image_channels(image: *const NativeImage) -> u32;
-    fn rs_image_decode(path: *const c_char, width: *mut u32, height: *mut u32) -> *mut NativeImage;
+    fn rs_image_decode(
+        path: *const c_char,
+        max_dim: u32,
+        width: *mut u32,
+        height: *mut u32,
+        intrinsic_width: *mut u32,
+        intrinsic_height: *mut u32,
+    ) -> *mut NativeImage;
     fn rs_image_stride(image: *const NativeImage) -> u32;
     fn rs_image_has_alpha(image: *const NativeImage) -> bool;
     fn rs_image_pixels(image: *const NativeImage) -> *const u8;
