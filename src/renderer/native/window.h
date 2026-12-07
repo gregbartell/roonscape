@@ -49,7 +49,7 @@ struct RsCallbacks {
     void (*painted)(void *, uint64_t, uint64_t, int64_t);
     void (*render)(void *, int64_t, uint32_t, uint32_t, uint32_t, double);
 };
-RsWindow *rs_window_new(uint32_t width, uint32_t height, bool fullscreen, RsCallbacks callbacks);
+RsWindow *rs_window_new(uint32_t width, uint32_t height, bool fullscreen, RsCallbacks callbacks, const int16_t *default_noise);
 void rs_window_callbacks(RsWindow *, RsCallbacks);
 int rs_window_run(RsWindow *);
 void rs_window_delete(RsWindow *);

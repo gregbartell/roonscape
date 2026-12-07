@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use roonscape_renderer::{
-    LayoutFlip, LayoutOffset, NowPlayingLayout, PalettePreference, PigmentCurrents,
-    PresentationPalette, Rgb, Viewport,
+    LayoutFlip, LayoutOffset, NowPlayingGradientLookup, NowPlayingLayout, PalettePreference,
+    PigmentCurrents, PresentationPalette, Rgb, Viewport,
 };
 
 #[repr(C)]
@@ -465,6 +465,7 @@ unsafe extern "C" {
         height: u32,
         fullscreen: bool,
         callbacks: Callbacks,
+        default_noise: *const i16,
     ) -> *mut NativeWindow;
     fn rs_window_callbacks(window: *mut NativeWindow, callbacks: Callbacks);
     fn rs_window_run(window: *mut NativeWindow) -> i32;
@@ -553,6 +554,7 @@ impl Window {
                 viewport.height_px,
                 fullscreen,
                 Callbacks::default(),
+                NowPlayingGradientLookup::noise().as_ptr().cast::<i16>(),
             )
         })
         .ok_or("Cannot initialize the Renderer window")?;

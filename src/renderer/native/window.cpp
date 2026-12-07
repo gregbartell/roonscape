@@ -506,6 +506,8 @@ struct RsWindow {
     uint64_t pigmentCacheTick = 0;
     uint64_t paintEpoch = 0;
     GLuint vao = 0;
+    const int16_t *defaultNoiseData = nullptr;
+    GLuint defaultNoiseTexture = 0;
     QByteArray error;
     bool capturePending = false;
     bool captureRequested = false;
@@ -520,7 +522,8 @@ struct RsWindow {
     uint64_t nextSerial = 0;
     std::atomic<uint64_t> renderedSerial{0};
 
-    RsWindow(uint32_t width,uint32_t height,bool fullscreen,RsCallbacks input) : callbacks(input) {
+    RsWindow(uint32_t width,uint32_t height,bool fullscreen,RsCallbacks input,const int16_t *defaultNoise)
+        : defaultNoiseData(defaultNoise), callbacks(input) {
         QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
         QSurfaceFormat format;
         format.setVersion(3,3);
@@ -728,27 +731,20 @@ struct RsWindow {
         const char *backgroundOnlyAnimatedFragment=R"GLSL(#version 330 core
             out vec4 color;
             uniform vec2 physicalViewport;
+            uniform isampler2D noise;
             uniform sampler2D pigment0;
             uniform bool pigmentMirrored;
             uniform float weight;
-            uvec3 pigmentHash(uvec3 bits) {
-                bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
-                bits = (bits ^ (bits >> 15u)) * 0x846ca68bu;
-                return bits ^ (bits >> 16u);
-            }
-            vec3 triangularDither(ivec2 pixel) {
-                uint seed = uint(pixel.x) ^ (uint(pixel.y)*0x9e3779b9u);
-                uvec3 bits = pigmentHash(uvec3(seed, seed ^ 0x85ebca6bu, seed ^ 0xc2b2ae35u));
-                vec3 a = vec3(bits & 65535u) / 65535.0;
-                vec3 b = vec3(bits >> 16u) / 65535.0;
-                return (a + b - 1.0) / 255.0;
+            vec3 blueNoiseDither(ivec2 pixel) {
+                return vec3(texelFetch(noise, ivec2(uvec2(pixel) & uvec2(127u)), 0).rgb)
+                     * (1.0 / (16384.0 * 255.0));
             }
             void main() {
                 ivec2 pixel = ivec2(gl_FragCoord.xy);
                 pixel.y = int(physicalViewport.y) - 1 - pixel.y;
                 if (pigmentMirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
                 vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
-                vec3 bg = clamp(texture(pigment0, uv).rgb + triangularDither(pixel), 0.0, 1.0);
+                vec3 bg = clamp(texture(pigment0, uv).rgb + blueNoiseDither(pixel), 0.0, 1.0);
                 color = vec4(bg * weight, 1.0);
             }
         )GLSL";
@@ -789,6 +785,7 @@ struct RsWindow {
 
         backgroundOnlyAnimated = program(regionVertex, backgroundOnlyAnimatedFragment);
         backgroundOnlyAnimated->bind();
+        backgroundOnlyAnimated->setUniformValue("noise", 6);
         backgroundOnlyAnimated->setUniformValue("pigment0", 7);
         backgroundAnimatedLoc.physicalViewport = backgroundOnlyAnimated->uniformLocation("physicalViewport");
         backgroundAnimatedLoc.outerRect = backgroundOnlyAnimated->uniformLocation("outerRect");
@@ -859,7 +856,20 @@ struct RsWindow {
         spriteLoc.dimming = sprites->uniformLocation("dimming");
         spriteLoc.kind = sprites->uniformLocation("kind");
         sprites->release();
-        QOpenGLContext::currentContext()->extraFunctions()->glGenVertexArrays(1,&vao);
+        auto *gl = QOpenGLContext::currentContext()->extraFunctions();
+        gl->glGenVertexArrays(1,&vao);
+        if (defaultNoiseData) {
+            gl->glGenTextures(1, &defaultNoiseTexture);
+            gl->glActiveTexture(GL_TEXTURE6);
+            gl->glBindTexture(GL_TEXTURE_2D, defaultNoiseTexture);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16I, 128, 128, 0, GL_RGB_INTEGER, GL_SHORT, defaultNoiseData);
+            gl->glBindTexture(GL_TEXTURE_2D, 0);
+        }
     }
     void ensurePigmentFbo(Gl *gl, PigmentFbo &entry, int width, int height) {
         if (entry.fbo && entry.width == width && entry.height == height) return;
@@ -903,11 +913,13 @@ struct RsWindow {
                 if (entry.texture) gl->glDeleteTextures(1, &entry.texture);
                 entry = {};
             }
+            if (defaultNoiseTexture) gl->glDeleteTextures(1, &defaultNoiseTexture);
             if (vao) gl->glDeleteVertexArrays(1,&vao);
         } else {
             for (auto &entry : pigmentFbos) entry = {};
         }
         current.reset();
+        defaultNoiseTexture = 0;
         vao = 0;
     }
     void paint() {
@@ -961,7 +973,7 @@ struct RsWindow {
             const auto &first=current->graphics[batch];
             bool shared=first.artwork_bounds.width>0 && first.artwork_bounds.height>0;
             bool animated=false;
-            GLuint noiseTexture=0;
+            GLuint noiseTexture = defaultNoiseTexture;
             std::array<GLuint, 3> batchPigmentTextures{0, 0, 0};
             bool savedFbo = false;
             GLint previousDrawFbo = 0, previousReadFbo = 0;
@@ -1096,6 +1108,8 @@ struct RsWindow {
                         uniformPixelRect(gl, backgroundAnimatedLoc.innerRect, inner);
                         gl->glUniform1i(backgroundAnimatedLoc.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
                         gl->glUniform1f(backgroundAnimatedLoc.weight, g.weight);
+                        gl->glActiveTexture(GL_TEXTURE6);
+                        gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
                         gl->glActiveTexture(GL_TEXTURE7);
                         gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
                         gl->glDrawArrays(GL_TRIANGLES, ring ? 0 : 6, ring ? 24 : 6);
@@ -1169,6 +1183,8 @@ struct RsWindow {
                     if (animated) {
                         gl->glUniform1i(s.hasPigmentCurrents, g.has_pigment_currents ? 1 : 0);
                         gl->glUniform1i(s.pigmentMirrored, g.pigment_currents.mirrored ? 1 : 0);
+                        gl->glActiveTexture(GL_TEXTURE6);
+                        gl->glBindTexture(GL_TEXTURE_2D, noiseTexture);
                         gl->glActiveTexture(GL_TEXTURE7);
                         gl->glBindTexture(GL_TEXTURE_2D, batchPigmentTextures[0]);
                     }
@@ -1317,8 +1333,8 @@ int64_t rs_clock_micros() {
     clock_gettime(CLOCK_MONOTONIC,&time);
     return time.tv_sec*1000000LL+time.tv_nsec/1000;
 }
-RsWindow *rs_window_new(uint32_t width,uint32_t height,bool fullscreen,RsCallbacks callbacks) {
-    try { return new RsWindow(width,height,fullscreen,callbacks); }
+RsWindow *rs_window_new(uint32_t width,uint32_t height,bool fullscreen,RsCallbacks callbacks,const int16_t *default_noise) {
+    try { return new RsWindow(width,height,fullscreen,callbacks,default_noise); }
     catch (const std::exception &error) { std::fprintf(stderr,"RoonScape window: %s\n",error.what()); return nullptr; }
 }
 int rs_window_run(RsWindow *window) { return window->application->exec(); }
