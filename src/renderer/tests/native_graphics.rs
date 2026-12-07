@@ -152,6 +152,16 @@ const BLENDS: [(&str, [f32; 3]); 4] = [
     ("reveal settled", [0.0, 0.0, 1.0]),
 ];
 const MIXED_BLEND: (&str, [f32; 3]) = ("mixed static and animated", [0.37, 0.63, 0.0]);
+const MULTI_BATCH_PIGMENT_SOURCES: [&str; 6] = [
+    "up1291 start",
+    "up1291 later",
+    "up1291 oled",
+    "up1291 mono dark",
+    "up1291 vivid left",
+    "up1291 vivid later",
+];
+const MULTI_BATCH_PIGMENT_WEIGHTS_5: [f32; 5] = [0.15, 0.19, 0.21, 0.23, 0.22];
+const MULTI_BATCH_PIGMENT_WEIGHTS_6: [f32; 6] = [0.11, 0.14, 0.17, 0.19, 0.21, 0.18];
 type Captures = HashMap<&'static str, Vec<u8>>;
 
 fn quadrant_cover(colors: [[u8; 3]; 4]) -> gdk_pixbuf::Pixbuf {
@@ -488,15 +498,51 @@ fn add_pigment_currents_cases<'a>(
         ("up1291 start", odd_bright(0)),
         ("up1291 next", odd_bright(16)),
         ("up1291 later", odd_bright(5000)),
-        ("up1291 oled", odd_oled),
-        ("up1291 mono dark", odd_mono),
+        ("up1291 oled", odd_oled.clone()),
+        ("up1291 mono dark", odd_mono.clone()),
         ("up1291 vivid left", odd_vivid_left.clone()),
         ("up1291 vivid right", odd_vivid_right.clone()),
-        ("up1291 vivid later", odd_vivid_later),
+        ("up1291 vivid later", odd_vivid_later.clone()),
         ("up1291 vivid settled", odd_vivid_settled),
         ("up1291 vivid dimmed", odd_vivid_dimmed),
     ] {
         capture_at(cases, odd, name, vec![frame], vec![]);
+    }
+
+    // Multi-batch (>= 5) distinct animated Pigment Currents slots must evict
+    // prior-batch FBOs cleanly (pool size is 4) and match the weighted sum of
+    // their solo renders within 1 LSB across both 3+2 and 3+3 batch shapes.
+    let multi_batch_sources = [
+        odd_bright(0),
+        odd_bright(5000),
+        odd_oled,
+        odd_mono,
+        odd_vivid_left.clone(),
+        odd_vivid_later,
+    ];
+    for i in 0..multi_batch_sources.len() {
+        for j in (i + 1)..multi_batch_sources.len() {
+            assert_ne!(
+                multi_batch_sources[i].pigment_currents,
+                multi_batch_sources[j].pigment_currents,
+                "multi-batch regression slots {i} and {j} must not deduplicate"
+            );
+        }
+    }
+    for (name, weights) in [
+        ("up1291 multi batch 5", &MULTI_BATCH_PIGMENT_WEIGHTS_5[..]),
+        ("up1291 multi batch 6", &MULTI_BATCH_PIGMENT_WEIGHTS_6[..]),
+    ] {
+        let graphics = weights
+            .iter()
+            .zip(&multi_batch_sources)
+            .map(|(&weight, source)| {
+                let mut slot = source.clone();
+                slot.geometry.weight = weight;
+                slot
+            })
+            .collect();
+        capture_at(cases, odd, name, graphics, vec![]);
     }
 
     // Canonical FBO deduplication & same-artwork Layout Flip blends at 1291x733.
@@ -1465,6 +1511,31 @@ fn check_upscaled_pigment_currents(
                 actual[c],
                 vivid_left[i][c]
             );
+        }
+    }
+
+    let multi_batch_solos: Vec<_> = MULTI_BATCH_PIGMENT_SOURCES
+        .iter()
+        .map(|name| pixels(name))
+        .collect();
+    for (name, weights) in [
+        ("up1291 multi batch 5", &MULTI_BATCH_PIGMENT_WEIGHTS_5[..]),
+        ("up1291 multi batch 6", &MULTI_BATCH_PIGMENT_WEIGHTS_6[..]),
+    ] {
+        for (i, actual) in pixels(name).iter().enumerate() {
+            for c in 0..3 {
+                let expected: f32 = multi_batch_solos
+                    .iter()
+                    .zip(weights)
+                    .map(|(solo, &w)| f32::from(solo[i][c]) * w)
+                    .sum();
+                let expected = expected.round() as u8;
+                assert!(
+                    actual[c].abs_diff(expected) <= 1,
+                    "1291x733 {name} mismatch at pixel {i} channel {c}: got {}, expected {expected}",
+                    actual[c]
+                );
+            }
         }
     }
 

@@ -1882,8 +1882,8 @@ struct RsWindow {
             didEmptyClear = true;
         }
         gl->glBindVertexArray(vao);
-        ++pigmentCacheTick;
         for (size_t batch=0;batch<current->graphics.size();batch+=3) {
+            ++pigmentCacheTick;
             const size_t count = std::min<size_t>(3, current->graphics.size()-batch);
             const auto &first=current->graphics[batch];
             bool shared=first.artwork_bounds.width>0 && first.artwork_bounds.height>0;
@@ -1928,6 +1928,7 @@ struct RsWindow {
                     }
                 }
                 if (!victim) victim = unused;
+                if (!victim) throw std::runtime_error("No Pigment Currents FBO slot available.");
                 if (!usedOffscreenFbo) {
                     usedOffscreenFbo = true;
                     gl->glDisable(GL_BLEND);
