@@ -1245,7 +1245,43 @@ struct RsWindow {
                 color = vec4(texture(art0, artUv).rgb * weight, 1.0);
             }
         )GLSL";
-        const char *backgroundOnlyStaticFragment=R"GLSL(#version 330 core
+        // Keep these helpers bit-identical to fragPixel(), ignDither(),
+        // pigmentSample(), and gradientColor() in src/renderer/native/graphics.frag.
+        const QByteArray fragPixelGlsl = R"GLSL(
+            ivec2 fragPixel() {
+                ivec2 pixel = ivec2(gl_FragCoord.xy);
+                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
+                return pixel;
+            }
+        )GLSL";
+        const QByteArray ignDitherGlsl = R"GLSL(
+            vec3 ignDither(ivec2 pixel) {
+                vec2 p = vec2(uvec2(pixel) & uvec2(127u));
+                float d1 = fract(dot(p, vec2(0.06711056, 0.00583715)));
+                float d2 = fract(dot(p, vec2(0.00583715, 0.06711056)) + 0.4173291);
+                const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
+                return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
+            }
+            vec3 samplePigment(sampler2D tex, ivec2 basePixel, bool mirrored) {
+                ivec2 pixel = basePixel;
+                if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
+                vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
+                return clamp(texture(tex, uv).rgb + ignDither(pixel), 0.0, 1.0);
+            }
+        )GLSL";
+        const QByteArray sampleGradientGlsl = R"GLSL(
+            vec3 sampleGradient(ivec2 basePixel, uvec3 steps, vec4 quiet, isampler2D lookup) {
+                uvec2 pixel = uvec2(basePixel);
+                uint index = (steps.x + pixel.x*steps.y + pixel.y*steps.z) >> 16;
+                if (index <= 13762u && quiet.a == 1.0) return quiet.rgb;
+                ivec4 entry = texelFetch(lookup, ivec2(index & 255u, index >> 8), 0);
+                ivec3 value = entry.rgb;
+                if (entry.a != 0) value += texelFetch(noise, ivec2(pixel & uvec2(127u)), 0).rgb;
+                ivec3 rounded = (max(value, ivec3(0)) + 8192) >> 14;
+                return vec3(min(rounded, ivec3(255))) / 255.0;
+            }
+        )GLSL";
+        const QByteArray backgroundOnlyStaticFragment = QByteArray(R"GLSL(#version 330 core
             out vec4 color;
             uniform vec2 physicalViewport;
             uniform isampler2D noise;
@@ -1254,45 +1290,23 @@ struct RsWindow {
             uniform uvec3 steps;
             uniform bool hasGradient;
             uniform float weight;
+        )GLSL") + fragPixelGlsl + sampleGradientGlsl + R"GLSL(
             void main() {
-                ivec2 pixel = ivec2(gl_FragCoord.xy);
-                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
-                vec3 bg = background.rgb;
-                if (hasGradient) {
-                    uvec2 upixel = uvec2(pixel);
-                    uint index = (steps.x + upixel.x*steps.y + upixel.y*steps.z) >> 16;
-                    if (index <= 13762u && quiet.a == 1.0) {
-                        bg = quiet.rgb;
-                    } else {
-                        ivec4 entry = texelFetch(gradient0, ivec2(index & 255u, index >> 8), 0);
-                        ivec3 value = entry.rgb;
-                        if (entry.a != 0) value += texelFetch(noise, ivec2(upixel & uvec2(127u)), 0).rgb;
-                        ivec3 rounded = (max(value, ivec3(0)) + 8192) >> 14;
-                        bg = vec3(min(rounded, ivec3(255))) / 255.0;
-                    }
-                }
+                vec3 bg = hasGradient
+                    ? sampleGradient(fragPixel(), steps, quiet, gradient0)
+                    : background.rgb;
                 color = vec4(bg * weight, 1.0);
             }
         )GLSL";
-        const char *backgroundOnlyAnimatedFragment=R"GLSL(#version 330 core
+        const QByteArray backgroundOnlyAnimatedFragment = QByteArray(R"GLSL(#version 330 core
             out vec4 color;
             uniform vec2 physicalViewport;
             uniform sampler2D pigment0;
             uniform bool pigmentMirrored;
             uniform float weight;
-            vec3 ignDither(ivec2 pixel) {
-                vec2 p = vec2(uvec2(pixel) & uvec2(127u));
-                float d1 = fract(dot(p, vec2(0.06711056, 0.00583715)));
-                float d2 = fract(dot(p, vec2(0.00583715, 0.06711056)) + 0.4173291);
-                const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
-                return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
-            }
+        )GLSL") + fragPixelGlsl + ignDitherGlsl + R"GLSL(
             void main() {
-                ivec2 pixel = ivec2(gl_FragCoord.xy);
-                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
-                if (pigmentMirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
-                vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
-                vec3 bg = clamp(texture(pigment0, uv).rgb + ignDither(pixel), 0.0, 1.0);
+                vec3 bg = samplePigment(pigment0, fragPixel(), pigmentMirrored);
                 color = vec4(bg * weight, 1.0);
             }
         )GLSL";
@@ -1326,28 +1340,15 @@ struct RsWindow {
                 color = vec4(result, 1.0);
             }
         )GLSL";
-        const char *backgroundOnlyAnimated2Fragment=R"GLSL(#version 330 core
+        const QByteArray backgroundOnlyAnimated2Fragment = QByteArray(R"GLSL(#version 330 core
             out vec4 color;
             uniform vec2 physicalViewport;
             uniform sampler2D pigment0, pigment1;
             uniform bool mirrored0, mirrored1;
             uniform float weight0, weight1;
-            vec3 ignDither(ivec2 pixel) {
-                vec2 p = vec2(uvec2(pixel) & uvec2(127u));
-                float d1 = fract(dot(p, vec2(0.06711056, 0.00583715)));
-                float d2 = fract(dot(p, vec2(0.00583715, 0.06711056)) + 0.4173291);
-                const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
-                return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
-            }
-            vec3 samplePigment(sampler2D tex, ivec2 basePixel, bool mirrored) {
-                ivec2 pixel = basePixel;
-                if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
-                vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
-                return clamp(texture(tex, uv).rgb + ignDither(pixel), 0.0, 1.0);
-            }
+        )GLSL") + fragPixelGlsl + ignDitherGlsl + R"GLSL(
             void main() {
-                ivec2 basePixel = ivec2(gl_FragCoord.xy);
-                basePixel.y = int(physicalViewport.y) - 1 - basePixel.y;
+                ivec2 basePixel = fragPixel();
                 vec3 result = vec3(0.0);
                 if (mirrored0 == mirrored1) {
                     ivec2 pixel = basePixel;
@@ -1363,7 +1364,7 @@ struct RsWindow {
                 color = vec4(result, 1.0);
             }
         )GLSL";
-        const char *backgroundOnlyMixed2Fragment=R"GLSL(#version 330 core
+        const QByteArray backgroundOnlyMixed2Fragment = QByteArray(R"GLSL(#version 330 core
             out vec4 color;
             uniform vec2 physicalViewport;
             uniform isampler2D noise;
@@ -1376,44 +1377,18 @@ struct RsWindow {
             uniform bool hasPigment0, hasPigment1;
             uniform bool mirrored0, mirrored1;
             uniform float weight0, weight1;
-            ivec2 fragPixel() {
-                ivec2 pixel = ivec2(gl_FragCoord.xy);
-                pixel.y = int(physicalViewport.y) - 1 - pixel.y;
-                return pixel;
-            }
-            vec3 ignDither(ivec2 pixel) {
-                vec2 p = vec2(uvec2(pixel) & uvec2(127u));
-                float d1 = fract(dot(p, vec2(0.06711056, 0.00583715)));
-                float d2 = fract(dot(p, vec2(0.00583715, 0.06711056)) + 0.4173291);
-                const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
-                return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
-            }
-            vec3 samplePigment(sampler2D tex, bool mirrored) {
-                ivec2 pixel = fragPixel();
-                if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
-                vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
-                return clamp(texture(tex, uv).rgb + ignDither(pixel), 0.0, 1.0);
-            }
-            vec3 sampleGradient(uvec3 steps, vec4 quiet, isampler2D lookup) {
-                uvec2 pixel = uvec2(fragPixel());
-                uint index = (steps.x + pixel.x*steps.y + pixel.y*steps.z) >> 16;
-                if (index <= 13762u && quiet.a == 1.0) return quiet.rgb;
-                ivec4 entry = texelFetch(lookup, ivec2(index & 255u, index >> 8), 0);
-                ivec3 value = entry.rgb;
-                if (entry.a != 0) value += texelFetch(noise, ivec2(pixel & uvec2(127u)), 0).rgb;
-                ivec3 rounded = (max(value, ivec3(0)) + 8192) >> 14;
-                return vec3(min(rounded, ivec3(255))) / 255.0;
-            }
+        )GLSL") + fragPixelGlsl + ignDitherGlsl + sampleGradientGlsl + R"GLSL(
             void main() {
+                ivec2 basePixel = fragPixel();
                 vec3 result = vec3(0.0);
                 if (weight0 > 0.0) {
-                    vec3 bg0 = hasPigment0 ? samplePigment(pigment0, mirrored0)
-                             : (hasGradient0 ? sampleGradient(steps0, quiet0, gradient0) : background0.rgb);
+                    vec3 bg0 = hasPigment0 ? samplePigment(pigment0, basePixel, mirrored0)
+                             : (hasGradient0 ? sampleGradient(basePixel, steps0, quiet0, gradient0) : background0.rgb);
                     result += bg0 * weight0;
                 }
                 if (weight1 > 0.0) {
-                    vec3 bg1 = hasPigment1 ? samplePigment(pigment1, mirrored1)
-                             : (hasGradient1 ? sampleGradient(steps1, quiet1, gradient1) : background1.rgb);
+                    vec3 bg1 = hasPigment1 ? samplePigment(pigment1, basePixel, mirrored1)
+                             : (hasGradient1 ? sampleGradient(basePixel, steps1, quiet1, gradient1) : background1.rgb);
                     result += bg1 * weight1;
                 }
                 color = vec4(result, 1.0);
@@ -1442,7 +1417,7 @@ struct RsWindow {
         artworkOnlyLoc.weight = artworkOnly->uniformLocation("weight");
         artworkOnly->release();
 
-        backgroundOnlyStatic = program(regionVertex, backgroundOnlyStaticFragment);
+        backgroundOnlyStatic = program(regionVertex, backgroundOnlyStaticFragment.constData());
         backgroundOnlyStatic->bind();
         backgroundOnlyStatic->setUniformValue("noise", 6);
         backgroundOnlyStatic->setUniformValue("gradient0", 1);
@@ -1456,7 +1431,7 @@ struct RsWindow {
         backgroundStaticLoc.weight = backgroundOnlyStatic->uniformLocation("weight");
         backgroundOnlyStatic->release();
 
-        backgroundOnlyAnimated = program(regionVertex, backgroundOnlyAnimatedFragment);
+        backgroundOnlyAnimated = program(regionVertex, backgroundOnlyAnimatedFragment.constData());
         backgroundOnlyAnimated->bind();
         backgroundOnlyAnimated->setUniformValue("pigment0", 7);
         backgroundAnimatedLoc.physicalViewport = backgroundOnlyAnimated->uniformLocation("physicalViewport");
@@ -1479,7 +1454,7 @@ struct RsWindow {
         artworkOnly2Loc.weight1 = artworkOnly2->uniformLocation("weight1");
         artworkOnly2->release();
 
-        backgroundOnlyAnimated2 = program(regionVertex, backgroundOnlyAnimated2Fragment);
+        backgroundOnlyAnimated2 = program(regionVertex, backgroundOnlyAnimated2Fragment.constData());
         backgroundOnlyAnimated2->bind();
         backgroundOnlyAnimated2->setUniformValue("pigment0", 7);
         backgroundOnlyAnimated2->setUniformValue("pigment1", 8);
@@ -1492,7 +1467,7 @@ struct RsWindow {
         backgroundAnimated2Loc.weight1 = backgroundOnlyAnimated2->uniformLocation("weight1");
         backgroundOnlyAnimated2->release();
 
-        backgroundOnlyMixed2 = program(regionVertex, backgroundOnlyMixed2Fragment);
+        backgroundOnlyMixed2 = program(regionVertex, backgroundOnlyMixed2Fragment.constData());
         backgroundOnlyMixed2->bind();
         backgroundOnlyMixed2->setUniformValue("noise", 6);
         backgroundOnlyMixed2->setUniformValue("gradient0", 1);
