@@ -56,10 +56,15 @@ TextureFormat textureFormat(uint32_t format) {
     }
 }
 
+size_t textureStorageBytes(uint32_t width, uint32_t height, uint32_t format, bool mipmap) {
+    const size_t base = size_t(width) * height * textureFormat(format).bytes;
+    return mipmap ? base + base / 3 : base;
+}
+
 struct UploadedTexture { GLuint id; GLsync ready; };
 
 class UploadWorker {
-    struct Allocation { GLuint id; uint32_t width, height, format; };
+    struct Allocation { GLuint id; uint32_t width, height, format; bool mipmap; };
     struct FenceEntry { uint64_t epoch; GLsync sync; };
     std::unique_ptr<QOffscreenSurface> surface;
     std::thread thread;
@@ -126,11 +131,12 @@ public:
         { std::lock_guard lock(mutex); requests.push_back(std::move(request)); }
         changed.notify_one();
     }
-    std::future<UploadedTexture> upload(uint32_t width, uint32_t height, uint32_t format, const void *pixels) {
+    std::future<UploadedTexture> upload(uint32_t width, uint32_t height, uint32_t format, bool mipmap, const void *pixels) {
         auto ready = std::make_shared<std::promise<UploadedTexture>>();
         auto result = ready->get_future();
-        enqueue([this, width, height, format, pixels, ready](Gl *gl) {
+        enqueue([this, width, height, format, mipmap, pixels, ready](Gl *gl) {
             const auto spec = textureFormat(format);
+            const bool generateMipmaps = mipmap && (format == 0 || format == 5);
             // Expand opaque input before entering the driver. The upload
             // worker overlaps this conversion with palette sampling.
             QImage expanded;
@@ -144,24 +150,27 @@ public:
             }
             GLuint id = 0;
             auto found = std::find_if(retired.begin(), retired.end(), [=](const auto &a) {
-                return a.width == width && a.height == height && a.format == format;
+                return a.width == width && a.height == height && a.format == format
+                    && a.mipmap == generateMipmaps;
             });
             if (found != retired.end()) {
                 id = found->id;
-                retiredBytes -= size_t(width)*height*spec.bytes;
+                retiredBytes -= textureStorageBytes(width, height, format, generateMipmaps);
                 retired.erase(found);
             }
             const bool reused = id != 0;
             if (!id) gl->glGenTextures(1, &id);
             gl->glBindTexture(GL_TEXTURE_2D, id);
-            const GLint filter = (format == 3 || format == 4) ? GL_NEAREST : GL_LINEAR;
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+            const GLint magFilter = (format == 3 || format == 4) ? GL_NEAREST : GL_LINEAR;
+            const GLint minFilter = generateMipmaps ? GL_LINEAR_MIPMAP_LINEAR : magFilter;
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
             gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
             if (reused) gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, spec.format, spec.type, uploadPixels);
             else gl->glTexImage2D(GL_TEXTURE_2D, 0, spec.internal, width, height, 0, spec.format, spec.type, uploadPixels);
+            if (generateMipmaps) gl->glGenerateMipmap(GL_TEXTURE_2D);
             if (gl->glGetError() != GL_NO_ERROR) {
                 gl->glDeleteTextures(1,&id); ready->set_value({0,nullptr}); return;
             }
@@ -213,9 +222,9 @@ public:
             for (const auto &entry : remaining) gl->glDeleteSync(entry.sync);
         }
     }
-    void release(GLuint id, uint32_t width, uint32_t height, uint32_t format,
+    void release(GLuint id, uint32_t width, uint32_t height, uint32_t format, bool mipmap,
                  uint64_t lastUseEpoch, GLsync ready) {
-        enqueue([this, id, width, height, format, lastUseEpoch, ready](Gl *gl) {
+        enqueue([this, id, width, height, format, mipmap, lastUseEpoch, ready](Gl *gl) {
             if (lastUseEpoch > 0) {
                 std::lock_guard lock(fenceMutex);
                 if (lastUseEpoch > signaledEpoch) {
@@ -231,9 +240,9 @@ public:
                 gl->glWaitSync(ready, 0, GL_TIMEOUT_IGNORED);
                 gl->glDeleteSync(ready);
             }
-            const size_t bytes = size_t(width)*height*textureFormat(format).bytes;
+            const size_t bytes = textureStorageBytes(width, height, format, mipmap);
             if (retiredBytes+bytes <= poolLimit) {
-                retired.push_back({id,width,height,format});
+                retired.push_back({id,width,height,format,mipmap});
                 retiredBytes += bytes;
             } else gl->glDeleteTextures(1,&id);
         });
@@ -243,11 +252,12 @@ public:
 struct Texture {
     GLuint id = 0;
     uint32_t width = 0, height = 0, format = 0;
+    bool mipmap = false;
     std::shared_ptr<UploadWorker> worker;
     GLsync ready = nullptr;
     std::atomic<uint64_t> lastUseEpoch{0};
     ~Texture() {
-        worker->release(id,width,height,format,lastUseEpoch.load(std::memory_order_acquire),ready);
+        worker->release(id,width,height,format,mipmap,lastUseEpoch.load(std::memory_order_acquire),ready);
     }
 };
 
@@ -525,6 +535,7 @@ struct RsUpload {
     std::shared_ptr<UploadWorker> worker;
     std::future<UploadedTexture> ready;
     uint32_t width, height, format;
+    bool mipmap;
 };
 struct RsWindow {
     int argc = 1;
@@ -1512,10 +1523,11 @@ uint64_t rs_window_scene(RsWindow *window,const RsGraphic *graphics,size_t graph
     return window->nextSerial;
 }
 uint32_t rs_texture_maximum_size(RsWindow *window) { return window->worker->maximumTextureSize(); }
-RsUpload *rs_texture_upload_start(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,const void *pixels) {
+RsUpload *rs_texture_upload_start(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,bool mipmap,const void *pixels) {
     try {
         textureFormat(format);
-        return new RsUpload{window->worker,window->worker->upload(width,height,format,pixels),width,height,format};
+        const bool generateMipmaps = mipmap && (format == 0 || format == 5);
+        return new RsUpload{window->worker,window->worker->upload(width,height,format,generateMipmaps,pixels),width,height,format,generateMipmaps};
     } catch (const std::exception &error) { window->fail(error.what()); return nullptr; }
 }
 RsTexture *rs_texture_upload_finish(RsUpload *pending) {
@@ -1526,11 +1538,12 @@ RsTexture *rs_texture_upload_finish(RsUpload *pending) {
     auto texture = std::make_shared<Texture>();
     texture->ready=prepared.ready;
     texture->id=prepared.id; texture->width=upload->width; texture->height=upload->height; texture->format=upload->format;
+    texture->mipmap=upload->mipmap;
     texture->worker=upload->worker;
     return new RsTexture{std::move(texture)};
 }
-RsTexture *rs_texture_upload(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,const void *pixels) {
-    return rs_texture_upload_finish(rs_texture_upload_start(window,width,height,format,pixels));
+RsTexture *rs_texture_upload(RsWindow *window,uint32_t width,uint32_t height,uint32_t format,bool mipmap,const void *pixels) {
+    return rs_texture_upload_finish(rs_texture_upload_start(window,width,height,format,mipmap,pixels));
 }
 RsImage *rs_image_decode(const char *path,uint32_t *width,uint32_t *height) {
     QImageReader reader(QString::fromUtf8(path));

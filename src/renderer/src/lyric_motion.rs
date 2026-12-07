@@ -808,7 +808,7 @@ mod tests {
             timeline_signature: 1,
             timeline: ["Before", "", " \n ", "After", "", "Later"]
                 .map(str::to_owned)
-                .to_vec(),
+                .into(),
             current_index: 0,
             preparing: false,
             handoff: None,

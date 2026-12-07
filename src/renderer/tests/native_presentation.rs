@@ -792,9 +792,10 @@ fn lyrics(preparation: &mut PresentationPreparation<'_>, repository: &Path) {
     let mut presentation = fixture("lyrics-reel-capacity");
     if let Presentation::NowPlaying(value) = &mut presentation {
         let lyrics = value.lyrics.as_mut().unwrap();
-        lyrics.timeline = vec!["Before the pause".into()];
-        lyrics.timeline.extend((0..100).map(|_| String::new()));
-        lyrics.timeline.push("The next visible cue".into());
+        let mut timeline = vec!["Before the pause".into()];
+        timeline.extend((0..100).map(|_| String::new()));
+        timeline.push("The next visible cue".into());
+        lyrics.timeline = timeline.into();
         lyrics.current_index = 1;
     }
     let prepared = preparation
@@ -3080,7 +3081,9 @@ fn a_different_timeline_replaces_the_reel_during_discovery(
     value.tracked_zone = "Living Room + Kitchen".into();
     let lyrics = value.lyrics.as_mut().unwrap();
     lyrics.timeline_signature += 1;
-    lyrics.timeline[lyrics.current_index] = "Lyrics from the new timeline".into();
+    let mut timeline = lyrics.timeline.to_vec();
+    timeline[lyrics.current_index] = "Lyrics from the new timeline".into();
+    lyrics.timeline = timeline.into();
     let mut grouped = different.clone();
     let Presentation::NowPlaying(value) = &mut grouped else {
         panic!("Now Playing");

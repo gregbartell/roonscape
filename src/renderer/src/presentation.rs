@@ -2,6 +2,7 @@ use std::error::Error;
 use std::f64::consts::PI;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
@@ -113,7 +114,7 @@ pub enum LayoutFlip {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LyricPresentation {
     pub timeline_signature: u64,
-    pub timeline: Vec<String>,
+    pub timeline: Arc<[String]>,
     pub current_index: usize,
     pub preparing: bool,
     /// Playback-relative phase of the handoff into the next timed cue.
@@ -282,8 +283,44 @@ impl StatusIndicatorMotion {
 }
 
 #[derive(Clone)]
+struct CachedLyricTimeline {
+    signature: u64,
+    timeline: Arc<[String]>,
+}
+
+impl CachedLyricTimeline {
+    fn from_lyrics(lyrics: &SynchronizedLyrics) -> Self {
+        Self {
+            signature: lyric_timeline_signature(lyrics),
+            timeline: lyrics.cues.iter().map(|cue| cue.text.clone()).collect(),
+        }
+    }
+
+    fn update(previous: Option<&Self>, lyrics: Option<&SynchronizedLyrics>) -> Option<Self> {
+        let lyrics = lyrics?;
+        let signature = lyric_timeline_signature(lyrics);
+        if let Some(previous) = previous
+            && previous.signature == signature
+            && previous.timeline.len() == lyrics.cues.len()
+            && previous
+                .timeline
+                .iter()
+                .zip(&lyrics.cues)
+                .all(|(text, cue)| text == &cue.text)
+        {
+            return Some(previous.clone());
+        }
+        Some(Self {
+            signature,
+            timeline: lyrics.cues.iter().map(|cue| cue.text.clone()).collect(),
+        })
+    }
+}
+
+#[derive(Clone)]
 pub struct PresentationState {
     snapshot: PlaybackSnapshot,
+    cached_lyrics: Option<CachedLyricTimeline>,
     timing: TimingContinuity,
     now_playing_generation: u64,
     layout_flip: LayoutFlip,
@@ -614,6 +651,7 @@ impl PresentationState {
     ) -> Self {
         Self {
             snapshot: disconnected_snapshot(0),
+            cached_lyrics: None,
             timing: TimingContinuity::discarded(),
             now_playing_generation: 0,
             layout_flip: LayoutFlip::default(),
@@ -662,10 +700,14 @@ impl PresentationState {
         behavior: PresentationBehavior,
     ) -> Result<Self, PresentationError> {
         presentation_from_snapshot(&snapshot)?;
+        let cached_lyrics = snapshot
+            .timed_lyrics()
+            .map(CachedLyricTimeline::from_lyrics);
         let timing = TimingContinuity::new(&snapshot, anchored_at, behavior)?;
         let inactivity_condition = inactivity_condition(&snapshot);
         Ok(Self {
             snapshot,
+            cached_lyrics,
             timing,
             now_playing_generation: 0,
             layout_flip: LayoutFlip::default(),
@@ -725,6 +767,8 @@ impl PresentationState {
             self.inactivity_condition = next_inactivity_condition;
             self.inactivity_anchored_at = anchored_at.monotonic;
         }
+        self.cached_lyrics =
+            CachedLyricTimeline::update(self.cached_lyrics.as_ref(), snapshot.timed_lyrics());
         self.snapshot = snapshot;
         if matches!(next_presentation, Presentation::NowPlaying(_)) {
             let next_zone_id = self
@@ -795,6 +839,7 @@ impl PresentationState {
             self.inactivity_anchored_at = anchored_at;
         }
         self.snapshot = snapshot;
+        self.cached_lyrics = None;
         self.timing = TimingContinuity::discarded();
         self.now_playing_generation += 1;
         update
@@ -877,6 +922,7 @@ impl PresentationState {
             &self.snapshot,
             self.timing.resolved_at(&self.snapshot, now, self.behavior),
             self.timing.grace.is_active_at(now),
+            self.cached_lyrics.as_ref(),
         )?;
         if let Presentation::NowPlaying(value) = &mut presentation {
             value.layout_flip = self.target_layout_flip;
@@ -1205,13 +1251,14 @@ pub fn presentation_from_snapshot(
         duration_seconds: reported_duration(snapshot),
     }
     .clamped();
-    presentation_from_snapshot_with_timing(snapshot, timing, false)
+    presentation_from_snapshot_with_timing(snapshot, timing, false, None)
 }
 
 fn presentation_from_snapshot_with_timing(
     snapshot: &PlaybackSnapshot,
     timing: ResolvedTiming,
     timing_grace_active: bool,
+    cached_lyrics: Option<&CachedLyricTimeline>,
 ) -> Result<Presentation, PresentationError> {
     if snapshot.availability != RoonAvailability::Available {
         return Ok(Presentation::StatusScreen(unavailable_presentation(
@@ -1241,7 +1288,7 @@ fn presentation_from_snapshot_with_timing(
     let lyric_presentation = timing.position_seconds.and_then(|position_seconds| {
         snapshot
             .timed_lyrics()
-            .and_then(|lyrics| lyric_presentation(lyrics, position_seconds))
+            .and_then(|lyrics| lyric_presentation(lyrics, position_seconds, cached_lyrics))
     });
     let now_playing = NowPlayingPresentation {
         layout_flip: LayoutFlip::default(),
@@ -1471,6 +1518,7 @@ fn presentation_progress(position_seconds: f64, duration_seconds: f64) -> Presen
 fn lyric_presentation(
     lyrics: &SynchronizedLyrics,
     position_seconds: f64,
+    cached: Option<&CachedLyricTimeline>,
 ) -> Option<LyricPresentation> {
     const FINAL_HOLD_SECONDS: f64 = 3.0;
     const ENTRY_LEAD_SECONDS: f64 = 3.0;
@@ -1519,9 +1567,16 @@ fn lyric_presentation(
             duration: Duration::from_secs_f64(target.at_seconds - start),
         })
     });
+    let (timeline_signature, timeline) = match cached {
+        Some(cached) => (cached.signature, Arc::clone(&cached.timeline)),
+        None => (
+            lyric_timeline_signature(lyrics),
+            lyrics.cues.iter().map(|cue| cue.text.clone()).collect(),
+        ),
+    };
     Some(LyricPresentation {
-        timeline_signature: lyric_timeline_signature(lyrics),
-        timeline: lyrics.cues.iter().map(|cue| cue.text.clone()).collect(),
+        timeline_signature,
+        timeline,
         current_index,
         preparing,
         handoff,
