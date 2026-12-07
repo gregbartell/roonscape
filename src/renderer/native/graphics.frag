@@ -4,7 +4,6 @@
 #endif
 out vec4 color;
 uniform vec2 viewport, physicalViewport;
-uniform isampler2D noise;
 uniform sampler2D art0;
 uniform isampler2D gradient0;
 #ifdef PIGMENT_CURRENTS
@@ -36,28 +35,7 @@ struct Graphic {
 };
 uniform Graphic graphics[GRAPHIC_COUNT];
 
-ivec2 fragPixel() {
-    ivec2 pixel = ivec2(gl_FragCoord.xy);
-    pixel.y = int(physicalViewport.y) - 1 - pixel.y;
-    return pixel;
-}
-
-#ifdef PIGMENT_CURRENTS
-vec3 ignDither(ivec2 pixel) {
-    vec2 p = vec2(uvec2(pixel) & uvec2(127u));
-    float d1 = fract(dot(p, vec2(0.06711056, 0.00583715)));
-    float d2 = fract(dot(p, vec2(0.00583715, 0.06711056)) + 0.4173291);
-    const vec3 m = vec3(52.9829189, 39.20495, 93.06832);
-    return (fract(d1 * m) - fract(d2 * m)) * (1.0 / 255.0);
-}
-
-vec3 pigmentSample(sampler2D pigmentTex, bool mirrored) {
-    ivec2 pixel = fragPixel();
-    if (mirrored) pixel.x = int(physicalViewport.x) - 1 - pixel.x;
-    vec2 uv = (vec2(pixel) + 0.5) / physicalViewport;
-    return clamp(texture(pigmentTex, uv).rgb + ignDither(pixel), 0.0, 1.0);
-}
-#endif
+#include "graphics_common.glsl"
 
 float coverage(vec2 p, vec4 r) {
     vec2 edge = min(p-r.xy, r.xy+r.zw-p);
@@ -81,18 +59,6 @@ float shadow(vec2 p, vec4 r, float radius) {
     vec2 high = (p-r.xy-r.zw) * invSigmaSqrt2;
     vec2 c = (erfApprox(low) - erfApprox(high)) * 0.5;
     return c.x*c.y;
-}
-vec3 gradientColor(Graphic g, isampler2D lookup) {
-    uvec2 pixel = uvec2(fragPixel());
-    uint index = (g.steps.x + pixel.x*g.steps.y + pixel.y*g.steps.z) >> 16;
-    if (index <= 13762u && g.quiet.a == 1.0) return g.quiet.rgb;
-    ivec4 entry = texelFetch(lookup, ivec2(index & 255u, index >> 8), 0);
-    ivec3 value = entry.rgb;
-    if (entry.a != 0) value += texelFetch(noise, ivec2(pixel & uvec2(127u)), 0).rgb;
-    // Negative rounded channels clamp to zero, so clamp before rounding and
-    // shift nonnegative values instead of dividing signed values per channel.
-    ivec3 rounded = (max(value, ivec3(0)) + 8192) >> 14;
-    return vec3(min(rounded, ivec3(255))) / 255.0;
 }
 #ifdef PIGMENT_CURRENTS
 vec3 drawGraphic(int slot, sampler2D artwork, isampler2D lookup, sampler2D pigmentTex) {
@@ -120,10 +86,10 @@ vec3 drawGraphic(int slot, sampler2D artwork, isampler2D lookup) {
     }
     vec3 background;
 #ifdef PIGMENT_CURRENTS
-    if (g.hasPigmentCurrents) background = pigmentSample(pigmentTex, g.pigmentMirrored);
+    if (g.hasPigmentCurrents) background = samplePigment(pigmentTex, fragPixel(), g.pigmentMirrored);
     else
 #endif
-    background = g.hasGradient ? gradientColor(g, lookup) : g.background.rgb;
+    background = g.hasGradient ? sampleGradient(fragPixel(), g.steps, g.quiet, lookup) : g.background.rgb;
     if (g.bounds.z <= 0.0 || g.bounds.w <= 0.0 || g.artworkOpacity <= 0.0) return background;
     if (g.hasArtwork && inner == 1.0 && texel.a == 1.0 && g.borderWidth >= 0.0)
         return mix(background, texel.rgb, g.artworkOpacity);

@@ -1,10 +1,12 @@
 fn main() {
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let common = include_str!("native/graphics_common.glsl");
     let shaders = format!(
-        "static const char *graphics_shader = R\"SHADER({})SHADER\";\n\
+        "static const char *graphics_common = R\"SHADER({common})SHADER\";\n\
+         static const char *graphics_shader = R\"SHADER({})SHADER\";\n\
          static const char *pigment_shader = R\"SHADER({})SHADER\";\n\
          static const char *sprite_shader = R\"SHADER({})SHADER\";\n",
-        include_str!("native/graphics.frag"),
+        include_str!("native/graphics.frag").replace("#include \"graphics_common.glsl\"", common),
         include_str!("native/pigment.frag"),
         include_str!("native/sprite.frag"),
     );
