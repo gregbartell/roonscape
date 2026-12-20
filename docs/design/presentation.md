@@ -190,9 +190,16 @@ the settled Primary Position remains fixed.
 Preparation starts three seconds before the first nonblank cue's timestamp,
 using only the available time when the track starts or the timeline arrives
 later. A cue at zero activates immediately, and cue arrival may overlap the
-geometry movement. Preparation never delays cue activation. Internal gaps and
-blanks retain one continuous composition interval, ending after the hold
-following the final timeline entry, including trailing blanks.
+geometry movement. Preparation never delays cue activation.
+
+Once preparation starts, keep preparing the same timeline if the first
+reported position falls before the preparation window or Starting or Paused
+repeats an earlier tick. Cue timing follows Reported Timing immediately,
+even when an active Cue returns to preparation.
+A seek in either direction clears preparation when it lands before the window.
+
+Internal gaps and blanks retain one continuous composition interval, ending
+after the hold following the final timeline entry, including trailing blanks.
 
 Natural Cue Handoffs use Reel Lift: the incoming Cue rises into the Primary
 Position while the outgoing cue becomes quieter context above it. Every cue

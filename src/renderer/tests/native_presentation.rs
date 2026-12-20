@@ -3939,9 +3939,7 @@ fn routine_now_playing_updates_do_not_reveal_the_identity_row(
         panic!("Now Playing");
     };
     value.lyrics = lyrics.lyrics;
-    value.lyric_information = roonscape_renderer::LyricInformation::Known {
-        short_opening: false,
-    };
+    value.lyric_information = roonscape_renderer::LyricInformation::Known;
     view.install(
         preparation
             .prepare(&playing, viewport, repository, true)

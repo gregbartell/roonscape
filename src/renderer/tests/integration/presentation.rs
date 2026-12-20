@@ -210,7 +210,12 @@ fn snapshot_with_lyrics(
 ) -> roonscape_renderer::PlaybackSnapshot {
     let mut snapshot =
         parse_snapshot(&support::fixture(fixture_name)).expect("fixture should be valid");
-    snapshot.lyrics = Some(roonscape_renderer::LyricState::Timed(SynchronizedLyrics {
+    snapshot.lyrics = Some(timed_lyric_state(cues));
+    snapshot
+}
+
+fn timed_lyric_state(cues: &[(f64, &str)]) -> LyricState {
+    LyricState::Timed(SynchronizedLyrics {
         cues: cues
             .iter()
             .map(|(at_seconds, text)| LyricCue {
@@ -218,8 +223,7 @@ fn snapshot_with_lyrics(
                 text: (*text).to_owned(),
             })
             .collect(),
-    }));
-    snapshot
+    })
 }
 
 fn snapshot_with_timing(
@@ -2613,9 +2617,7 @@ fn classifies_short_and_long_instrumental_openings_at_the_eight_second_cutoff() 
     };
     assert_eq!(
         absent_presentation.lyric_information,
-        LyricInformation::Known {
-            short_opening: false
-        }
+        LyricInformation::Known
     );
 
     let mut timed = snapshot_with_lyrics(
@@ -2623,15 +2625,15 @@ fn classifies_short_and_long_instrumental_openings_at_the_eight_second_cutoff() 
         &[(0.0, ""), (4.0, " "), (10.0, "Opening"), (20.0, "Final")],
     );
     let mut presentations = Vec::new();
-    for (seconds, expected_lyrics_present, expected_short_opening) in [
-        (0.0, false, false),
-        (1.999, false, false),
-        (2.0, false, true),
-        (6.999, false, true),
-        (7.0, true, false),
-        (10.0, true, false),
-        (23.0, true, false),
-        (23.1, false, false),
+    for (seconds, expected_lyrics_present, expected_information) in [
+        (0.0, false, LyricInformation::LongOpening),
+        (1.999, false, LyricInformation::LongOpening),
+        (2.0, false, LyricInformation::ShortOpening),
+        (6.999, false, LyricInformation::ShortOpening),
+        (7.0, true, LyricInformation::Known),
+        (10.0, true, LyricInformation::Known),
+        (23.0, true, LyricInformation::Known),
+        (23.1, false, LyricInformation::Known),
     ] {
         timed
             .timing
@@ -2651,11 +2653,8 @@ fn classifies_short_and_long_instrumental_openings_at_the_eight_second_cutoff() 
             "lyrics presence at {seconds}s"
         );
         assert_eq!(
-            now_playing.lyric_information,
-            LyricInformation::Known {
-                short_opening: expected_short_opening
-            },
-            "short opening at {seconds}s"
+            now_playing.lyric_information, expected_information,
+            "lyric information at {seconds}s"
         );
         presentations.push(presentation);
     }
@@ -2676,9 +2675,7 @@ fn classifies_short_and_long_instrumental_openings_at_the_eight_second_cutoff() 
     assert!(missing_position_presentation.lyrics.is_none());
     assert_eq!(
         missing_position_presentation.lyric_information,
-        LyricInformation::Known {
-            short_opening: false
-        }
+        LyricInformation::Known
     );
 
     let all_blank = snapshot_with_lyrics("paused.json", &[(0.0, ""), (5.0, " ")]);
@@ -2690,9 +2687,7 @@ fn classifies_short_and_long_instrumental_openings_at_the_eight_second_cutoff() 
     assert!(all_blank_presentation.lyrics.is_none());
     assert_eq!(
         all_blank_presentation.lyric_information,
-        LyricInformation::Known {
-            short_opening: false
-        }
+        LyricInformation::Known
     );
 }
 
@@ -2732,7 +2727,10 @@ fn snapshot_with_position_at(
     snapshot
 }
 
-fn position_at_ms(state: &PresentationState, monotonic_ms: u64) -> f64 {
+fn now_playing_at_ms(
+    state: &PresentationState,
+    monotonic_ms: u64,
+) -> roonscape_renderer::NowPlayingPresentation {
     let Presentation::NowPlaying(presentation) = state
         .presentation_at(Duration::from_millis(monotonic_ms))
         .expect("state should remain presentable")
@@ -2740,6 +2738,10 @@ fn position_at_ms(state: &PresentationState, monotonic_ms: u64) -> f64 {
         panic!("expected Now Playing");
     };
     presentation
+}
+
+fn position_at_ms(state: &PresentationState, monotonic_ms: u64) -> f64 {
+    now_playing_at_ms(state, monotonic_ms)
         .playback_position_seconds
         .expect("expected resolved playback position")
 }
@@ -2749,6 +2751,218 @@ fn assert_close(actual: f64, expected: f64, label: &str) {
         (actual - expected).abs() < 1e-6,
         "{label}: expected {expected}, got {actual}"
     );
+}
+
+fn before_recording_change() -> PresentationState {
+    PresentationState::new(
+        snapshot_with_position_at("playing.json", 1, Some(10.0), 0, Some(173.0)),
+        presentation_time_ms(0, 0),
+    )
+    .unwrap()
+}
+
+fn opening_snapshot(
+    revision: u64,
+    ms: u64,
+    seconds: Option<f64>,
+    first_cue: Option<f64>,
+) -> roonscape_renderer::PlaybackSnapshot {
+    let mut snapshot =
+        snapshot_with_position_at("playing.json", revision, seconds, ms, Some(173.0));
+    snapshot.now_playing.as_mut().unwrap().title = Some("New recording".into());
+    snapshot.lyrics = first_cue.map(|at| timed_lyric_state(&[(at, "Opening")]));
+    snapshot
+}
+
+fn lyrics_at(
+    state: &PresentationState,
+    ms: u64,
+) -> Option<Box<roonscape_renderer::LyricPresentation>> {
+    now_playing_at_ms(state, ms).lyrics
+}
+
+#[test]
+fn first_report_keeps_lyric_preparation_on_the_corrected_clock() {
+    let time = |ms| presentation_time_ms(ms, ms);
+    let mut state = before_recording_change();
+    let incoming = |revision, ms, seconds| opening_snapshot(revision, ms, seconds, Some(3.25));
+    state.update(incoming(2, 0, None), time(0)).unwrap();
+    assert!(lyrics_at(&state, 249).is_none());
+    assert!(lyrics_at(&state, 250).unwrap().preparing);
+
+    state
+        .update(incoming(3, 501, Some(0.0)), time(501))
+        .unwrap();
+    assert_eq!(position_at_ms(&state, 501), 0.0);
+    assert!(lyrics_at(&state, 501).expect("keep the reel").preparing);
+    state
+        .update(incoming(4, 501, Some(0.0)), time(600))
+        .unwrap();
+    let mut seeking = state.clone();
+    for ms in [650, 751, 3_750] {
+        assert!(lyrics_at(&state, ms).expect("keep the reel").preparing);
+    }
+    assert_eq!(lyrics_at(&state, 3_751).unwrap().current(), "Opening");
+
+    // A backward seek even within the opening gap must clear the reel.
+    seeking
+        .update(incoming(5, 650, Some(0.15)), time(650))
+        .unwrap();
+    assert!(lyrics_at(&seeking, 650).unwrap().preparing);
+    seeking
+        .update(incoming(6, 700, Some(0.0)), time(700))
+        .unwrap();
+    assert!(lyrics_at(&seeking, 700).is_none());
+}
+
+#[test]
+fn first_report_returns_an_active_opening_cue_to_preparation() {
+    let mut state = before_recording_change();
+    state
+        .update(
+            opening_snapshot(2, 0, None, None),
+            presentation_time_ms(0, 0),
+        )
+        .unwrap();
+    state
+        .update(
+            opening_snapshot(3, 3000, None, Some(3.25)),
+            presentation_time_ms(3000, 3000),
+        )
+        .unwrap();
+    assert_eq!(lyrics_at(&state, 3300).unwrap().current(), "Opening");
+    state
+        .update(
+            opening_snapshot(4, 3300, Some(0.0), Some(3.25)),
+            presentation_time_ms(3300, 3300),
+        )
+        .unwrap();
+    assert!(lyrics_at(&state, 3300).unwrap().preparing);
+    assert_eq!(lyrics_at(&state, 6550).unwrap().current(), "Opening");
+}
+
+fn update_opening(
+    first_cue: f64,
+    state: &mut PresentationState,
+    revision: u64,
+    ms: u64,
+    seconds: Option<f64>,
+    playback: Playback,
+) {
+    let mut snapshot = opening_snapshot(revision, ms, seconds, Some(first_cue));
+    snapshot.playback = Some(playback);
+    state
+        .update(snapshot, presentation_time_ms(ms, ms))
+        .unwrap();
+}
+
+#[test]
+fn pausing_between_ticks_keeps_preparation_but_a_paused_seek_clears_it() {
+    let mut state = before_recording_change();
+    update_opening(3.25, &mut state, 2, 0, None, Playback::Playing);
+    update_opening(3.25, &mut state, 3, 501, Some(0.0), Playback::Playing);
+    // A pause may repeat the first report before or after local projection
+    // crosses the preparation boundary or the half-second seek tolerance.
+    for ms in [600, 800, 1101] {
+        let mut paused = state.clone();
+        update_opening(3.25, &mut paused, 4, ms, Some(0.0), Playback::Paused);
+        assert!(
+            lyrics_at(&paused, ms)
+                .expect("keep preparation on pause")
+                .preparing
+        );
+    }
+    update_opening(3.25, &mut state, 4, 1101, Some(0.0), Playback::Paused);
+    assert!(lyrics_at(&state, 2000).unwrap().preparing);
+    let mut seeking = state.clone();
+    update_opening(3.25, &mut seeking, 5, 2000, Some(0.1), Playback::Paused);
+    assert!(lyrics_at(&seeking, 2000).is_none());
+
+    update_opening(3.25, &mut state, 5, 2000, Some(0.0), Playback::Playing);
+    assert!(lyrics_at(&state, 2100).unwrap().preparing);
+    assert_eq!(lyrics_at(&state, 5250).unwrap().current(), "Opening");
+}
+
+#[test]
+fn starting_preserves_preparation_reached_by_projecting_a_reported_tick() {
+    let mut state = PresentationState::new(
+        opening_snapshot(1, 0, Some(1.0), Some(4.25)),
+        presentation_time_ms(0, 0),
+    )
+    .unwrap();
+    assert!(lyrics_at(&state, 950).unwrap().preparing);
+    update_opening(4.25, &mut state, 2, 950, Some(1.0), Playback::Loading);
+    assert!(lyrics_at(&state, 950).unwrap().preparing);
+    update_opening(4.25, &mut state, 3, 1050, Some(0.0), Playback::Playing);
+    assert!(lyrics_at(&state, 1050).is_none());
+}
+
+#[test]
+fn starting_keeps_preparation_until_the_reported_reset() {
+    let mut state = before_recording_change();
+    update_opening(5.0, &mut state, 2, 0, None, Playback::Playing);
+    update_opening(5.0, &mut state, 3, 2100, Some(1.0), Playback::Playing);
+    assert!(lyrics_at(&state, 2100).unwrap().preparing);
+    update_opening(5.0, &mut state, 4, 2800, Some(1.0), Playback::Loading);
+    assert!(lyrics_at(&state, 2800).unwrap().preparing);
+    update_opening(5.0, &mut state, 5, 2900, Some(0.0), Playback::Playing);
+    assert!(lyrics_at(&state, 2900).is_none());
+}
+
+#[test]
+fn repeating_a_paused_tick_during_convergence_keeps_preparation() {
+    let mut state = before_recording_change();
+    update_opening(5.0, &mut state, 2, 0, None, Playback::Playing);
+    update_opening(5.0, &mut state, 3, 2100, Some(0.0), Playback::Playing);
+    update_opening(5.0, &mut state, 4, 3400, Some(1.0), Playback::Playing);
+    update_opening(5.0, &mut state, 5, 3800, Some(1.0), Playback::Paused);
+    assert_close(position_at_ms(&state, 3800), 1.6, "paused projection");
+    for playback in [Playback::Playing, Playback::Paused] {
+        let mut repeated = state.clone();
+        update_opening(5.0, &mut repeated, 6, 4000, Some(1.0), playback);
+        assert!(lyrics_at(&repeated, 4000).unwrap().preparing);
+    }
+}
+
+#[test]
+fn forward_seek_before_the_window_clears_retained_preparation() {
+    let mut state = before_recording_change();
+    for (revision, ms, seconds) in [(2, 0, None), (3, 4100, Some(0.0)), (4, 4200, Some(2.0))] {
+        state
+            .update(
+                opening_snapshot(revision, ms, seconds, Some(7.0)),
+                presentation_time_ms(ms, ms),
+            )
+            .unwrap();
+        if revision == 3 {
+            assert!(lyrics_at(&state, ms).unwrap().preparing);
+        }
+    }
+    assert!(lyrics_at(&state, 4200).is_none());
+}
+
+#[test]
+fn same_second_backward_seek_clears_retained_preparation() {
+    let mut state = before_recording_change();
+    let incoming = |revision, ms, seconds| opening_snapshot(revision, ms, seconds, Some(4.0));
+    state
+        .update(incoming(2, 0, None), presentation_time_ms(0, 0))
+        .unwrap();
+    state
+        .update(
+            incoming(3, 1100, Some(0.0)),
+            presentation_time_ms(1100, 1100),
+        )
+        .unwrap();
+    assert!(lyrics_at(&state, 1900).unwrap().preparing);
+    state
+        .update(
+            incoming(4, 1900, Some(0.0)),
+            presentation_time_ms(1900, 1900),
+        )
+        .unwrap();
+    assert_eq!(position_at_ms(&state, 1900), 0.0);
+    assert!(lyrics_at(&state, 1900).is_none());
 }
 
 #[test]

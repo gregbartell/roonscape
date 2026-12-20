@@ -362,6 +362,11 @@ impl LyricMotion {
             }
         }
         self.update(revision, lyrics, now, animations_enabled);
+        // Returning to the opening gap is never a natural end-of-reel exit,
+        // even when the seek is smaller than the playback jitter tolerance.
+        if lyrics.is_none() && information.is_before_preparation() {
+            self.displayed = None;
+        }
     }
 
     pub(crate) fn observe_playback(
@@ -896,6 +901,13 @@ mod tests {
     }
 
     fn timed_lyrics(position: f64, cues: &[(f64, &str)]) -> LyricPresentation {
+        *timed_presentation(position, cues).lyrics.unwrap()
+    }
+
+    fn timed_presentation(
+        position: f64,
+        cues: &[(f64, &str)],
+    ) -> roonscape_renderer::NowPlayingPresentation {
         use roonscape_renderer::{
             LyricCue, Presentation, SynchronizedLyrics, parse_snapshot, presentation_from_snapshot,
         };
@@ -921,7 +933,7 @@ mod tests {
         let Presentation::NowPlaying(value) = presentation_from_snapshot(&snapshot).unwrap() else {
             panic!("expected Now Playing")
         };
-        *value.lyrics.unwrap()
+        value
     }
 
     #[test]
@@ -1291,23 +1303,13 @@ mod tests {
         let mut motion = source.inherit_composition(Duration::ZERO, Duration::ZERO);
         // A known long instrumental opening exits before the grace expires.
         let discovered_at = Duration::from_secs(2);
-        motion.update_with_information(
-            2,
-            None,
-            LyricInformation::Known {
-                short_opening: false,
-            },
-            discovered_at,
-            true,
-        );
+        motion.update_with_information(2, None, LyricInformation::LongOpening, discovered_at, true);
         let interrupted_at = discovered_at + Duration::from_millis(290);
         assert_eq!(motion.frame_at(interrupted_at).composition_progress, 0.5);
         motion.update_with_information(
             3,
             Some(&incoming),
-            LyricInformation::Known {
-                short_opening: false,
-            },
+            LyricInformation::Known,
             interrupted_at,
             true,
         );
@@ -1392,6 +1394,37 @@ mod tests {
                     .composition_progress,
                 0.0
             );
+        }
+    }
+
+    #[test]
+    fn seek_into_any_opening_gap_clears_the_first_frame_but_keeps_layout_motion() {
+        for (first, before, after, advancing) in [
+            (4.0, 0.6, 0.4, true),
+            (10.0, 1.0, 1.1, false),
+            (9.25, 6.0, 0.0, false),
+        ] {
+            let cues = [(first, "Opening")];
+            let preparing = timed_lyrics(first - 2.9, &cues);
+            let mut motion = LyricMotion::new(1, Some(&preparing));
+            motion.observe_playback(1, Some(before), true, Duration::ZERO);
+            assert!(!motion.frame_at(Duration::ZERO).cues.is_empty());
+
+            let now = Duration::from_millis(50);
+            let destination = timed_presentation(after, &cues);
+            motion.observe_playback(2, Some(after), advancing, now);
+            motion.update_with_information(
+                2,
+                destination.lyrics.as_deref(),
+                destination.lyric_information,
+                now,
+                true,
+            );
+            let frame = motion.frame_at(now);
+            assert!(frame.cues.is_empty(), "first Cue at {first}s");
+            assert!(frame.anchors.is_empty());
+            assert!(frame.composition_motion_active);
+            assert_eq!(frame.composition_progress, 1.0);
         }
     }
 
@@ -1644,9 +1677,7 @@ mod tests {
             motion.update_with_information(
                 3,
                 None,
-                LyricInformation::Known {
-                    short_opening: true,
-                },
+                LyricInformation::ShortOpening,
                 arrived_at,
                 animated,
             );
@@ -1656,9 +1687,7 @@ mod tests {
                 motion.update_with_information(
                     3,
                     None,
-                    LyricInformation::Known {
-                        short_opening: true,
-                    },
+                    LyricInformation::ShortOpening,
                     now,
                     animated,
                 );
@@ -1672,9 +1701,7 @@ mod tests {
             motion.update_with_information(
                 3,
                 Some(&preparing),
-                LyricInformation::Known {
-                    short_opening: false,
-                },
+                LyricInformation::Known,
                 prep_at,
                 animated,
             );
@@ -1697,9 +1724,7 @@ mod tests {
             motion.update_with_information(
                 2,
                 None,
-                LyricInformation::Known {
-                    short_opening: true,
-                },
+                LyricInformation::ShortOpening,
                 Duration::from_millis(200),
                 animated,
             );
@@ -1710,9 +1735,7 @@ mod tests {
                 motion.update_with_information(
                     2,
                     None,
-                    LyricInformation::Known {
-                        short_opening: true,
-                    },
+                    LyricInformation::ShortOpening,
                     now,
                     animated,
                 );
@@ -1728,9 +1751,7 @@ mod tests {
             motion.update_with_information(
                 2,
                 Some(&preparing),
-                LyricInformation::Known {
-                    short_opening: false,
-                },
+                LyricInformation::Known,
                 prep_at,
                 animated,
             );
@@ -1754,15 +1775,7 @@ mod tests {
             };
             for millis in [0, 1_000, 3_500, 4_400] {
                 let now = Duration::from_millis(millis);
-                motion.update_with_information(
-                    2,
-                    None,
-                    LyricInformation::Known {
-                        short_opening: true,
-                    },
-                    now,
-                    true,
-                );
+                motion.update_with_information(2, None, LyricInformation::ShortOpening, now, true);
                 let frame = motion.frame_at(now);
                 assert_eq!(frame.composition_progress, 0.0, "at {millis}ms");
                 assert!(!frame.composition_motion_active, "at {millis}ms");
@@ -1773,9 +1786,7 @@ mod tests {
             motion.update_with_information(
                 2,
                 Some(&preparing),
-                LyricInformation::Known {
-                    short_opening: false,
-                },
+                LyricInformation::Known,
                 prep_at,
                 true,
             );
@@ -1806,9 +1817,7 @@ mod tests {
         paused.update_with_information(
             2,
             None,
-            LyricInformation::Known {
-                short_opening: true,
-            },
+            LyricInformation::ShortOpening,
             Duration::from_millis(100),
             true,
         );
@@ -1823,15 +1832,7 @@ mod tests {
 
         let sought_at = Duration::from_secs(10);
         paused.observe_playback(3, Some(0.0), false, sought_at);
-        paused.update_with_information(
-            3,
-            None,
-            LyricInformation::Known {
-                short_opening: false,
-            },
-            sought_at,
-            true,
-        );
+        paused.update_with_information(3, None, LyricInformation::LongOpening, sought_at, true);
         assert_eq!(
             paused
                 .frame_at(sought_at + Duration::from_millis(290))
@@ -1849,9 +1850,7 @@ mod tests {
         long_opening.update_with_information(
             2,
             None,
-            LyricInformation::Known {
-                short_opening: false,
-            },
+            LyricInformation::LongOpening,
             Duration::ZERO,
             true,
         );
@@ -1860,9 +1859,7 @@ mod tests {
         long_opening.update_with_information(
             3,
             None,
-            LyricInformation::Known {
-                short_opening: true,
-            },
+            LyricInformation::ShortOpening,
             crossed_at,
             true,
         );
@@ -1883,15 +1880,7 @@ mod tests {
 
         let replaced_at = Duration::from_millis(290);
         let mut motion = source.inherit_composition(replaced_at, replaced_at);
-        motion.update_with_information(
-            2,
-            None,
-            LyricInformation::Known {
-                short_opening: true,
-            },
-            replaced_at,
-            true,
-        );
+        motion.update_with_information(2, None, LyricInformation::ShortOpening, replaced_at, true);
         assert_eq!(motion.frame_at(replaced_at).composition_progress, 0.5);
         assert_eq!(motion.discovery_deadline(), None);
 
@@ -1899,9 +1888,7 @@ mod tests {
         motion.update_with_information(
             3,
             Some(&incoming),
-            LyricInformation::Known {
-                short_opening: false,
-            },
+            LyricInformation::Known,
             arrived_at,
             true,
         );
