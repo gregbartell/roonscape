@@ -362,7 +362,7 @@ reservation anchors circulation, and the same rail calming applies in both
 layouts. Entering or leaving Lyrics Layout leaves the background's geometry,
 colors, and motion continuous.
 
-Each lap takes approximately 40 to 60 seconds. The artwork sample determines
+Each lap takes approximately 30 to 50 seconds. The artwork sample determines
 the pools' lanes, periods, and starting phases. A single monotonic animation
 clock supplies the phase for all visible backgrounds. Seeks, track changes,
 compatible updates, Lyrics Layout transitions, and Layout Flips preserve that
