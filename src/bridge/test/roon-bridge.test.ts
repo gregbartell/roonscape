@@ -1918,7 +1918,7 @@ test("correlates the optional Lyric Feed with current Tracked Zone Now Playing",
       key: "track-a-key",
       lrc: "[00:02.00]Late stale text",
     },
-    trackedNowPlaying(trackBZone)?.nowPlayingIdentity,
+    trackedNowPlaying(trackAZone)?.nowPlayingIdentity,
   );
 
   assert.equal(boundary.currentSnapshot().nowPlaying?.title, "Track B");
@@ -1926,6 +1926,63 @@ test("correlates the optional Lyric Feed with current Tracked Zone Now Playing",
     timedLyrics(boundary.currentSnapshot().lyrics)?.cues[0]?.text,
     "Track B updated cue",
   );
+});
+
+test("publishes lyrics for clean and explicit versions sharing a key in either delivery order", async () => {
+  let feed: Parameters<LyricFeedConnectionFactory>[0] | undefined;
+  const boundary = createRoonBoundary(
+    "output-speaker-system",
+    unusedArtworkFiles(),
+    () => new Date("2026-08-15T19:20:00Z"),
+    (options) => {
+      feed = options;
+      options.onConnected();
+      return { reportViewed: () => undefined, stop: () => undefined };
+    },
+  );
+  try {
+    boundary.extensionOptions().core_paired(boundary.core());
+    const version = (title: string): RoonZone => ({
+      ...artworkZone("unused", title),
+      now_playing: {
+        length: 173,
+        three_line: { line1: title, line2: "Artist", line3: "Album" },
+      },
+    });
+    const clean = version("Song (Interlude)");
+    const explicit = version("Song");
+    const event = {
+      zone_id: clean.zone_id,
+      key: "shared",
+      lrc: "[00:03.25]First",
+    };
+    const expected = { cues: [{ atSeconds: 3.25, text: "First" }] };
+    boundary.emitZones("Subscribed", { zones: [clean] });
+    feed?.onEvent(event, trackedNowPlaying(clean)?.nowPlayingIdentity);
+    assert.deepEqual(boundary.currentSnapshot().lyrics, expected);
+
+    boundary.emitZones("Changed", { zones_changed: [explicit] });
+    assert.equal(boundary.currentSnapshot().lyrics, "pending");
+    feed?.onEvent(event, trackedNowPlaying(explicit)?.nowPlayingIdentity);
+    assert.equal(boundary.currentSnapshot().nowPlaying?.title, "Song");
+    assert.deepEqual(boundary.currentSnapshot().lyrics, expected);
+
+    feed?.onEvent(
+      { ...event, lrc: "[00:03.25]Revised" },
+      trackedNowPlaying(clean)?.nowPlayingIdentity,
+    );
+    assert.deepEqual(boundary.currentSnapshot().lyrics, expected);
+    boundary.emitZones("Changed", { zones_changed: [clean] });
+    assert.equal(
+      boundary.currentSnapshot().nowPlaying?.title,
+      "Song (Interlude)",
+    );
+    assert.deepEqual(boundary.currentSnapshot().lyrics, {
+      cues: [{ atSeconds: 3.25, text: "Revised" }],
+    });
+  } finally {
+    await boundary.stop();
+  }
 });
 
 test("publishes an accepted lyric timeline independently of timing completeness", () => {
