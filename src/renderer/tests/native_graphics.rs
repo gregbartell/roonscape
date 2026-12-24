@@ -370,6 +370,8 @@ fn add_pigment_currents_cases<'a>(
             ),
         ),
         ("vivid start", vivid_frame.clone()),
+        // Sample motion over a tenth of the nominal 40-second lap.
+        ("vivid motion", vivid_at(left, 4000, 1.0)),
         ("vivid later", vivid_at(left, 5000, 1.0)),
         ("vivid mirrored", vivid_at(right, 0, 1.0)),
     ] {
@@ -1525,7 +1527,7 @@ fn check_lyric_rail_and_foreground(captures: &Captures, palette: PresentationPal
     let (ordinary, lyrics) = currents_layouts();
     let rail_start = lyrics.information.left_viewport_x_px as usize;
     let rail_end = rail_start + lyrics.lyric_width_px as usize;
-    let later_vivid = pixels("vivid later");
+    let motion = pixels("vivid motion");
     let change = |range: Range<usize>| {
         let mut lightness = 0.0;
         let mut chroma = 0.0;
@@ -1533,7 +1535,7 @@ fn check_lyric_rail_and_foreground(captures: &Captures, palette: PresentationPal
             for x in range.clone() {
                 let i = y * width + x;
                 let a = pixel_rgb(vivid[i]).oklab();
-                let b = pixel_rgb(later_vivid[i]).oklab();
+                let b = pixel_rgb(motion[i]).oklab();
                 lightness += (a.lightness - b.lightness).abs();
                 chroma += (a.a - b.a).hypot(a.b - b.b);
             }
@@ -1553,7 +1555,7 @@ fn check_lyric_rail_and_foreground(captures: &Captures, palette: PresentationPal
             "Expected gentle lightness motion with visible chroma motion at {range:?}: ΔL {rail_lightness:.4}, Δab {rail_chroma:.4}"
         );
     }
-    for frame in [vivid, later_vivid] {
+    for frame in [vivid, motion, pixels("vivid later")] {
         for row in frame.chunks_exact(width) {
             assert!(
                 row[rail_start..rail_end].iter().all(|p| {

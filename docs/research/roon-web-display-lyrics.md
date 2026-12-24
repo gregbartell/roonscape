@@ -101,9 +101,14 @@ cues.
 during playback. This limited sample establishes neither a delivery deadline
 nor a guarantee about later updates.
 
+**Observed:** Clean and explicit versions of one song had different titles and
+artwork keys but received the same lyric key and identical timed lyrics. A
+lyric key alone cannot identify a recording or establish whether the words
+match a particular edit.
+
 **Inferred:** A non-null key with null LRC may indicate untimed lyrics. The
 sample is too narrow to make that a reliable classification rule. Provider
-variation, translations, multiple versions, and edits during playback remain
+variation, translations, and edits during playback remain
 unknown. RoonScape should rely on usable timed content rather than key presence
 for synchronized presentation.
 

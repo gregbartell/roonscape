@@ -13,7 +13,7 @@ use crate::{Oklab, PaletteError, PalettePreference, PresentationPalette, Rgb, Vi
 
 const POOL_COUNT: usize = 6;
 const MIN_POOL_LIGHTNESS_SPAN: f64 = 0.06;
-const LAP_SECONDS: Range<f64> = 40.0..60.0;
+const LAP_SECONDS: Range<f64> = 30.0..50.0;
 const WOBBLE_SECONDS: Range<f64> = 19.0..31.0;
 const PROBE_HORIZONTAL_SECONDS: Range<f64> = 11.0..19.0;
 const PROBE_VERTICAL_SECONDS: Range<f64> = 13.0..22.0;

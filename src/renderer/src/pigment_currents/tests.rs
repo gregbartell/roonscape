@@ -150,7 +150,7 @@ fn follows_continuous_tv_paced_currents_in_stage_coordinates() {
             color_changed |= (pool.color.lightness - start[index].color.lightness).abs() > 0.001;
             if previous[index].position[1] < 0.5 && y >= 0.5 {
                 if let Some(last) = last_lap[index] {
-                    assert!((40..=60).contains(&(second - last)));
+                    assert!((30..=50).contains(&(second - last)));
                     laps[index] += 1;
                 }
                 last_lap[index] = Some(second);

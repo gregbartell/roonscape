@@ -163,10 +163,9 @@ export function startLyricFeed({
     const timeline = parseSynchronizedLyrics(event.lrc);
     const { key } = event;
     const keyFingerprint = key === null ? null : fingerprintKey(key);
-    if (
-      keyFingerprint !== null &&
-      (timeline !== null || observedIdentity !== identity)
-    ) {
+    // Different recordings can share a lyric key. Use its history only
+    // when the private subscription supplied no track identity.
+    if (keyFingerprint !== null && observedIdentity !== identity) {
       const knownTrackIdentity = keyTrackIdentities.get(keyFingerprint);
       if (knownTrackIdentity !== undefined && knownTrackIdentity !== identity) {
         return;

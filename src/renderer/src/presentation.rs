@@ -103,21 +103,22 @@ pub struct NowPlayingPresentation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LyricInformation {
     Pending,
-    Known { short_opening: bool },
+    Known,
+    ShortOpening,
+    LongOpening,
 }
 
 impl LyricInformation {
     pub fn is_known(self) -> bool {
-        matches!(self, Self::Known { .. })
+        self != Self::Pending
     }
 
     pub fn is_short_opening(self) -> bool {
-        matches!(
-            self,
-            Self::Known {
-                short_opening: true
-            }
-        )
+        self == Self::ShortOpening
+    }
+
+    pub fn is_before_preparation(self) -> bool {
+        matches!(self, Self::ShortOpening | Self::LongOpening)
     }
 }
 
@@ -322,20 +323,17 @@ impl StatusIndicatorMotion {
 
 #[derive(Clone)]
 struct CachedLyricTimeline {
+    retain_preparation: bool,
     signature: u64,
     timeline: Arc<[String]>,
 }
 
 impl CachedLyricTimeline {
-    fn from_lyrics(lyrics: &SynchronizedLyrics) -> Self {
-        let cues = display_lyric_cues(lyrics);
-        Self {
-            signature: lyric_timeline_signature(&cues),
-            timeline: cues.iter().map(|cue| cue.text.clone()).collect(),
-        }
-    }
-
-    fn update(previous: Option<&Self>, lyrics: Option<&SynchronizedLyrics>) -> Option<Self> {
+    fn update(
+        previous: Option<&Self>,
+        lyrics: Option<&SynchronizedLyrics>,
+        retain_preparation: bool,
+    ) -> Option<Self> {
         let lyrics = lyrics?;
         let cues = display_lyric_cues(lyrics);
         let signature = lyric_timeline_signature(&cues);
@@ -348,11 +346,15 @@ impl CachedLyricTimeline {
                 .zip(&cues)
                 .all(|(text, cue)| text == &cue.text)
         {
-            return Some(previous.clone());
+            return Some(Self {
+                retain_preparation,
+                ..previous.clone()
+            });
         }
         Some(Self {
             signature,
             timeline: cues.iter().map(|cue| cue.text.clone()).collect(),
+            retain_preparation: false,
         })
     }
 }
@@ -404,6 +406,10 @@ impl PositionAnchor {
         self
     }
 
+    fn initial_seconds(self) -> f64 {
+        self.converge_from_seconds.unwrap_or(self.seconds)
+    }
+
     fn project_at(
         self,
         playback: Option<Playback>,
@@ -426,7 +432,7 @@ impl PositionAnchor {
                     None => (target, false),
                 }
             } else {
-                (self.converge_from_seconds.unwrap_or(self.seconds), false)
+                (self.initial_seconds(), false)
             };
         (
             raw.min(duration_seconds.unwrap_or(f64::INFINITY)),
@@ -452,6 +458,12 @@ impl PositionAnchor {
             converging,
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PositionUpdate {
+    Continuous,
+    Seek,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -538,7 +550,8 @@ impl TimingContinuity {
         next: &PlaybackSnapshot,
         anchored_at: PresentationTime,
         behavior: PresentationBehavior,
-    ) -> Result<NowPlayingContinuity, PresentationError> {
+    ) -> Result<(NowPlayingContinuity, PositionUpdate), PresentationError> {
+        let mut position_update = PositionUpdate::Continuous;
         let next_raw_reported = reported_position(next).map(|position| position.seconds);
         let prev_raw_reported = self.last_raw_reported_seconds;
         let next_reported_position = reported_position_anchor(next, anchored_at, behavior)?;
@@ -625,6 +638,26 @@ impl TimingContinuity {
                 } else {
                     reported
                 };
+                if now_playing_continues && let Some(current) = retained_position_now {
+                    // Starting and Paused can repeat a tick after local projection
+                    // has advanced. A stationary clock cannot move on its own.
+                    let was_advancing = previous.playback == Some(Playback::Playing);
+                    let advancing = next.playback == Some(Playback::Playing);
+                    let tick_changed = prev_raw_reported != next_raw_reported;
+                    let jump = (resolved.initial_seconds() - current.seconds).abs();
+                    let discontinuity = match (was_advancing, advancing) {
+                        (false, false) => tick_changed,
+                        (true, true) => jump > SEEK_DISCONTINUITY_SECONDS,
+                        _ => tick_changed && jump > SEEK_DISCONTINUITY_SECONDS,
+                    };
+                    // The first report corrects a zero-based estimate. Only
+                    // subsequent reports can establish a seek from a known tick.
+                    if current.basis == PositionBasis::Reported
+                        && (!raw_non_decreasing || discontinuity)
+                    {
+                        position_update = PositionUpdate::Seek;
+                    }
+                }
                 self.retained_position = Some(resolved);
                 self.last_raw_reported_seconds = next_raw_reported;
             } else if now_playing_changed {
@@ -662,13 +695,14 @@ impl TimingContinuity {
                 .map(|known| known.enriched_with(next)),
             (_, next) => next,
         };
-        Ok(if now_playing_continues {
+        let continuity = if now_playing_continues {
             NowPlayingContinuity::Continues
         } else if !zone_continues || track_compatibility == Some(false) {
             NowPlayingContinuity::Replacement
         } else {
             NowPlayingContinuity::Unknown
-        })
+        };
+        Ok((continuity, position_update))
     }
 
     fn reanchor_at(
@@ -845,9 +879,7 @@ impl PresentationState {
         behavior: PresentationBehavior,
     ) -> Result<Self, PresentationError> {
         presentation_from_snapshot(&snapshot)?;
-        let cached_lyrics = snapshot
-            .timed_lyrics()
-            .map(CachedLyricTimeline::from_lyrics);
+        let cached_lyrics = CachedLyricTimeline::update(None, snapshot.timed_lyrics(), false);
         let timing = TimingContinuity::new(&snapshot, anchored_at, behavior)?;
         let inactivity_condition = inactivity_condition(&snapshot);
         Ok(Self {
@@ -900,7 +932,7 @@ impl PresentationState {
                 && same_composition_except_timing(&self.snapshot, &snapshot);
         let next_presentation = presentation_from_snapshot(&snapshot)?;
         let next_inactivity_condition = inactivity_condition(&snapshot);
-        let continuity =
+        let (continuity, position_update) =
             self.timing
                 .update(&self.snapshot, &snapshot, anchored_at, self.behavior)?;
         if continuity != NowPlayingContinuity::Continues {
@@ -912,8 +944,17 @@ impl PresentationState {
             self.inactivity_condition = next_inactivity_condition;
             self.inactivity_anchored_at = anchored_at.monotonic;
         }
-        self.cached_lyrics =
-            CachedLyricTimeline::update(self.cached_lyrics.as_ref(), snapshot.timed_lyrics());
+        // Local projection may have started preparation before the first
+        // report, or before Starting or Paused repeats an earlier tick.
+        let retain_preparation = continuity == NowPlayingContinuity::Continues
+            && position_update == PositionUpdate::Continuous
+            && matches!(&previous_presentation, Presentation::NowPlaying(previous) if previous.lyrics.is_some())
+            && matches!(&next_presentation, Presentation::NowPlaying(next) if next.lyrics.is_none());
+        self.cached_lyrics = CachedLyricTimeline::update(
+            self.cached_lyrics.as_ref(),
+            snapshot.timed_lyrics(),
+            retain_preparation,
+        );
         self.snapshot = snapshot;
         if matches!(next_presentation, Presentation::NowPlaying(_)) {
             let next_zone_id = self
@@ -1757,25 +1798,23 @@ fn lyric_information(
     lyrics: Option<&crate::LyricState>,
     position_seconds: Option<f64>,
 ) -> LyricInformation {
-    match lyrics {
-        Some(crate::LyricState::Absent) => LyricInformation::Known {
-            short_opening: false,
-        },
-        Some(crate::LyricState::Timed(lyrics)) => LyricInformation::Known {
-            short_opening: position_seconds
-                .is_some_and(|position_seconds| is_short_lyric_opening(lyrics, position_seconds)),
-        },
-        Some(crate::LyricState::Pending) | None => LyricInformation::Pending,
-    }
-}
-
-fn is_short_lyric_opening(lyrics: &SynchronizedLyrics, position_seconds: f64) -> bool {
-    let Some(first_index) = first_nonblank_cue_index(lyrics) else {
-        return false;
+    let timed = match lyrics {
+        Some(crate::LyricState::Timed(timed)) => timed,
+        Some(crate::LyricState::Absent) => return LyricInformation::Known,
+        Some(crate::LyricState::Pending) | None => return LyricInformation::Pending,
     };
-    let first = &lyrics.cues[first_index];
-    position_seconds + LYRIC_ENTRY_LEAD_SECONDS < first.at_seconds
-        && position_seconds + LYRIC_SHORT_OPENING_SECONDS >= first.at_seconds
+    let Some((position, first_index)) = position_seconds.zip(first_nonblank_cue_index(timed))
+    else {
+        return LyricInformation::Known;
+    };
+    let first = timed.cues[first_index].at_seconds;
+    if position + LYRIC_ENTRY_LEAD_SECONDS >= first {
+        LyricInformation::Known
+    } else if position + LYRIC_SHORT_OPENING_SECONDS >= first {
+        LyricInformation::ShortOpening
+    } else {
+        LyricInformation::LongOpening
+    }
 }
 
 fn lyric_presentation(
@@ -1787,7 +1826,8 @@ fn lyric_presentation(
     let first_index = cues.iter().position(|cue| !is_blank_cue(cue))?;
     let first = cues[first_index];
     let last = cues.last()?;
-    if position_seconds + LYRIC_ENTRY_LEAD_SECONDS < first.at_seconds
+    if (position_seconds + LYRIC_ENTRY_LEAD_SECONDS < first.at_seconds
+        && !cached.is_some_and(|timeline| timeline.retain_preparation))
         || position_seconds > last.at_seconds + LYRIC_FINAL_HOLD_SECONDS
     {
         return None;
