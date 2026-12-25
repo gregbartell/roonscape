@@ -133,6 +133,12 @@ For faster iteration while editing:
 - **Design suite**: run `npm run test:design` directly (builds Bridge and
   Renderer once, then runs the Fixture Screenshot test family).
 
+Development scripts build the Renderer through `npm run test:renderer:build`.
+Plain `cargo build --package roonscape-renderer` leaves out the
+dev-dependencies, which resolves different dependency features and recompiles
+the GTK stack into the same `target` directory. Use the shared script when
+adding a development command; release builds keep their own command.
+
 ## Run from source
 
 Build and launch RoonScape in Live Mode:
