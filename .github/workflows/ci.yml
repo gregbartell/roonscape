@@ -52,14 +52,24 @@ jobs:
           key: cargo-downloads-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-downloads-${{ runner.os }}-
+      - name: Fingerprint native build inputs
+        id: inputs
+        if: ${{ !inputs.two_worktrees }}
+        env:
+          IMAGE_FINGERPRINT: ${{ steps.native.outputs.fingerprint }}
+        run: |
+          if ! node scripts/native-build-fingerprint.mjs; then
+            echo "::warning title=Native build inputs unknown::Using a Cargo cache key for this exact runner image"
+            echo "fingerprint=image-$IMAGE_FINGERPRINT" >> "$GITHUB_OUTPUT"
+          fi
       - name: Cache Cargo build outputs
         if: ${{ !inputs.two_worktrees }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/
-          key: cargo-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-target-${{ runner.os }}-${{ steps.inputs.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            cargo-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-
+            cargo-target-${{ runner.os }}-${{ steps.inputs.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Prepare worktree
         if: ${{ !inputs.two_worktrees }}
         run: npm run dev:prepare
