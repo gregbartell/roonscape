@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import {
   compareFixture,
   driver,
@@ -9,68 +9,49 @@ import {
   fixture,
   root,
 } from "./compare-renderer-test-fixtures.mjs";
+import { createScratchDirectory } from "./scratch-root.mjs";
 
 // Tests in one file run in sequence. Keep every comparison that launches the
 // real Renderer here so that they do not compete for software rendering time.
 
+// Every native session starts with an empty private cache. On a busy host,
+// compiling the shaders of a frame can take longer than these short comparisons
+// last, and the Renderer finishes a started frame before it exits. Share one
+// cache. The first test fills it: that test waits for each scene to be drawn and
+// for a clean exit, however long they take.
+const shaderCache = await createScratchDirectory("shaders.");
+after(() => rm(shaderCache, { recursive: true, force: true }));
+
 // Stand in for compilation with the native executable that verification already
-// built. Cleaning has a short time limit, so it must not produce a binary.
-// Omitting debug information keeps the repeated copies and digests small.
+// built, started through a launcher that selects the shared shader cache.
 async function installNativeRendererCargo(f) {
+  const launcher = path.join(f.directory, "launcher");
+  await writeFile(
+    `${launcher}.cpp`,
+    `#include <stdlib.h>
+#include <unistd.h>
+int main(int, char **arguments) {
+    setenv("MESA_SHADER_CACHE_DIR", ${JSON.stringify(shaderCache)}, 1);
+    execv(${JSON.stringify(path.join(root, "target/debug/roonscape-renderer"))}, arguments);
+    return 127;
+}
+`,
+  );
+  // Preloaded observers belong to the Renderer: a static launcher ignores them.
+  await execute("c++", ["-static", "-o", launcher, `${launcher}.cpp`]);
   await writeFile(
     path.join(f.bin, "cargo"),
     `#!/usr/bin/env node
-import fs from 'node:fs'; import {execFileSync} from 'node:child_process';
+import fs from 'node:fs';
 if(process.argv.includes('--version')) console.log('controlled native integration build');
 else if(process.argv[2]!=='clean') {
   const release=process.env.CARGO_TARGET_DIR+'/release';
   fs.mkdirSync(release,{recursive:true});
-  execFileSync('strip',['--strip-debug','-o',release+'/roonscape-renderer',${JSON.stringify(path.join(root, "target/debug/roonscape-renderer"))}],{stdio:'inherit'});
+  fs.copyFileSync(${JSON.stringify(launcher)},release+'/roonscape-renderer');
 }
 `,
   );
 }
-
-test("real Renderer consumes synthetic workloads while resources reach reports", async (t) => {
-  const f = await fixture(t);
-  // Control only compilation in this small integration exercise: normal verification
-  // already built this native executable. Full comparisons independently build release.
-  await installNativeRendererCargo(f);
-  for (const name of ["Xvfb", "xwininfo", "python3"])
-    await rm(path.join(f.bin, name));
-  await mkdir(path.join(f.source, "src/renderer/src"), { recursive: true });
-  await cp(
-    path.join(root, "src/renderer/src/content_evidence.rs"),
-    path.join(f.source, "src/renderer/src/content_evidence.rs"),
-  );
-  const { report, outcome } = await compareFixture(
-    f,
-    ["--measurement-seconds", "3"],
-    "fresh-content",
-  );
-  assert.equal(report.status, "complete", outcome.stderr);
-  assert.ok(
-    report.runs
-      .filter((run) => run.kind === "resources")
-      .every((run) => run.metrics.peakRssBytes > 0),
-  );
-  assert.ok(
-    report.runs
-      .filter((run) => run.kind === "resources")
-      .every((run) => run.publications.length >= 3),
-  );
-  const diagnostic = report.runs.find(
-    (run) => run.side === "candidate" && run.kind === "content",
-  );
-  assert.equal(diagnostic.content.status, "complete");
-  assert.ok(
-    diagnostic.content.publications.some(
-      (publication) =>
-        ["ready", "delayed"].includes(publication.outcome) && publication.fresh,
-    ),
-    JSON.stringify(diagnostic.content.publications),
-  );
-});
 
 test(
   "native slow preparation continues drawing and discards superseded content",
@@ -130,6 +111,7 @@ test(
         ROONSCAPE_CONTENT_EVIDENCE: evidence,
         ROONSCAPE_CONTENT_EVIDENCE_CONTROL: controlPath,
         ROONSCAPE_CAPTURE_VIEWPORT: "1280x720",
+        MESA_SHADER_CACHE_DIR: shaderCache,
       },
     );
     await renderer.spawned;
@@ -275,6 +257,47 @@ test(
     assert.equal(rows.at(-1).complete, true);
   },
 );
+
+test("real Renderer consumes synthetic workloads while resources reach reports", async (t) => {
+  const f = await fixture(t);
+  // Control only compilation in this small integration exercise: normal verification
+  // already built this native executable. Full comparisons independently build release.
+  await installNativeRendererCargo(f);
+  for (const name of ["Xvfb", "xwininfo", "python3"])
+    await rm(path.join(f.bin, name));
+  await mkdir(path.join(f.source, "src/renderer/src"), { recursive: true });
+  await cp(
+    path.join(root, "src/renderer/src/content_evidence.rs"),
+    path.join(f.source, "src/renderer/src/content_evidence.rs"),
+  );
+  const { report, outcome } = await compareFixture(
+    f,
+    ["--measurement-seconds", "3"],
+    "fresh-content",
+  );
+  assert.equal(report.status, "complete", outcome.stderr);
+  assert.ok(
+    report.runs
+      .filter((run) => run.kind === "resources")
+      .every((run) => run.metrics.peakRssBytes > 0),
+  );
+  assert.ok(
+    report.runs
+      .filter((run) => run.kind === "resources")
+      .every((run) => run.publications.length >= 3),
+  );
+  const diagnostic = report.runs.find(
+    (run) => run.side === "candidate" && run.kind === "content",
+  );
+  assert.equal(diagnostic.content.status, "complete");
+  assert.ok(
+    diagnostic.content.publications.some(
+      (publication) =>
+        ["ready", "delayed"].includes(publication.outcome) && publication.fresh,
+    ),
+    JSON.stringify(diagnostic.content.publications),
+  );
+});
 
 test("real native diagnostic recorder connects content and scene evidence without claiming headless delivery", async (t) => {
   const { createNativeSession } = await import("./native-session.mjs");
