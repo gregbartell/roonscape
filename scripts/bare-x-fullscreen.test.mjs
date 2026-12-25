@@ -68,6 +68,7 @@ test("determinate progress renders cleanly in headless Fixture Mode", async () =
       () => access(socketPath),
       publisher,
       "fixture publisher socket",
+      { timeoutMilliseconds: 30_000 },
     );
 
     renderer = monitoredProcess(
@@ -101,7 +102,7 @@ test("a settled Disconnected presentation wakes for foreground pixel-shift ticks
     {
       environment: {
         ROONSCAPE_CAPTURE_VIEWPORT: "1280x720",
-        ROONSCAPE_FIXTURE_AUTO_CLOSE_MS: "5500",
+        ROONSCAPE_FIXTURE_AUTO_CLOSE_MS: "",
       },
       setup: async ({ taskDirectory, configurationPath }) => {
         const evidence = path.join(taskDirectory, "shift.jsonl");
@@ -113,48 +114,68 @@ test("a settled Disconnected presentation wakes for foreground pixel-shift ticks
           path.join(taskDirectory, "display.json"),
           JSON.stringify(configuration),
         );
+        const control = await startControlServer(
+          path.join(taskDirectory, "content-control.sock"),
+        );
         return {
-          environment: { ROONSCAPE_ANIMATION_EVIDENCE: evidence },
-          context: { evidence },
+          environment: {
+            ROONSCAPE_ANIMATION_EVIDENCE: evidence,
+            ROONSCAPE_CONTENT_EVIDENCE: path.join(
+              taskDirectory,
+              "content.jsonl",
+            ),
+            ROONSCAPE_CONTENT_EVIDENCE_CONTROL: control.path,
+          },
+          context: { evidence, control },
+          afterRendererStop: () => control.close(),
         };
       },
     },
-    async ({ renderer, evidence }) => {
+    async ({ renderer, evidence, control }) => {
+      const connection = await waitFor(
+        () => control.connection,
+        renderer,
+        "the Renderer evidence control connection",
+        { timeoutMilliseconds: 15_000 },
+      );
+      const shifted = await waitFor(
+        async () => {
+          const paints = accentPaints(await readFile(evidence, "utf8"));
+          const first = paints.findIndex(
+            ({ x }, index) => index > 0 && Number.isInteger(x),
+          );
+          const settledPaints = paints.slice(first);
+          if (
+            first < 0 ||
+            !settledPaints.some(({ x }) => x >= settledPaints[0].x + 2)
+          )
+            throw new Error("two pixel-shift glides have not completed");
+          return settledPaints;
+        },
+        renderer,
+        "two foreground pixel-shift glides",
+        { timeoutMilliseconds: 30_000 },
+      );
+      connection.write("F");
       const [exitCode, signal] = await waitForProcessExit(renderer, {
         timeoutMilliseconds: 15_000,
       });
       assert.equal(signal, null);
       assert.equal(exitCode, 0);
-      const records = (await readFile(evidence, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      const paints = records
-        .filter(({ source }) => source === "composition-painted")
-        .map(({ frameTimeMicros, values }) => {
-          const accent = values.sprites.find(
-            ({ geometry }) =>
-              geometry.kind === 0 &&
-              geometry.bounds.width <= 8 &&
-              geometry.bounds.height > 100,
-          );
-          assert.ok(accent, "the Status Screen accent must be visible");
-          return { x: accent.geometry.bounds.x, frameTimeMicros };
-        });
-      const origin = paints[0].x;
+      const origin = shifted[0].x;
       for (const step of [0, 1]) {
         assert.ok(
-          paints.some(({ x }) => x > origin + step && x < origin + step + 1),
+          shifted.some(({ x }) => x > origin + step && x < origin + step + 1),
           `the Renderer must draw intermediate frames on glide ${step + 1}`,
         );
       }
-      const settled = paints.findIndex(({ x }) => x === origin + 1);
+      const settled = shifted.findIndex(({ x }) => x === origin + 1);
       assert.ok(settled > 0, "the first glide must land on an integer pixel");
-      const next = paints.findIndex(({ x }) => x > origin + 1);
+      const next = shifted.findIndex(({ x }) => x > origin + 1);
       assert.ok(next > settled);
       assert.ok(next - settled < 8, "the Renderer must sleep between glides");
       assert.ok(
-        paints[next].frameTimeMicros - paints[settled].frameTimeMicros >
+        shifted[next].frameTimeMicros - shifted[settled].frameTimeMicros >
           650_000,
       );
     },
@@ -183,6 +204,7 @@ test("fullscreen startup reveals Disconnected only after its layout settles", as
         () => firstRevealedPaint.connection,
         renderer,
         "the renderer first-revealed-paint control connection",
+        { timeoutMilliseconds: 30_000 },
       );
       let firstRevealedPaintError;
       let firstRevealedPaintNotification = "";
@@ -204,6 +226,7 @@ test("fullscreen startup reveals Disconnected only after its layout settles", as
         },
         renderer,
         "the renderer first revealed frame",
+        { timeoutMilliseconds: 30_000 },
       );
       const firstFrame = await captureFullscreenFrame(
         path.join(taskDirectory, "first-revealed.ppm"),
@@ -227,6 +250,7 @@ test("fullscreen startup reveals Disconnected only after its layout settles", as
         },
         renderer,
         "the renderer post-release painted frame",
+        { timeoutMilliseconds: 30_000 },
       );
       const settledFrame = await captureFullscreenFrame(
         path.join(taskDirectory, "settled.ppm"),
@@ -260,6 +284,7 @@ async function assertRendererGeometry(environment, expected) {
       () => xGeometry(display, ["-root"]),
       renderer,
       "X root window",
+      { timeoutMilliseconds: 30_000 },
     );
     const window = await waitFor(
       async () => {
@@ -271,6 +296,7 @@ async function assertRendererGeometry(environment, expected) {
       },
       renderer,
       "RoonScape window",
+      { timeoutMilliseconds: 30_000 },
     );
 
     const expectedGeometry =
@@ -335,8 +361,17 @@ async function withBareXRenderer(
 }
 
 async function startFirstRevealedPaintControl(taskDirectory) {
+  const control = await startControlServer(
+    path.join(taskDirectory, "first-paint-control.sock"),
+  );
+  return {
+    ...control,
+    release: () => control.end("release\n"),
+  };
+}
+
+async function startControlServer(controlPath) {
   const server = createServer();
-  const controlPath = path.join(taskDirectory, "first-paint-control.sock");
   server.listen(controlPath);
   await once(server, "listening");
   let control;
@@ -347,8 +382,8 @@ async function startFirstRevealedPaintControl(taskDirectory) {
   return {
     path: controlPath,
     connection,
-    release() {
-      control?.end("release\n");
+    end(message) {
+      control?.end(message);
     },
     async close() {
       control?.destroy();
@@ -359,11 +394,34 @@ async function startFirstRevealedPaintControl(taskDirectory) {
   };
 }
 
+function accentPaints(evidence) {
+  return evidence
+    .split("\n")
+    .slice(0, -1)
+    .map((line) => JSON.parse(line))
+    .filter(({ source }) => source === "composition-painted")
+    .map(({ frameTimeMicros, values }) => {
+      const accent = values.sprites.find(
+        ({ geometry }) =>
+          geometry.kind === 0 &&
+          geometry.bounds.width <= 8 &&
+          geometry.bounds.height > 100,
+      );
+      assert.ok(accent, "the Status Screen accent must be visible");
+      return { x: accent.geometry.bounds.x, frameTimeMicros };
+    });
+}
+
 async function captureFullscreenFrame(outputPath, environment, description) {
   await runMonitoredProcess(
     "scrot",
     ["--autoselect", "0,0,3840,2160", "--overwrite", outputPath],
-    { cwd: repositoryRoot, environment, description },
+    {
+      cwd: repositoryRoot,
+      environment,
+      description,
+      timeoutMilliseconds: 30_000,
+    },
   );
   return readFile(outputPath);
 }

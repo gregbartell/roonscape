@@ -227,7 +227,7 @@ export async function startXvfbDisplay({
   environment = process.env,
   description = "Xvfb display",
   retryMilliseconds = 25,
-  timeoutMilliseconds = 5_000,
+  timeoutMilliseconds = 30_000,
   signal,
 } = {}) {
   // Xvfb allocates and locks its display atomically, then reports it only

@@ -132,6 +132,7 @@ exit 1
         () => assert.match(child.capturedStandardOutput, /Bridge listening at/),
         child,
         "Bridge readiness",
+        { timeoutMilliseconds: 30_000 },
       );
       await writeFile(readyMarker, "ready");
       const [exitCode, signal] = await waitForProcessExit(child, {

@@ -5,6 +5,7 @@ import {
   copyFile,
   mkdir,
   readFile,
+  readdir,
   rm,
   stat,
   writeFile,
@@ -15,6 +16,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 
 import { createScratchDirectory } from "./scratch-root.mjs";
+import { shaderCacheDirectory } from "./shader-cache.mjs";
 import { createNativeSession } from "./native-session.mjs";
 import {
   startMonitoredProcess,
@@ -24,6 +26,23 @@ import {
 } from "./process-harness.mjs";
 
 const execute = promisify(execFile);
+
+test("verification suites name exactly the script test files that exist", async () => {
+  const { scripts } = JSON.parse(
+    await readFile(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  const named = new Set(
+    ["test:node:built", "test:design"].flatMap((suite) =>
+      scripts[suite]
+        .split(" ")
+        .filter((argument) => argument.startsWith("scripts/")),
+    ),
+  );
+  const existing = (await readdir(new URL(".", import.meta.url)))
+    .filter((name) => name.endsWith(".test.mjs"))
+    .map((name) => `scripts/${name}`);
+  assert.deepEqual([...named].sort(), existing.sort());
+});
 
 for (const explicitCaches of [false, true]) {
   test(`focused native commands preserve ${explicitCaches ? "explicit" : "default"} caches across private HOME`, async (context) => {
@@ -38,7 +57,7 @@ import { execFileSync } from 'node:child_process';
 const names = [
   'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'npm_config_cache',
   'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'CARGO_BUILD_BUILD_DIR',
-  'RUSTUP_AUTO_INSTALL', 'DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
+  'RUSTUP_AUTO_INSTALL', 'MESA_SHADER_CACHE_DIR', 'XDG_CACHE_HOME', 'DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
 ];
 writeFileSync(process.argv[2], JSON.stringify({
   environment: Object.fromEntries(names.map(name => [name, process.env[name]])),
@@ -52,6 +71,7 @@ console.error('focused stderr');
     const environment = {
       ...fixture.environment,
       CARGO_TARGET_DIR: path.join(fixture.directory, "unwanted-build-output"),
+      MESA_SHADER_CACHE_DIR: path.join(fixture.directory, "unwanted-shaders"),
     };
     const expectedCaches = {};
     for (const [name, suffix] of [
@@ -91,6 +111,16 @@ console.error('focused stderr');
         path.join(fixture.directory, "target"),
       );
     assert.equal(observed.environment.RUSTUP_AUTO_INSTALL, "0");
+    assert.equal(
+      observed.environment.MESA_SHADER_CACHE_DIR,
+      shaderCacheDirectory(fixture.directory),
+    );
+    assert.ok(
+      (await stat(observed.environment.MESA_SHADER_CACHE_DIR)).isDirectory(),
+    );
+    await assert.rejects(stat(observed.environment.XDG_CACHE_HOME), {
+      code: "ENOENT",
+    });
     assert.match(observed.environment.DISPLAY, /^:\d+$/);
     assert.match(observed.environment.DBUS_SESSION_BUS_ADDRESS, /^unix:/);
     assert.match(observed.geometry, /Width: 1600/);
@@ -153,6 +183,23 @@ test("a focused native command failure retains its arguments, output, and exit s
   });
 });
 
+test("shader caches are separate for CPUs that Mesa keys alike", () => {
+  const cpu = (model, flags = "fpu avx512f", clock = "2800.000") =>
+    `processor\t: 0\nvendor_id\t: ExampleCPU\ncpu family\t: 6\nmodel\t\t: ${model}\ncpu MHz\t\t: ${clock}\nflags\t\t: ${flags}\n\nprocessor\t: 1\n`;
+  const directory = shaderCacheDirectory("/example", cpu(106));
+  assert.equal(path.dirname(directory), "/example/target/mesa-shader-cache");
+  assert.equal(
+    shaderCacheDirectory("/example", cpu(106, undefined, "3500.000")),
+    directory,
+  );
+  assert.notEqual(shaderCacheDirectory("/example", cpu(207)), directory);
+  assert.notEqual(
+    shaderCacheDirectory("/example", cpu(106, "fpu avx512f avx512_fp16")),
+    directory,
+  );
+  assert.throws(() => shaderCacheDirectory("/example", ""), /identify the CPU/);
+});
+
 async function worktree(context) {
   const directory = await createScratchDirectory("task.verify-test.");
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -164,6 +211,7 @@ async function worktree(context) {
     "verification-runner.mjs",
     "verification-process.py",
     "scratch-root.mjs",
+    "shader-cache.mjs",
     "native-session.mjs",
     "process-harness.mjs",
   ]) {

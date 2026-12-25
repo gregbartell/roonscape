@@ -145,6 +145,7 @@ test("escalates termination without waiting indefinitely", async () => {
     },
     child,
     "test child readiness",
+    { timeoutMilliseconds: 30_000 },
   );
 
   await stopProcess(child, {

@@ -1,9 +1,10 @@
 import { closeSync, openSync, writeSync } from "node:fs";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createNativeSession } from "./native-session.mjs";
 import { createScratchDirectory } from "./scratch-root.mjs";
+import { shaderCacheDirectory } from "./shader-cache.mjs";
 import {
   processCancellation,
   startMonitoredProcess,
@@ -40,12 +41,14 @@ export async function runVerification({
     CARGO_BUILD_TARGET_DIR: path.join(root, "target"),
     CARGO_BUILD_BUILD_DIR: path.join(root, "target"),
     RUSTUP_AUTO_INSTALL: "0",
+    MESA_SHADER_CACHE_DIR: shaderCacheDirectory(root),
   };
   try {
     await save();
     runtime = await mkdtemp(path.join(os.tmpdir(), "rs-v."));
     report.commandRuntimeDirectory = runtime;
     environment.TMPDIR = runtime;
+    await mkdir(environment.MESA_SHADER_CACHE_DIR, { recursive: true });
     await runCommand(
       {
         command: "npm",

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { Ajv2020 } from "ajv/dist/2020.js";
+
 import {
   loadSnapshot,
   timedLyrics,
@@ -11,6 +13,33 @@ import {
   MAX_LYRIC_CUES,
   MAX_LYRIC_TOTAL_CODE_POINTS,
 } from "../src/synchronized-lyrics.js";
+
+test("concurrent validation compiles the snapshot schema once", async (t) => {
+  const { loadSnapshot } = await importUncachedSnapshotModule("concurrent");
+  const compile = t.mock.method(Ajv2020.prototype, "compile");
+
+  await Promise.all([
+    loadSnapshot("src/shared/fixtures/playing.json"),
+    loadSnapshot("src/shared/fixtures/paused.json"),
+    loadSnapshot("src/shared/fixtures/light-artwork.json"),
+  ]);
+
+  assert.equal(compile.mock.callCount(), 1);
+});
+
+test("a failed schema load is retried by the next validation", async (t) => {
+  const { loadSnapshot } = await importUncachedSnapshotModule("retry");
+  const compile = t.mock.method(Ajv2020.prototype, "compile");
+  compile.mock.mockImplementationOnce(() => {
+    throw new Error("schema unavailable");
+  });
+
+  await assert.rejects(
+    loadSnapshot("src/shared/fixtures/playing.json"),
+    /schema unavailable/,
+  );
+  await assert.doesNotReject(loadSnapshot("src/shared/fixtures/playing.json"));
+});
 
 test("accepts supported timing shapes and rejects invalid timing", async () => {
   const base = {
@@ -684,3 +713,11 @@ test("active track metadata requires a lyric observation state", async () => {
     /Invalid playback snapshot/,
   );
 });
+
+async function importUncachedSnapshotModule(
+  instance: string,
+): Promise<typeof import("../src/snapshot.js")> {
+  return import(
+    new URL(`../src/snapshot.js?instance=${instance}`, import.meta.url).href
+  ) as Promise<typeof import("../src/snapshot.js")>;
+}

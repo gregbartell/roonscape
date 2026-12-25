@@ -130,8 +130,22 @@ For faster iteration while editing:
   npm run test:native -- cargo test --locked --package roonscape-renderer --test native_presentation
   ```
 
+- **Native graphics pixel scans**: loops that visit every pixel of 4K captures
+  belong in the test-only `src/pixel-checks` crate, which development and test
+  builds optimize. Its unit tests need no native session:
+
+  ```sh
+  cargo test --package pixel-checks
+  ```
+
 - **Design suite**: run `npm run test:design` directly (builds Bridge and
   Renderer once, then runs the Fixture Screenshot test family).
+
+Development scripts build the Renderer through `npm run test:renderer:build`.
+Plain `cargo build --package roonscape-renderer` leaves out the
+dev-dependencies, which resolves different dependency features and recompiles
+the GTK stack into the same `target` directory. Use the shared script when
+adding a development command; release builds keep their own command.
 
 ## Run from source
 

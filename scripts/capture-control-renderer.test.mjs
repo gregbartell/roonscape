@@ -28,6 +28,8 @@ const rendererPath = path.join(
   "target/debug/roonscape-renderer",
 );
 
+const paintMilliseconds = 60_000;
+
 test("artwork retains its pixels across repeated composition changes and source replacements", async () => {
   const directory = await mkdtemp(
     path.join(tmpdir(), "roonscape-artwork-reuse-test."),
@@ -121,6 +123,7 @@ test("acknowledges initial and repeated Fixture Scenario revisions only after th
       () => connected,
       renderer,
       "capture control connection",
+      { timeoutMilliseconds: paintMilliseconds },
     );
     const acknowledgements = createInterface({ input: control })[
       Symbol.asyncIterator
@@ -231,6 +234,7 @@ async function nextAcknowledgement(acknowledgements, renderer) {
     () => acknowledgements.next(),
     renderer,
     "painted revision acknowledgement",
+    { timeoutMilliseconds: paintMilliseconds },
   );
   assert.equal(next.done, false, renderer.capturedStandardError);
   return JSON.parse(next.value);

@@ -34,9 +34,14 @@ jobs:
       - name: Set up native test environment
         id: native
         uses: ./.github/actions/setup-native-test-environment
+        with:
+          cache-package-tree: ${{ !inputs.two_worktrees }}
       - name: Select pinned package and Rust toolchains
         run: |
-          npm install --global "$(node -p 'require("./package.json").packageManager')"
+          npm_pin=$(node -p 'require("./package.json").packageManager')
+          if [[ "npm@$(npm --version)" != "$npm_pin" ]]; then
+            npm install --global "$npm_pin"
+          fi
           rust_pin=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           rustup toolchain install "$rust_pin" --profile minimal --component rustfmt --component clippy
       - name: Cache Cargo downloads
@@ -50,20 +55,54 @@ jobs:
           key: cargo-downloads-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-downloads-${{ runner.os }}-
+      - name: Fingerprint native build inputs
+        id: inputs
+        if: ${{ !inputs.two_worktrees }}
+        env:
+          IMAGE_FINGERPRINT: ${{ steps.native.outputs.fingerprint }}
+        run: |
+          if ! node scripts/native-build-fingerprint.mjs; then
+            echo "::warning title=Native build inputs unknown::Using a Cargo cache key for this exact runner image"
+            echo "fingerprint=image-$IMAGE_FINGERPRINT" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Hash Renderer build inputs
+        id: sources
+        if: ${{ !inputs.two_worktrees }}
+        run: node scripts/renderer-build-freshness.mjs key
       - name: Cache Cargo build outputs
+        id: cargo
         if: ${{ !inputs.two_worktrees }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/
-          key: cargo-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-target-${{ runner.os }}-${{ steps.inputs.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ steps.sources.outputs.key }}
           restore-keys: |
-            cargo-target-${{ runner.os }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-
+            cargo-target-${{ runner.os }}-${{ steps.inputs.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            cargo-target-${{ runner.os }}-${{ steps.inputs.outputs.fingerprint }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore Renderer source times
+        if: ${{ !inputs.two_worktrees }}
+        run: node scripts/renderer-build-freshness.mjs restore
+      - name: Locate compiled shaders for this CPU
+        id: shaders
+        if: ${{ !inputs.two_worktrees }}
+        run: echo "directory=$(node scripts/shader-cache.mjs)" >> "$GITHUB_OUTPUT"
+      - name: Cache compiled shaders
+        if: ${{ !inputs.two_worktrees }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.shaders.outputs.directory }}
+          key: ${{ steps.shaders.outputs.directory }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('src/renderer/**') }}
+          restore-keys: |
+            ${{ steps.shaders.outputs.directory }}-${{ steps.native.outputs.fingerprint }}-
       - name: Prepare worktree
         if: ${{ !inputs.two_worktrees }}
         run: npm run dev:prepare
       - name: Run repository and design checks
         if: ${{ !inputs.two_worktrees }}
         run: npm run verify -- --design
+      - name: Record Renderer source times
+        if: ${{ !inputs.two_worktrees && steps.cargo.outputs.cache-hit != 'true' }}
+        run: node scripts/renderer-build-freshness.mjs record
       - name: Create acceptance worktrees
         if: ${{ inputs.two_worktrees }}
         run: |

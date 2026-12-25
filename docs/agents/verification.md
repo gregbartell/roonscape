@@ -153,6 +153,9 @@ task scratch.
 CI runs `npm run verify -- --design` and uploads failure diagnostics as GitHub
 Actions artifacts with seven-day retention.
 
+CI reuses native packages, Cargo outputs, and compiled shaders between runs. Read
+[CI caches](ci-caches.md) before changing them.
+
 ## Presentation review
 
 Visually assess affected presentation behavior using the
