@@ -61,7 +61,7 @@ async function fixture(t) {
     "-qm",
     "test fixture",
   ]);
-  const renderer = `#!/usr/bin/env node\nimport net from 'node:net'; import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(path.join(directory, "processes.jsonl"))}, JSON.stringify({pid:process.pid,socket:process.env.ROONSCAPE_SOCKET})+'\\n');\nconst socket = net.createConnection(process.env.ROONSCAPE_SOCKET); socket.on('data', () => {}); socket.on('error', () => process.exit(1)); setInterval(() => {}, 1000);\n`;
+  const renderer = `#!/usr/bin/env node\nimport net from 'node:net'; import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(path.join(directory, "processes.jsonl"))}, JSON.stringify({pid:process.pid,socket:process.env.ROONSCAPE_SOCKET,shaderCache:process.env.MESA_SHADER_CACHE_DIR})+'\\n');\nconst socket = net.createConnection(process.env.ROONSCAPE_SOCKET); socket.on('data', () => {}); socket.on('error', () => process.exit(1)); setInterval(() => {}, 1000);\n`;
   const programs = {
     cargo: `#!/usr/bin/env node\nimport fs from 'node:fs';\nif(process.argv.includes('--version')) { console.log('cargo controlled'); } else { if(!process.argv.includes('--release')) process.exit(9); fs.mkdirSync(process.env.CARGO_TARGET_DIR+'/release', {recursive:true}); fs.writeFileSync(process.env.CARGO_TARGET_DIR+'/release/roonscape-renderer', ${JSON.stringify(renderer)}, {mode:0o755}); }\n`,
     Xvfb: "#!/bin/sh\necho 999\nexec sleep 1000\n",
@@ -77,7 +77,11 @@ async function fixture(t) {
     directory,
     source,
     bin,
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      MESA_SHADER_CACHE_DIR: path.join(directory, "inherited-shaders"),
+    },
   };
 }
 
@@ -326,6 +330,11 @@ test("cancellation preserves samples and cleans owned processes and sockets", as
     const process_ = JSON.parse(line);
     assert.throws(() => process.kill(process_.pid, 0), { code: "ESRCH" });
     await assert.rejects(readFile(process_.socket), { code: "ENOENT" });
+    assert.equal(
+      process_.shaderCache,
+      undefined,
+      "comparisons keep each run's shader cache private",
+    );
   }
 });
 
