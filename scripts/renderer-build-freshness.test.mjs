@@ -137,6 +137,8 @@ test("Cargo rebuilds exactly what restored times leave out of date", (t) => {
         env: {
           ...process.env,
           CARGO_TARGET_DIR: checkout.at("target"),
+          CARGO_BUILD_TARGET_DIR: checkout.at("target"),
+          CARGO_BUILD_BUILD_DIR: checkout.at("target"),
           CARGO_TERM_COLOR: "never",
           CARGO_INCREMENTAL: "0",
         },
