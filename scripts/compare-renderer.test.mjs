@@ -61,7 +61,7 @@ async function fixture(t) {
     "-qm",
     "test fixture",
   ]);
-  const renderer = `#!/usr/bin/env node\nimport net from 'node:net'; import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(path.join(directory, "processes.jsonl"))}, JSON.stringify({pid:process.pid,socket:process.env.ROONSCAPE_SOCKET})+'\\n');\nconst socket = net.createConnection(process.env.ROONSCAPE_SOCKET); socket.on('data', () => {}); socket.on('error', () => process.exit(1)); setInterval(() => {}, 1000);\n`;
+  const renderer = `#!/usr/bin/env node\nimport net from 'node:net'; import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(path.join(directory, "processes.jsonl"))}, JSON.stringify({pid:process.pid,socket:process.env.ROONSCAPE_SOCKET})+'\\n');\nconst socket = net.createConnection(process.env.ROONSCAPE_SOCKET); socket.on('data', (chunk) => fs.appendFileSync(${JSON.stringify(path.join(directory, "snapshots.jsonl"))}, chunk)); socket.on('error', () => process.exit(1)); setInterval(() => {}, 1000);\n`;
   const programs = {
     cargo: `#!/usr/bin/env node\nimport fs from 'node:fs';\nif(process.argv.includes('--version')) { console.log('cargo controlled'); } else { if(!process.argv.includes('--release')) process.exit(9); fs.mkdirSync(process.env.CARGO_TARGET_DIR+'/release', {recursive:true}); fs.writeFileSync(process.env.CARGO_TARGET_DIR+'/release/roonscape-renderer', ${JSON.stringify(renderer)}, {mode:0o755}); }\n`,
     Xvfb: "#!/bin/sh\necho 999\nexec sleep 1000\n",
@@ -296,6 +296,7 @@ test("prepared builds are digest checked and can be reused without compiling", a
 });
 
 test("cancellation preserves samples and cleans owned processes and sockets", async (t) => {
+  const { waitFor } = await import("./process-harness.mjs");
   const f = await fixture(t);
   const output = path.join(f.directory, "cancelled");
   const neighbor = spawn("sleep", ["60"]);
@@ -321,7 +322,22 @@ test("cancellation preserves samples and cleans owned processes and sockets", as
   child.stdout.on("data", (chunk) => {
     if (!interrupted && chunk.toString().includes("Repeat 1")) {
       interrupted = true;
-      setTimeout(() => child.kill("SIGTERM"), 1000);
+      // Startup time varies with load, so begin the wait with measurement: its
+      // first snapshot follows the startup and warmup snapshots.
+      void waitFor(
+        async () =>
+          assert.ok(
+            (
+              await readFile(path.join(f.directory, "snapshots.jsonl"), "utf8")
+            ).split("\n").length > 3,
+          ),
+        child,
+        "first measurement snapshot",
+        { timeoutMilliseconds: 30000 },
+      ).then(
+        () => setTimeout(() => child.kill("SIGTERM"), 1000),
+        () => child.kill("SIGTERM"),
+      );
     }
   });
   let stderr = "";
