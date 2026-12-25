@@ -178,11 +178,9 @@ export function createPrivateLyricFeedConnection(
       );
     },
     core_unpaired: (unpairedCore) => {
-      if (core === unpairedCore) {
-        socket?.transport.close();
-        socket = undefined;
-        disconnect();
-      }
+      // The SDK unpairs this sole connection only while closing it, and
+      // closing again from here would reenter its cleanup and crash.
+      if (core === unpairedCore) disconnect();
     },
   });
   observeRoonSdk(services.extension, bridgeCapture, "lyricFeed");

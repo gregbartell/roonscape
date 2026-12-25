@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { EventEmitter, once } from "node:events";
+import { once } from "node:events";
 import { readFile, readdir, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,40 +9,12 @@ import { BridgeCapture } from "../src/bridge-capture.js";
 import { startRoonBridge } from "../src/roon-bridge.js";
 import { createSupportedRoonServices } from "../src/roon-services.js";
 import { type PlaybackSnapshot, timedLyrics } from "../src/snapshot.js";
-import { withTaskDirectory } from "./support.js";
-
-interface PeerSocket extends EventEmitter {
-  send(data: Buffer): void;
-  terminate(): void;
-}
-interface PeerServer extends EventEmitter {
-  address(): { port: number };
-  clients: Set<PeerSocket>;
-  close(callback: () => void): void;
-}
-const { WebSocketServer } = createRequire(import.meta.url)("ws") as {
-  WebSocketServer: new (options: { host: string; port: number }) => PeerServer;
-};
-
-function message(
-  verb: string,
-  name: string,
-  id: string,
-  body?: unknown,
-): Buffer {
-  const data =
-    body === undefined
-      ? undefined
-      : Buffer.isBuffer(body)
-        ? body
-        : Buffer.from(JSON.stringify(body));
-  return Buffer.concat([
-    Buffer.from(
-      `MOO/1 ${verb} ${name}\nRequest-Id: ${id}\n${data ? `Content-Length: ${data.length}\nContent-Type: ${Buffer.isBuffer(body) ? "image/jpeg" : "application/json"}\n` : ""}\n`,
-    ),
-    data ?? Buffer.alloc(0),
-  ]);
-}
+import {
+  type PeerSocket,
+  WebSocketServer,
+  roonMessage,
+  withTaskDirectory,
+} from "./support.js";
 
 async function observeSyntheticRoonSession(
   directory?: string,
@@ -112,14 +83,14 @@ async function observeSyntheticRoonSession(
       traffic.push(text);
       if (first.endsWith("registry:1/info")) {
         socket.send(
-          message("COMPLETE", "Success", id, {
+          roonMessage("COMPLETE", "Success", id, {
             core_id: "core-1",
             display_name: "Synthetic server",
           }),
         );
       } else if (first.endsWith("registry:1/register")) {
         socket.send(
-          message("CONTINUE", "Registered", id, {
+          roonMessage("CONTINUE", "Registered", id, {
             core_id: "core-1",
             token: "synthetic-private-token",
             provided_services: [
@@ -129,32 +100,32 @@ async function observeSyntheticRoonSession(
           }),
         );
         socket.send(
-          message("REQUEST", "com.roonlabs.pairing:1/get_pairing", "800"),
+          roonMessage("REQUEST", "com.roonlabs.pairing:1/get_pairing", "800"),
         );
         socket.send(
-          message("REQUEST", "unknown.service:1/rejected", "801", {
+          roonMessage("REQUEST", "unknown.service:1/rejected", "801", {
             nested: { credentials: { password: "synthetic-password" } },
             image_key: "nonsecret-key",
           }),
         );
       } else if (first.endsWith("transport:2/subscribe_zones")) {
         socket.send(
-          message("CONTINUE", "Subscribed", id, {
+          roonMessage("CONTINUE", "Subscribed", id, {
             zones: [zone, { ...zone, zone_id: "ignored-zone", outputs: [] }],
           }),
         );
         socket.send(
-          message("CONTINUE", "Changed", id, { zones_changed: [zone] }),
+          roonMessage("CONTINUE", "Changed", id, { zones_changed: [zone] }),
         );
         socket.send(
-          message("CONTINUE", "Ignored", id, {
+          roonMessage("CONTINUE", "Ignored", id, {
             marker: "ignored-decoded-input",
             ...(pressure ? { oversized: "x".repeat(2 * 1024 * 1024) } : {}),
           }),
         );
         if (role === "com.roonlabs.display_zone")
           socket.send(
-            message("CONTINUE", "LyricsChanged", id, {
+            roonMessage("CONTINUE", "LyricsChanged", id, {
               zone_id: "stale-zone",
               marker: "stale-lyrics",
               lrc: "[00:01]Stale",
@@ -168,7 +139,7 @@ async function observeSyntheticRoonSession(
           return;
         }
         socket.send(
-          message(
+          roonMessage(
             "COMPLETE",
             "Success",
             id,
@@ -233,7 +204,7 @@ async function observeSyntheticRoonSession(
       const ordinary = peers.get("io.roonscape.bridge")!;
       const lyrics = peers.get("com.roonlabs.display_zone")!;
       lyrics.send(
-        message(
+        roonMessage(
           "CONTINUE",
           "LyricsChanged",
           subscriptions.get("com.roonlabs.display_zone")!,
@@ -254,7 +225,7 @@ async function observeSyntheticRoonSession(
       );
       await delay(20);
       ordinary.send(
-        message(
+        roonMessage(
           "CONTINUE",
           "Changed",
           subscriptions.get("io.roonscape.bridge")!,
@@ -264,7 +235,7 @@ async function observeSyntheticRoonSession(
         ),
       );
       lyrics.send(
-        message(
+        roonMessage(
           "CONTINUE",
           "LyricsChanged",
           subscriptions.get("com.roonlabs.display_zone")!,
@@ -277,7 +248,7 @@ async function observeSyntheticRoonSession(
       );
       await delay(20);
       images[0]!.socket.send(
-        message(
+        roonMessage(
           "COMPLETE",
           "Success",
           images[0]!.id,
@@ -301,7 +272,7 @@ async function observeSyntheticRoonSession(
       }
       for (const imageKey of ["image-2", "image-3"]) {
         ordinary.send(
-          message(
+          roonMessage(
             "CONTINUE",
             "Changed",
             subscriptions.get("io.roonscape.bridge")!,
@@ -319,7 +290,7 @@ async function observeSyntheticRoonSession(
       }
       assert.equal(images.length, 3);
       images[1]!.socket.send(
-        message(
+        roonMessage(
           "COMPLETE",
           "Success",
           images[1]!.id,
@@ -327,7 +298,7 @@ async function observeSyntheticRoonSession(
         ),
       );
       images[2]!.socket.send(
-        message(
+        roonMessage(
           "COMPLETE",
           "Success",
           images[2]!.id,
@@ -352,7 +323,7 @@ async function observeSyntheticRoonSession(
       const peer = peers.get("io.roonscape.bridge")!;
       peer.send(
         ending === "unknown"
-          ? message("COMPLETE", "LateRejected", "99999", {
+          ? roonMessage("COMPLETE", "LateRejected", "99999", {
               marker: "unknown-request-id",
               core_id: "unrelated-core",
             })

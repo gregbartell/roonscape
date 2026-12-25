@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { once } from "node:events";
+import test, { type TestContext } from "node:test";
 
 import {
   createPrivateLyricFeedConnection,
@@ -8,6 +9,7 @@ import {
   type PrivateRoonApiOptions,
   type PrivateZoneSubscriptionEvent,
 } from "../src/private-lyric-connection.js";
+import { type PeerSocket, WebSocketServer, roonMessage } from "./support.js";
 
 test("uses the authorized Roon Server, first-party identity, and inert display service", () => {
   let options: PrivateRoonApiOptions | undefined;
@@ -225,4 +227,72 @@ test("correlates lyrics with Now Playing from the same private zone subscription
       ]),
     },
   ]);
+});
+
+// The stubbed SDK cannot reenter its own cleanup, so these cases use the real one.
+async function connectToSyntheticRoonServer(
+  context: TestContext,
+  whenConnected: (socket: PeerSocket, subscriptionId: string) => void,
+): Promise<string[]> {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  context.after(() => server.close());
+  await once(server, "listening");
+  let subscription: { socket: PeerSocket; id: string } | undefined;
+  server.on("connection", (socket: PeerSocket) => {
+    socket.on("message", (data: Buffer) => {
+      const text = data.toString();
+      const id = /Request-Id: (\d+)/.exec(text)![1]!;
+      const reply = (verb: string, name: string, body: unknown): void =>
+        socket.send(roonMessage(verb, name, id, body));
+      const request = text.split("\n")[0]!;
+      if (request.endsWith("registry:1/info")) {
+        reply("COMPLETE", "Success", { core_id: "core-1" });
+      } else if (request.endsWith("registry:1/register")) {
+        reply("CONTINUE", "Registered", {
+          core_id: "core-1",
+          token: "synthetic-token",
+          provided_services: ["com.roonlabs.transport:2"],
+        });
+      } else if (request.endsWith("transport:2/subscribe_zones")) {
+        subscription = { socket, id };
+        reply("CONTINUE", "Subscribed", { zones: [] });
+      }
+    });
+  });
+  const events: string[] = [];
+  await new Promise<void>((resolve) => {
+    createPrivateLyricFeedConnection({
+      endpoint: { host: "127.0.0.1", port: server.address().port },
+      expectedCoreId: "core-1",
+      onEvent: () => undefined,
+      onZoneStopped: () => undefined,
+      onConnected: () => {
+        events.push("connected");
+        whenConnected(subscription!.socket, subscription!.id);
+      },
+      onDisconnect: () => {
+        events.push("disconnected");
+        resolve();
+      },
+    });
+  });
+  // Any further SDK close callbacks run before the next event-loop turn.
+  await new Promise((resolve) => setImmediate(resolve));
+  return events;
+}
+
+test("reports one disconnect when the Roon Server drops the connection", async (context) => {
+  const events = await connectToSyntheticRoonServer(context, (socket) =>
+    socket.terminate(),
+  );
+
+  assert.deepEqual(events, ["connected", "disconnected"]);
+});
+
+test("reports one disconnect when the Roon Server ends the zone subscription", async (context) => {
+  const events = await connectToSyntheticRoonServer(context, (socket, id) =>
+    socket.send(roonMessage("COMPLETE", "Unsubscribed", id, {})),
+  );
+
+  assert.deepEqual(events, ["connected", "disconnected"]);
 });
