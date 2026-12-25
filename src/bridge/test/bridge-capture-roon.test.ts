@@ -3,7 +3,6 @@ import { once } from "node:events";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 
 import { BridgeCapture } from "../src/bridge-capture.js";
 import { startRoonBridge } from "../src/roon-bridge.js";
@@ -12,9 +11,17 @@ import { type PlaybackSnapshot, timedLyrics } from "../src/snapshot.js";
 import {
   type PeerSocket,
   WebSocketServer,
+  captureWriterStarted,
+  captureWritten,
+  peerSettled,
   roonMessage,
+  waitUntil,
   withTaskDirectory,
 } from "./support.js";
+
+// Ends a session that hangs. Every wait inside a session names its own failure
+// sooner than this.
+const timeout = 60_000;
 
 async function observeSyntheticRoonSession(
   directory?: string,
@@ -27,6 +34,7 @@ async function observeSyntheticRoonSession(
     rotate = false,
     emptyLyrics = false,
     largeLyrics = false,
+    unwritable = false,
   }: {
     reconnect?: boolean;
     lyricsEnabled?: boolean;
@@ -36,6 +44,7 @@ async function observeSyntheticRoonSession(
     rotate?: boolean;
     emptyLyrics?: boolean;
     largeLyrics?: boolean;
+    unwritable?: boolean;
   } = {},
 ) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -50,6 +59,10 @@ async function observeSyntheticRoonSession(
           { directory, budgetBytes: provenance ? 1024 * 1024 : undefined },
           (line) => logs.push(line),
         );
+  // Shutdown gives the writer one second to flush. That limit must cover only
+  // the flush here, not a writer thread that has yet to start.
+  if (directory !== undefined && !unwritable)
+    await captureWriterStarted(directory);
   let connections = 0;
   const subscribed = new Set<string>();
   const subscriptions = new Map<string, string>();
@@ -188,18 +201,16 @@ async function observeSyntheticRoonSession(
     publish: (snapshot) => snapshots.push(structuredClone(snapshot)),
   });
   try {
-    for (
-      let attempt = 0;
-      attempt < 200 &&
-      (subscribed.size < (lyricsEnabled ? 2 : 1) ||
-        (provenance
-          ? images.length === 0
-          : !snapshots.some((snapshot) => snapshot.artwork !== null)));
-      attempt += 1
-    )
-      await delay(10);
-    assert.equal(subscribed.size, lyricsEnabled ? 2 : 1);
-    await delay(30);
+    const sessionSettled = async () => {
+      await waitUntil(
+        () =>
+          subscribed.size === (lyricsEnabled ? 2 : 1) &&
+          (provenance ? images.length > 0 : snapshots.at(-1)?.artwork != null),
+        "the session subscribed and requested or published artwork",
+      );
+      await Promise.all([...peers.values()].map(peerSettled));
+    };
+    await sessionSettled();
     if (provenance) {
       const ordinary = peers.get("io.roonscape.bridge")!;
       const lyrics = peers.get("com.roonlabs.display_zone")!;
@@ -223,7 +234,7 @@ async function observeSyntheticRoonSession(
           },
         ),
       );
-      await delay(20);
+      await peerSettled(lyrics);
       ordinary.send(
         roonMessage(
           "CONTINUE",
@@ -234,6 +245,7 @@ async function observeSyntheticRoonSession(
           },
         ),
       );
+      await peerSettled(ordinary);
       lyrics.send(
         roonMessage(
           "CONTINUE",
@@ -246,7 +258,7 @@ async function observeSyntheticRoonSession(
           },
         ),
       );
-      await delay(20);
+      await peerSettled(lyrics);
       images[0]!.socket.send(
         roonMessage(
           "COMPLETE",
@@ -255,19 +267,22 @@ async function observeSyntheticRoonSession(
           Buffer.from("synthetic-artwork-bytes"),
         ),
       );
-      await delay(30);
+      await peerSettled(ordinary);
       assert.equal(snapshots.at(-1)?.timing?.position?.seconds, 24);
       assert.equal(
         timedLyrics(snapshots.at(-1)?.lyrics)?.cues[0]?.text,
         emptyLyrics || largeLyrics ? undefined : "Accepted lyrics",
       );
       if (rotate && capture) {
-        for (let index = 0; index < 1200; index += 1) {
-          capture.record("inbound", {
-            marker: "rotation filler",
-            text: "x".repeat(1500),
-          });
-          await delay(1);
+        // Write twice the budget, in batches that the bounded queue accepts.
+        for (let batch = 0; batch < 60; batch += 1) {
+          let sequence = 0;
+          for (let index = 0; index < 20; index += 1)
+            sequence = capture.record("inbound", {
+              marker: "rotation filler",
+              text: "x".repeat(1500),
+            });
+          await captureWritten(directory!, sequence);
         }
       }
       for (const imageKey of ["image-2", "image-3"]) {
@@ -286,7 +301,7 @@ async function observeSyntheticRoonSession(
             },
           ),
         );
-        await delay(20);
+        await peerSettled(ordinary);
       }
       assert.equal(images.length, 3);
       images[1]!.socket.send(
@@ -305,19 +320,16 @@ async function observeSyntheticRoonSession(
           Buffer.from("accepted-artwork"),
         ),
       );
-      await delay(30);
+      await peerSettled(ordinary);
     }
     if (reconnect) {
+      const closing = [...peers.values()];
+      peers.clear();
+      subscribed.clear();
       sockets[0]!.transport.close();
-      await delay(10);
+      await Promise.all(closing.map(peerSettled));
       connectOrdinary();
-      for (
-        let attempt = 0;
-        attempt < 200 && connections < (lyricsEnabled ? 4 : 2);
-        attempt += 1
-      )
-        await delay(10);
-      await delay(50);
+      await sessionSettled();
     }
     if (ending) {
       const peer = peers.get("io.roonscape.bridge")!;
@@ -329,7 +341,7 @@ async function observeSyntheticRoonSession(
             })
           : Buffer.from("malformed-network-traffic"),
       );
-      await delay(30);
+      await peerSettled(peer);
     }
   } finally {
     await bridge.stop();
@@ -342,7 +354,7 @@ async function observeSyntheticRoonSession(
 
 test(
   "capture preserves Roon traffic and snapshots across both SDK connection paths",
-  { timeout: 10000 },
+  { timeout },
   async () => {
     await withTaskDirectory(async (directory) => {
       const disabled = await observeSyntheticRoonSession();
@@ -432,7 +444,9 @@ test(
       );
       const badDestination = path.join(directory, "synthetic-secret-path");
       await writeFile(badDestination, "not a directory");
-      const failing = await observeSyntheticRoonSession(badDestination);
+      const failing = await observeSyntheticRoonSession(badDestination, {
+        unwritable: true,
+      });
       assert.deepEqual(failing.traffic, disabled.traffic);
       assert.deepEqual(failing.snapshots, disabled.snapshots);
       assert.equal(failing.connections, 2);
@@ -444,7 +458,7 @@ test(
 
 test(
   "reconnects get distinct identities without enabling a disabled Lyric Feed",
-  { timeout: 10000 },
+  { timeout },
   async () => {
     await withTaskDirectory(async (directory) => {
       const disabled = await observeSyntheticRoonSession(undefined, {
@@ -509,7 +523,7 @@ test(
 for (const ending of ["unknown", "malformed"] as const) {
   test(
     `records decoded rejected responses but excludes malformed traffic: ${ending}`,
-    { timeout: 10000 },
+    { timeout },
     async () => {
       await withTaskDirectory(async (directory) => {
         const disabled = await observeSyntheticRoonSession(undefined, {
@@ -564,7 +578,7 @@ async function readRecords(directory: string) {
 
 test(
   "oversized recording omissions preserve traffic and Playback Snapshots",
-  { timeout: 10000 },
+  { timeout },
   async () => {
     await withTaskDirectory(async (directory) => {
       const disabled = await observeSyntheticRoonSession(undefined, {
@@ -585,7 +599,7 @@ test(
 
 test(
   "pending snapshots retain zone, lyric, seek and accepted artwork contributors",
-  { timeout: 10000 },
+  { timeout },
   async () => {
     await withTaskDirectory(async (directory) => {
       const disabled = await observeSyntheticRoonSession(undefined, {
@@ -649,6 +663,7 @@ test(
       await writeFile(destination, "unavailable");
       const failing = await observeSyntheticRoonSession(destination, {
         provenance: true,
+        unwritable: true,
       });
       assert.deepEqual(failing.traffic, disabled.traffic);
       assert.deepEqual(failing.snapshots, disabled.snapshots);
@@ -658,7 +673,7 @@ test(
 
 test(
   "rotation checkpoints preserve accumulated state and deleted contributing inputs",
-  { timeout: 10000 },
+  { timeout },
   async () => {
     await withTaskDirectory(async (directory) => {
       await observeSyntheticRoonSession(directory, {
@@ -726,7 +741,7 @@ test(
 
 test(
   "retained Lyric Feed state distinguishes an observed empty response",
-  { timeout: 10000 },
+  { timeout },
   async () => {
     await withTaskDirectory(async (directory) => {
       await observeSyntheticRoonSession(directory, {
@@ -761,7 +776,7 @@ test(
 
 test(
   "capture identifies local oversized-lyric recovery while artwork is pending",
-  { timeout: 10000 },
+  { timeout },
   async () => {
     await withTaskDirectory(async (directory) => {
       const disabled = await observeSyntheticRoonSession(undefined, {
