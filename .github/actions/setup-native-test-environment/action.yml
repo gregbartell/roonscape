@@ -29,7 +29,8 @@ runs:
           exit 0
         fi
         packages=$(node -p 'require("./scripts/development-host-packages.json").ubuntu.join("\n")' | sha256sum | awk '{print $1}')
-        echo "key=native-package-tree-${tree_version}-${ImageOS}-${ImageVersion}-$(uname -m)-${packages}" >> "$GITHUB_OUTPUT"
+        script=$(sha256sum scripts/native-package-tree.mjs | awk '{print $1}')
+        echo "key=native-package-tree-${tree_version}-${ImageOS}-${ImageVersion}-$(uname -m)-${packages}-${script}" >> "$GITHUB_OUTPUT"
     - name: Fetch native package tree
       id: cache
       if: ${{ steps.tree.outputs.key != '' }}
