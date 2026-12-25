@@ -15,6 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::time::Duration;
 
+use pixel_checks::{HarshStep, LowContrast, LuminanceTable, channel_step, max_identical_run};
 use qt_window::{
     Color, Graphic, GraphicGeometry, PigmentCurrentsFrame, Rect, Scene, Sprite, SpriteGeometry,
     SpriteKind, Texture, Uploader, Window, WindowEvents,
@@ -102,11 +103,7 @@ impl WindowEvents for GradientCheck<'_> {
                 ExpectedPixels::SavedReferenceWithin(value) => value,
                 _ => 0,
             };
-            if let Some(index) = actual
-                .iter()
-                .zip(expected)
-                .position(|(a, b)| a.abs_diff(*b) > tolerance)
-            {
+            if let Some(index) = pixel_checks::first_mismatch(&actual, expected, tolerance) {
                 panic!(
                     "GPU compositing mismatch at ({}, {}), channel {}: actual {}, expected {}",
                     index / 4 % case.viewport.width_px as usize,
@@ -1434,8 +1431,6 @@ fn check_currents_motion_and_polarity(captures: &Captures) {
     let pixels = |name| captured_pixels(captures, name);
     let (start, next, later) = (pixels("start"), pixels("next"), pixels("later"));
     assert_eq!(captures["start"], captures["repeat"]);
-    let channel_step =
-        |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
     let changed = start
         .iter()
         .zip(later)
@@ -1627,32 +1622,18 @@ fn check_currents_blends(captures: &Captures, bright_palette: PresentationPalett
     }
 }
 
-fn max_identical_run(pixels: &[[u8; 4]], width: usize, height: usize) -> (usize, usize) {
-    let mut max_h = 1usize;
-    for row in pixels.chunks_exact(width) {
-        let mut run = 1usize;
-        for pair in row.windows(2) {
-            if pair[0] == pair[1] {
-                run += 1;
-                max_h = max_h.max(run);
-            } else {
-                run = 1;
-            }
-        }
+fn luminance_table() -> LuminanceTable {
+    let luminance = |[red, green, blue]: [u8; 3]| Rgb { red, green, blue }.relative_luminance();
+    let table = LuminanceTable::new(luminance);
+    for value in 0..=u8::MAX {
+        let (green, blue) = (value.wrapping_mul(7), 255 - value);
+        assert_eq!(
+            table.get([value, green, blue, 255]),
+            luminance([value, green, blue]),
+            "Relative luminance must be additive across channels"
+        );
     }
-    let mut max_v = 1usize;
-    for x in 0..width {
-        let mut run = 1usize;
-        for y in 1..height {
-            if pixels[y * width + x] == pixels[(y - 1) * width + x] {
-                run += 1;
-                max_v = max_v.max(run);
-            } else {
-                run = 1;
-            }
-        }
-    }
-    (max_h, max_v)
+    table
 }
 
 fn check_upscaled_rail_contrast(
@@ -1661,11 +1642,11 @@ fn check_upscaled_rail_contrast(
     left: &[[u8; 4]],
     right: &[[u8; 4]],
     palette: PresentationPalette,
+    luminance: &LuminanceTable,
 ) {
     let width = viewport.width_px as usize;
     let primary_luminance = palette.primary_text.relative_luminance();
     let secondary_luminance = palette.secondary_text.relative_luminance();
-    let contrast = |a: f64, b: f64| (a.max(b) + 0.05) / (a.min(b) + 0.05);
     for (flip, frame) in [
         (LayoutFlip::ArtworkLeft, left),
         (LayoutFlip::ArtworkRight, right),
@@ -1673,22 +1654,19 @@ fn check_upscaled_rail_contrast(
         let (_, lyrics) = currents_layouts_at(viewport, flip);
         let start = lyrics.information.left_viewport_x_px as usize;
         let end = start + lyrics.lyric_width_px as usize;
-        let mut min_primary = f64::INFINITY;
-        let mut min_secondary = f64::INFINITY;
-        for (y, row) in frame.chunks_exact(width).enumerate() {
-            for (dx, &p) in row[start..end].iter().enumerate() {
-                let luminance = pixel_rgb(p).relative_luminance();
-                let primary = contrast(luminance, primary_luminance);
-                let secondary = contrast(luminance, secondary_luminance);
-                min_primary = min_primary.min(primary);
-                min_secondary = min_secondary.min(secondary);
-                assert!(
-                    primary >= 7.0 && secondary >= 3.5,
-                    "{name} ({flip:?}): rail contrast at ({}, {y}) primary={primary:.2} secondary={secondary:.2}",
-                    start + dx
-                );
-            }
-        }
+        let [min_primary, min_secondary] = luminance
+            .check_contrast(
+                frame,
+                width,
+                start..end,
+                [primary_luminance, secondary_luminance],
+                [7.0, 3.5],
+            )
+            .unwrap_or_else(|LowContrast { at: (x, y), contrasts: [primary, secondary] }| {
+                panic!(
+                    "{name} ({flip:?}): rail contrast at ({x}, {y}) primary={primary:.2} secondary={secondary:.2}"
+                )
+            });
         println!(
             "{name} ({flip:?}): rail contrast primary >= {min_primary:.2}:1, secondary >= {min_secondary:.2}:1"
         );
@@ -1706,9 +1684,7 @@ fn check_upscaled_pigment_currents(
     ]: [PresentationPalette; 5],
 ) {
     let pixels = |name| captured_pixels(captures, name);
-    let channel_step =
-        |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-    let luminance = |p: [u8; 4]| pixel_rgb(p).relative_luminance();
+    let luminance = luminance_table();
 
     let check_viewport_invariants = |viewport: Viewport,
                                      frames: [(&'static str, &'static str, PresentationPalette);
@@ -1719,13 +1695,7 @@ fn check_upscaled_pigment_currents(
         let oled = pixels(frames[0].0);
 
         // darkPaletteOnly OLED luminance bounds (< 0.042 everywhere, > 0.015 visible).
-        let mut max_lum = 0.0_f64;
-        let mut min_lum = 1.0_f64;
-        for &p in oled {
-            let l = luminance(p);
-            max_lum = max_lum.max(l);
-            min_lum = min_lum.min(l);
-        }
+        let (min_lum, max_lum) = luminance.range(oled);
         assert!(
             max_lum < 0.042,
             "{label}: OLED darkPaletteOnly luminance {max_lum:.6} exceeded 0.042"
@@ -1747,44 +1717,26 @@ fn check_upscaled_pigment_currents(
         for (left_name, right_name, palette) in frames {
             let left = pixels(left_name);
             let right = pixels(right_name);
-            for (y, (l_row, r_row)) in left
-                .chunks_exact(width)
-                .zip(right.chunks_exact(width))
-                .enumerate()
-            {
-                assert!(
-                    l_row.iter().eq(r_row.iter().rev()),
+            if let Some(y) = pixel_checks::first_unmirrored_row(left, right, width) {
+                panic!(
                     "{label} {left_name}: ArtworkRight must mirror ArtworkLeft bit-exactly on row {y}"
                 );
             }
 
             // Exact mirroring also verifies neighbor smoothness for ArtworkRight.
-            let frame = left;
-            let mut max_frame_step = 0u8;
-            for y in 0..height {
-                for x in 0..width {
-                    let i = y * width + x;
-                    if x + 1 < width {
-                        let step = channel_step(&frame[i], &frame[i + 1]);
-                        max_frame_step = max_frame_step.max(step);
-                        assert!(
-                            step <= 5,
-                            "{label} {left_name}: horizontal step {step} > 5 at ({x}, {y})"
-                        );
-                    }
-                    if y + 1 < height {
-                        let step = channel_step(&frame[i], &frame[i + width]);
-                        max_frame_step = max_frame_step.max(step);
-                        assert!(
-                            step <= 5,
-                            "{label} {left_name}: vertical step {step} > 5 at ({x}, {y})"
-                        );
-                    }
-                }
-            }
+            let max_frame_step = pixel_checks::check_neighbor_steps(left, width, height, 5)
+                .unwrap_or_else(
+                    |HarshStep {
+                         direction,
+                         step,
+                         at: (x, y),
+                     }| {
+                        panic!("{label} {left_name}: {direction} step {step} > 5 at ({x}, {y})")
+                    },
+                );
             max_neighbor_step = max_neighbor_step.max(max_frame_step);
             println!("{label} {left_name}: max_neighbor_step={max_frame_step}LSB");
-            check_upscaled_rail_contrast(viewport, left_name, left, right, palette);
+            check_upscaled_rail_contrast(viewport, left_name, left, right, palette, &luminance);
         }
 
         println!(
@@ -1810,7 +1762,7 @@ fn check_upscaled_pigment_currents(
     let odd_w = UPSCALED_ODD_VIEWPORT.width_px as usize;
     let odd_h = UPSCALED_ODD_VIEWPORT.height_px as usize;
     let mono = pixels("up1291 mono dark");
-    let mono_max_lum = mono.iter().map(|&p| luminance(p)).fold(0.0_f64, f64::max);
+    let (_, mono_max_lum) = luminance.range(mono);
     let (mono_h, mono_v) = max_identical_run(mono, odd_w, odd_h);
     assert!(
         mono_max_lum < 0.042,
@@ -1863,7 +1815,7 @@ fn check_upscaled_pigment_currents(
     let lit = later
         .iter()
         .zip(bright_settled)
-        .filter(|(live, rest)| luminance(**live) > luminance(**rest) + 0.004)
+        .filter(|(live, rest)| luminance.get(**live) > luminance.get(**rest) + 0.004)
         .count();
     assert!(
         lit > later.len() / 20,
