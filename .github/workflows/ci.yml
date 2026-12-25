@@ -82,6 +82,18 @@ jobs:
       - name: Restore Renderer source times
         if: ${{ !inputs.two_worktrees }}
         run: node scripts/renderer-build-freshness.mjs restore
+      - name: Locate compiled shaders for this CPU
+        id: shaders
+        if: ${{ !inputs.two_worktrees }}
+        run: echo "directory=$(node scripts/shader-cache.mjs)" >> "$GITHUB_OUTPUT"
+      - name: Cache compiled shaders
+        if: ${{ !inputs.two_worktrees }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.shaders.outputs.directory }}
+          key: ${{ steps.shaders.outputs.directory }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('src/renderer/**') }}
+          restore-keys: |
+            ${{ steps.shaders.outputs.directory }}-${{ steps.native.outputs.fingerprint }}-
       - name: Prepare worktree
         if: ${{ !inputs.two_worktrees }}
         run: npm run dev:prepare

@@ -12,6 +12,16 @@ temporary Configuration, private home/XDG directories, an Xvfb display,
 a D-Bus session bus, and monitored child processes. Inherited desktop and fixture
 overrides are cleared before the isolated environment is configured.
 
+Verification shares one thing between native sessions: Mesa's compiled llvmpipe
+shaders. [`shader-cache.mjs`](../../scripts/shader-cache.mjs) places them under
+this worktree's `target/mesa-shader-cache`, in a directory per CPU model and
+feature set. Mesa's own key omits the CPU model although it compiles for that
+exact model, so a cache restored on a different machine could otherwise supply
+unsupported instructions. Mesa publishes entries atomically and recompiles
+entries that fail their checksum, so concurrent or killed sessions can share the
+directory. It is safe to delete. Renderer resource comparisons do not inherit
+it: each measured run starts with its own empty shader cache.
+
 Xvfb allocates and locks its display atomically, then reports readiness through
 `-displayfd`. Concurrent runs never claim a display based on an observed socket.
 [`process-harness.mjs`](../../scripts/process-harness.mjs) starts Xvfb with
