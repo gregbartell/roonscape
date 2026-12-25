@@ -19,7 +19,14 @@ import {
 import { discoverTrackedOutputs } from "../src/tracked-output-discovery.js";
 
 const roonServiceId = "00720724-5143-4a9b-abac-0e50cba674bb";
-const loopbackRoonServerHost = requiredRoonServerHost("127.0.0.1");
+// Roon discovery has a fixed port, so concurrent test runs on one host each need
+// their own loopback address. Linux assigns the whole 127.0.0.0/8 block.
+const loopbackAddress = [250 * 250, 250, 1].reduce(
+  (address, divisor) =>
+    `${address}.${(Math.floor(process.pid / divisor) % 250) + 1}`,
+  "127",
+);
+const loopbackRoonServerHost = requiredRoonServerHost(loopbackAddress);
 const unavailableRoonServerHost = requiredRoonServerHost(
   "temporarily-unavailable.invalid",
 );
@@ -64,7 +71,10 @@ test("a directed SOOD reply connects through the Roon JavaScript interface", asy
     connection.stop();
     connection.stop();
 
-    assert.deepEqual(connectedEndpoint, { host: "127.0.0.1", port: 9330 });
+    assert.deepEqual(connectedEndpoint, {
+      host: loopbackAddress,
+      port: 9330,
+    });
     assert.equal(closedConnections, 1);
   });
 });
@@ -392,7 +402,7 @@ async function withLoopbackResponder(
   run: (responder: Socket) => Promise<void>,
 ): Promise<void> {
   const responder = createSocket("udp4");
-  await bind(responder, 9003, "127.0.0.1");
+  await bind(responder, 9003, loopbackAddress);
   try {
     await run(responder);
   } finally {
