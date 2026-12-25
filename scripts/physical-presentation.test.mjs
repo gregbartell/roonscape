@@ -250,6 +250,7 @@ test("collector integrity with independent completions and stalled consumers", a
         () => assert.match(child.capturedStandardError, /ready/),
         child,
         "collector fixture",
+        { timeoutMilliseconds: 30_000 },
       );
       const control = await open(fifo, "w");
       t.after(() => control.close());
@@ -259,6 +260,7 @@ test("collector integrity with independent completions and stalled consumers", a
           () => assert.match(output, /subscribed/),
           child,
           "completion subscription",
+          { timeoutMilliseconds: 30_000 },
         );
         await control.write("S");
       } else await control.write("B");
@@ -272,6 +274,7 @@ test("collector integrity with independent completions and stalled consumers", a
           ),
         child,
         "nonblocking frame submission",
+        { timeoutMilliseconds: 30_000 },
       );
       child.stdout.resume();
       if (!blocked)
@@ -280,6 +283,7 @@ test("collector integrity with independent completions and stalled consumers", a
             assert.match(output, /"event":"completion"[^\n]*"serial":2[,}]/),
           child,
           "independent completion",
+          { timeoutMilliseconds: 30_000 },
         );
       await control.write("F");
       const [code] = await waitForProcessExit(child);

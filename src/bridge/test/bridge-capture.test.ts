@@ -12,11 +12,28 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { BridgeCapture } from "../src/bridge-capture.js";
-import { withTaskDirectory } from "./support.js";
+import {
+  captureWriterStarted,
+  captureWritten,
+  waitUntil,
+  withTaskDirectory,
+} from "./support.js";
+
+/**
+ * Opens a capture whose writer is running. Shutdown gives the writer one second
+ * to flush, and starting a thread on a busy host can take longer than that.
+ */
+async function startCapture(
+  ...[options, report]: ConstructorParameters<typeof BridgeCapture>
+): Promise<BridgeCapture> {
+  const capture = new BridgeCapture(options, report);
+  await captureWriterStarted(options.directory);
+  return capture;
+}
 
 test("retains ordered private JSONL with nested credentials redacted", async () => {
   await withTaskDirectory(async (directory) => {
-    const capture = new BridgeCapture({ directory });
+    const capture = await startCapture({ directory });
     capture.record("inbound", {
       connectionId: "ordinary-1",
       body: {
@@ -66,7 +83,7 @@ test("retention includes previous launches and never removes unrelated files", a
   await withTaskDirectory(async (directory) => {
     await writeFile(path.join(directory, "operator-notes.jsonl"), "keep me");
     for (let launch = 0; launch < 3; launch += 1) {
-      const capture = new BridgeCapture({ directory, budgetBytes: 8192 });
+      const capture = await startCapture({ directory, budgetBytes: 8192 });
       for (let index = 0; index < 20; index += 1) {
         capture.record("inbound", { index, text: "x".repeat(200) });
       }
@@ -95,7 +112,7 @@ test("retention includes previous launches and never removes unrelated files", a
 
 test("serialization omissions and pressure produce bounded, readable gaps", async () => {
   await withTaskDirectory(async (directory) => {
-    const capture = new BridgeCapture({ directory });
+    const capture = await startCapture({ directory });
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
     assert.doesNotThrow(() => capture.record("inbound", cyclic));
@@ -127,7 +144,7 @@ test("a recovered destination records a write gap and resumes without leaking er
     const destination = path.join(directory, "capture");
     const moved = path.join(directory, "moved");
     const logs: string[] = [];
-    const capture = new BridgeCapture(
+    const capture = await startCapture(
       { directory: destination, budgetBytes: 32768 },
       (line) => logs.push(line),
     );
@@ -137,15 +154,8 @@ test("a recovered destination records a write gap and resumes without leaking er
     };
     capture.setCheckpointProvider(() => ({ roonState: observed }));
     try {
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        if (
-          (await readdir(destination).catch(() => [])).some((name) =>
-            name.endsWith(".jsonl"),
-          )
-        )
-          break;
-        await delay(10);
-      }
+      // The constructor records the session first.
+      await captureWritten(destination, 1);
       await rename(destination, moved);
       await writeFile(destination, "synthetic-secret");
       for (let index = 0; index < 80; index += 1)
@@ -155,11 +165,19 @@ test("a recovered destination records a write gap and resumes without leaking er
         snapshot: { revision: 8 },
         contributors: {},
       });
-      await delay(100);
+      await waitUntil(() => logs.length > 0, "the write failure was reported");
+      // The writer handles records in order and retries after a pause, so a
+      // second report means that it has refused everything recorded above.
+      await waitUntil(() => {
+        capture.record("inbound", { marker: "still failing" });
+        return logs.length > 1;
+      }, "the writer retried the unavailable destination");
       await unlink(destination);
       await rename(moved, destination);
-      await delay(1100);
-      capture.record("inbound", { marker: "after-recovery" });
+      await waitUntil(async () => {
+        capture.record("inbound", { marker: "after-recovery" });
+        return (await readCaptureText(destination)).includes("write failure");
+      }, "the recovered destination recorded its gap");
       capture.record("inbound", { marker: "resumed" });
     } finally {
       await capture.close();
@@ -188,7 +206,7 @@ test("a recovered destination records a write gap and resumes without leaking er
 
 test("redacts credential-bearing fields and URLs while preserving non-artwork binary content", async () => {
   await withTaskDirectory(async (directory) => {
-    const capture = new BridgeCapture({ directory });
+    const capture = await startCapture({ directory });
     capture.record("inbound", {
       headers: {
         "X-API-Key": "synthetic-api-key",
@@ -249,7 +267,7 @@ test("capture failure and a throwing diagnostic logger keep shutdown bounded", a
 
 test("every rotated file begins with retained state and source context", async () => {
   await withTaskDirectory(async (directory) => {
-    const capture = new BridgeCapture({ directory, budgetBytes: 32768 });
+    const capture = await startCapture({ directory, budgetBytes: 32768 });
     capture.record("snapshot", { snapshot: { revision: 1 }, contributors: {} });
     for (let index = 0; index < 100; index += 1) {
       capture.record("inbound", { index, text: "x".repeat(200) });
