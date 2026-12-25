@@ -1119,8 +1119,10 @@ else {const child=spawnSync(${JSON.stringify(compilerPath.trim())},process.argv.
       `worktree:${f.source}`,
       "--profile",
       "smoke",
+      // The first native frame can take over a second on a busy host. Leave time
+      // for it: the recorder draws nothing once measurement and drain end.
       "--measurement-seconds",
-      "1",
+      "3",
       "--workloads",
       "fresh-content",
       "--output",
