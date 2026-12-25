@@ -55,7 +55,9 @@ fn main() {
     for path in jpeg.include_paths {
         build.include(path);
     }
-    build.compile("roonscape_window");
+    if !running_under_clippy() {
+        build.compile("roonscape_window");
+    }
     for name in [
         "roonscape_frame_serial",
         "roonscape_frame_time_micros",
@@ -65,4 +67,14 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,--export-dynamic-symbol={name}");
     }
     println!("cargo:rerun-if-changed=native");
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+}
+
+/// Clippy lints Rust without linking, so the C++ library would go unused.
+/// `cargo clippy` sets the workspace wrapper to `clippy-driver`, and Cargo passes
+/// it to build scripts. Anything else, including no wrapper, must compile.
+fn running_under_clippy() -> bool {
+    std::env::var_os("RUSTC_WORKSPACE_WRAPPER").is_some_and(|wrapper| {
+        std::path::Path::new(&wrapper).file_stem() == Some("clippy-driver".as_ref())
+    })
 }
