@@ -81,6 +81,24 @@ async function fixture(t) {
   };
 }
 
+// Stand in for compilation with the native executable that verification already
+// built. Cleaning has a short time limit, so it must not produce a binary.
+// Omitting debug information keeps the repeated copies and digests small.
+async function installNativeRendererCargo(f) {
+  await writeFile(
+    path.join(f.bin, "cargo"),
+    `#!/usr/bin/env node
+import fs from 'node:fs'; import {execFileSync} from 'node:child_process';
+if(process.argv.includes('--version')) console.log('controlled native integration build');
+else if(process.argv[2]!=='clean') {
+  const release=process.env.CARGO_TARGET_DIR+'/release';
+  fs.mkdirSync(release,{recursive:true});
+  execFileSync('strip',['--strip-debug','-o',release+'/roonscape-renderer',${JSON.stringify(path.join(root, "target/debug/roonscape-renderer"))}],{stdio:'inherit'});
+}
+`,
+  );
+}
+
 test("compare-renderer prints usage and build source hint on --help", async () => {
   const { stdout } = await execute(process.execPath, [
     path.join(root, "scripts/compare-renderer.mjs"),
@@ -333,10 +351,7 @@ test("real Renderer consumes synthetic workloads while resources reach reports",
   const f = await fixture(t);
   // Control only compilation in this small integration exercise: normal verification
   // already built this native executable. Full comparisons independently build release.
-  await writeFile(
-    path.join(f.bin, "cargo"),
-    `#!/usr/bin/env node\nimport fs from 'node:fs'; if(process.argv.includes('--version')) console.log('controlled integration build'); else { fs.mkdirSync(process.env.CARGO_TARGET_DIR+'/release',{recursive:true}); fs.copyFileSync(${JSON.stringify(path.join(root, "target/debug/roonscape-renderer"))},process.env.CARGO_TARGET_DIR+'/release/roonscape-renderer'); }\n`,
-  );
+  await installNativeRendererCargo(f);
   for (const name of ["Xvfb", "xwininfo", "python3"])
     await rm(path.join(f.bin, name));
   await mkdir(path.join(f.source, "src/renderer/src"), { recursive: true });
@@ -1053,10 +1068,7 @@ test("real native diagnostic recorder connects content and scene evidence withou
     path.join(root, "src/renderer/src/content_evidence.rs"),
     path.join(f.source, "src/renderer/src/content_evidence.rs"),
   );
-  await writeFile(
-    path.join(f.bin, "cargo"),
-    `#!/usr/bin/env node\nimport fs from 'node:fs'; if(process.argv.includes('--version')) console.log('controlled native integration build'); else {fs.mkdirSync(process.env.CARGO_TARGET_DIR+'/release',{recursive:true});fs.copyFileSync(${JSON.stringify(path.join(root, "target/debug/roonscape-renderer"))},process.env.CARGO_TARGET_DIR+'/release/roonscape-renderer');}\n`,
-  );
+  await installNativeRendererCargo(f);
   for (const name of ["Xvfb", "xwininfo", "python3"])
     await rm(path.join(f.bin, name));
   const { stdout: compilerPath } = await execute("sh", [
