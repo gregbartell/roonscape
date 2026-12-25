@@ -1,18 +1,10 @@
-//! Whole-frame scans for the Renderer's native graphics test.
-//!
-//! These loops visit every pixel of 4K captures. The workspace optimizes only
-//! this crate in development and test builds, so the Renderer keeps its fast
-//! compilation. Callers own the thresholds and the failure messages.
-
 use std::ops::Range;
 
 pub type Pixel = [u8; 4];
 
-/// Relative luminance as a sum of exact per-channel contributions.
 pub struct LuminanceTable([[f64; 256]; 3]);
 
 impl LuminanceTable {
-    /// `luminance` must be additive across red, green, and blue.
     pub fn new(luminance: impl Fn([u8; 3]) -> f64) -> Self {
         Self(std::array::from_fn(|channel| {
             std::array::from_fn(|value| {
@@ -27,7 +19,6 @@ impl LuminanceTable {
         self.0[0][usize::from(red)] + self.0[1][usize::from(green)] + self.0[2][usize::from(blue)]
     }
 
-    /// Lowest and highest relative luminance in a frame.
     pub fn range(&self, frame: &[Pixel]) -> (f64, f64) {
         frame.iter().fold((1.0, 0.0), |(min, max), &pixel| {
             let luminance = self.get(pixel);
@@ -35,8 +26,6 @@ impl LuminanceTable {
         })
     }
 
-    /// Lowest contrast against each ink within `columns`, or the first pixel
-    /// below either minimum.
     pub fn check_contrast(
         &self,
         frame: &[Pixel],
@@ -68,7 +57,6 @@ pub struct LowContrast {
     pub contrasts: [f64; 2],
 }
 
-/// Index of the first byte that differs by more than `tolerance`.
 pub fn first_mismatch(actual: &[u8], expected: &[u8], tolerance: u8) -> Option<usize> {
     actual
         .iter()
@@ -76,7 +64,6 @@ pub fn first_mismatch(actual: &[u8], expected: &[u8], tolerance: u8) -> Option<u
         .position(|(a, b)| a.abs_diff(*b) > tolerance)
 }
 
-/// First row where `right` is not the exact mirror image of `left`.
 pub fn first_unmirrored_row(left: &[Pixel], right: &[Pixel], width: usize) -> Option<usize> {
     left.chunks_exact(width)
         .zip(right.chunks_exact(width))
@@ -90,7 +77,6 @@ pub struct HarshStep {
     pub at: (usize, usize),
 }
 
-/// Largest channel step between adjacent pixels, or the first above `limit`.
 pub fn check_neighbor_steps(
     frame: &[Pixel],
     width: usize,
@@ -122,12 +108,10 @@ pub fn check_neighbor_steps(
     Ok(largest)
 }
 
-/// Largest difference in any channel.
 pub fn channel_step(a: &Pixel, b: &Pixel) -> u8 {
     a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
 }
 
-/// Longest horizontal and vertical runs of identical pixels.
 pub fn max_identical_run(pixels: &[Pixel], width: usize, height: usize) -> (usize, usize) {
     let mut max_h = 1usize;
     for row in pixels.chunks_exact(width) {
@@ -228,7 +212,6 @@ mod tests {
             |columns, minimums| table.check_contrast(&frame, WIDTH, columns, [1.0, 0.5], minimums);
         assert!(check(0..3, [2.0, 1.0]).is_ok());
         assert!(check(0..5, [2.0, 1.0]).is_ok());
-        // Gray pixels contrast about 2.4 and 1.2 with the inks.
         for minimums in [[3.0, 1.0], [2.0, 2.0]] {
             let low = check(1..5, minimums).unwrap_err();
             assert_eq!(low.at, (1, 0));

@@ -82,8 +82,6 @@ function repositoryPath(relativePath: string): string {
   return path.resolve(repositoryRoot, relativePath);
 }
 
-// Cache the pending load, not its result, so concurrent callers share one
-// compilation. A failed load is forgotten so a later call can retry it.
 function validator(): Promise<ValidateFunction<PlaybackSnapshot>> {
   snapshotValidator ??= compileSnapshotSchema().catch((error: unknown) => {
     snapshotValidator = undefined;

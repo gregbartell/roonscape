@@ -6,9 +6,6 @@ import { fileURLToPath } from "node:url";
 const cpuIdentity =
   /^(vendor_id|cpu family|model|model name|stepping|flags|CPU implementer|CPU architecture|CPU variant|CPU part|CPU revision|Features)\s*:/;
 
-// Mesa keys llvmpipe entries by its build, CPU family, and selected features,
-// but compiles them for LLVM's exact host CPU. Separate directories keep a
-// cache carried between machines from supplying unsupported instructions.
 export function shaderCacheDirectory(
   root,
   cpuInformation = readFileSync("/proc/cpuinfo", "utf8"),
@@ -23,6 +20,5 @@ export function shaderCacheDirectory(
   return path.join(root, "target/mesa-shader-cache", key.slice(0, 16));
 }
 
-// CI caches the directory by its worktree-relative path.
 if (process.argv[1] === fileURLToPath(import.meta.url))
   console.log(shaderCacheDirectory(""));

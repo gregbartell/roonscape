@@ -19,8 +19,6 @@ import {
 import { discoverTrackedOutputs } from "../src/tracked-output-discovery.js";
 
 const roonServiceId = "00720724-5143-4a9b-abac-0e50cba674bb";
-// Roon discovery has a fixed port, so concurrent test runs on one host each need
-// their own loopback address. Linux assigns the whole 127.0.0.0/8 block.
 const loopbackAddress = [250 * 250, 250, 1].reduce(
   (address, divisor) =>
     `${address}.${(Math.floor(process.pid / divisor) % 250) + 1}`,

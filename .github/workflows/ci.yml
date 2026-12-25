@@ -101,7 +101,6 @@ jobs:
         if: ${{ !inputs.two_worktrees }}
         run: npm run verify -- --design
       - name: Record Renderer source times
-        # An exact cache hit is not saved again.
         if: ${{ !inputs.two_worktrees && steps.cargo.outputs.cache-hit != 'true' }}
         run: node scripts/renderer-build-freshness.mjs record
       - name: Create acceptance worktrees

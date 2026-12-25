@@ -41,7 +41,6 @@ export async function runVerification({
     CARGO_BUILD_TARGET_DIR: path.join(root, "target"),
     CARGO_BUILD_BUILD_DIR: path.join(root, "target"),
     RUSTUP_AUTO_INSTALL: "0",
-    // Compiled shaders are the only state native sessions share.
     MESA_SHADER_CACHE_DIR: shaderCacheDirectory(root),
   };
   try {

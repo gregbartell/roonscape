@@ -68,7 +68,6 @@ if (!fs.existsSync(marker)) {
   };
 }
 
-// Every review writes to its own directory and starts its own native session.
 describe("screenshot review", { concurrency: 4 }, () => {
   test("review lists maintained focused, complete, and CI fallback coverage", async () => {
     const { stdout } = await execute(process.execPath, [cli, "--list"]);

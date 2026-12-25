@@ -138,9 +138,6 @@ test("a settled Disconnected presentation wakes for foreground pixel-shift ticks
         "the Renderer evidence control connection",
         { timeoutMilliseconds: 15_000 },
       );
-      // Cold graphics initialization can hold the first frame through a whole
-      // glide, so judge the first two glides that start after it. They end when
-      // the accent rests two pixels from where it first settles.
       const shifted = await waitFor(
         async () => {
           const paints = accentPaints(await readFile(evidence, "utf8"));
@@ -397,7 +394,6 @@ async function startControlServer(controlPath) {
   };
 }
 
-// Horizontal positions of the Status Screen accent in complete evidence lines.
 function accentPaints(evidence) {
   return evidence
     .split("\n")

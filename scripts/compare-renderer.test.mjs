@@ -130,7 +130,6 @@ test("zero baselines have no relative delta and increases remain advisory", asyn
 test("late publications invalidate evidence", async (t) => {
   const f = await fixture(t);
   const stall = path.join(f.directory, "stall.mjs");
-  // Each delivery blocks the driver past the next publication, due in 100 ms.
   await writeFile(
     stall,
     `import { Socket } from "node:net";
@@ -228,8 +227,6 @@ test("cancellation preserves samples and cleans owned processes and sockets", as
   child.stdout.on("data", (chunk) => {
     if (!interrupted && chunk.toString().includes("Repeat 1")) {
       interrupted = true;
-      // Startup time varies with load, so begin the wait with measurement: its
-      // first snapshot follows the startup and warmup snapshots.
       void waitFor(
         async () =>
           assert.ok(

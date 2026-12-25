@@ -714,8 +714,6 @@ test("active track metadata requires a lyric observation state", async () => {
   );
 });
 
-// The compiled schema is cached per module instance, so these tests need one
-// that no earlier test has warmed.
 async function importUncachedSnapshotModule(
   instance: string,
 ): Promise<typeof import("../src/snapshot.js")> {

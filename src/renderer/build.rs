@@ -70,9 +70,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
 }
 
-/// Clippy lints Rust without linking, so the C++ library would go unused.
-/// `cargo clippy` sets the workspace wrapper to `clippy-driver`, and Cargo passes
-/// it to build scripts. Anything else, including no wrapper, must compile.
 fn running_under_clippy() -> bool {
     std::env::var_os("RUSTC_WORKSPACE_WRAPPER").is_some_and(|wrapper| {
         std::path::Path::new(&wrapper).file_stem() == Some("clippy-driver".as_ref())

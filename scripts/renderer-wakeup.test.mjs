@@ -12,8 +12,6 @@ import { waitFor } from "./process-harness.mjs";
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const rendererPath = path.join(repository, "target/debug/roonscape-renderer");
 const progressSpriteKind = 4;
-// The first paint of a presentation compiles its shaders, so its duration
-// depends on competing load. No test here measures it.
 const firstPaintMilliseconds = 60_000;
 const identityFields = new Set([
   "outputLabel",
@@ -31,8 +29,6 @@ async function fixture(name, revision) {
   return { ...JSON.parse(source), revision };
 }
 
-// A new name restarts the identity row's ten-second hold. Without that, a slow
-// earlier phase lets the row fade during a later quiet window.
 function renamedTrackedZone(snapshot) {
   return { ...snapshot.trackedZone, name: "Living Room + Kitchen" };
 }
@@ -131,8 +127,6 @@ async function withRenderer(initial, reduced, check, inactivityGrace) {
     const configuration = JSON.parse(
       await readFile(session.configurationPath, "utf8"),
     );
-    // The default 20-second Pixel Shift would glide into a quiet window when
-    // startup is slow.
     configuration.oledProtection.pixelShiftCadenceSeconds = 3600;
     if (inactivityGrace !== undefined) {
       configuration.oledProtection.inactivityGracePeriodSeconds =
@@ -190,8 +184,6 @@ async function checkIdentityRow(reduced) {
   await withRenderer({ ...statusScreen, revision: 1 }, reduced, check);
 
   async function check({ publisher, observe, evidencePath }) {
-    // Paint the transitions in both directions before the measured entry, which
-    // otherwise includes compiling their shaders.
     publisher.publish({ ...paused, revision: 2 });
     await observe(
       "a settled Now Playing Screen before entry",
@@ -293,8 +285,6 @@ async function checkIdentityRow(reduced) {
     }
     const idleRevision = reduced ? 5 : 6;
     publisher.publish(await fixture("stopped", idleRevision));
-    // While Idle is prepared, the departing Now Playing Screen keeps its artwork
-    // but not its progress. Publishing then would supersede Idle unseen.
     await observe("the Idle presentation", (events) =>
       assertStatusScreenPainted(events, idleRevision),
     );
@@ -379,7 +369,6 @@ async function checkLiveRename({
   assert.ok(showing.every((frame) => frame.lyricAlpha === lyricAlpha));
 }
 
-// Each test owns its Renderer and display, and mostly waits for a timed hold.
 describe("Renderer wakeups", { concurrency: 5 }, () => {
   test("settled Paused wakes for the footer motion and a live Tracked Zone name change", async () => {
     await checkIdentityRow(false);
@@ -506,7 +495,6 @@ describe("Renderer wakeups", { concurrency: 5 }, () => {
                 frame.animating === false,
             );
             assert.ok(settled, "ordinary artwork after expiry");
-            // The exit transition starts before its artwork visibly moves.
             const exitStart =
               frames.find(
                 (frame) => frame.time > held.time && frame.animating,

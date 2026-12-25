@@ -7,7 +7,6 @@ import { createScratchDirectory } from "./scratch-root.mjs";
 export const execute = promisify(execFile);
 export const root = process.cwd();
 
-/** Node arguments that run a comparison command on the test driver clock. */
 export function driver(script) {
   return [
     "--import",

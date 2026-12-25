@@ -1,16 +1,3 @@
-// Hashes what the native toolchain and libraries contribute to target/, for the
-// Cargo build cache key in .github/workflows/ci.yml. Cargo and the build
-// scripts do not notice when system files change, so the key has to.
-//
-// Inputs are discovered by asking the tools rather than by listing packages,
-// and hashed by content: the compiler, assembler and linker, every header that
-// window.cpp includes, pkg-config and qmake answers, startup objects, and the
-// exported symbols of the shared libraries the Renderer links, directly or
-// not. A library update that changes only its internals keeps the key, because
-// outputs bind to the installed library when they run.
-//
-// Any failed probe exits nonzero, and the caller then uses a key that covers
-// the whole runner image.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -30,15 +17,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const nativeSource = "src/renderer/native/window.cpp";
 const buildScript = "src/renderer/build.rs";
 
-// Compilers, cc, pkg-config and Cargo build scripts read these.
 const environmentInputs =
   /^(?:(?:HOST_|TARGET_)?(?:CC|CXX|AR|CFLAGS|CXXFLAGS|ARFLAGS|LDFLAGS|PKG_CONFIG.*)(?:_.+)?|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|GCC_EXEC_PREFIX|COMPILER_PATH|LIBRARY_PATH|LD_LIBRARY_PATH|LD_RUN_PATH|QMAKE.*|SYSTEM_DEPS_.*|RUSTC.*|RUSTFLAGS|CARGO_(?:BUILD|ENCODED|PROFILE|TARGET|INCREMENTAL).*)$/;
 
-// Libraries whose patches cannot change what a tool emits here. The effect of
-// the C and C++ runtimes on outputs is covered by the headers, startup objects
-// and exported symbols. GCC and binutils use zlib and zstd only for their own
-// link-time optimization and for compressed sections, which this build has not
-// enabled.
 const neutralLibrary =
   /^(?:ld-linux[^/]*|lib(?:c|m|dl|pthread|rt|stdc\+\+|gcc_s|z|zstd))\.so/;
 
@@ -58,9 +39,6 @@ export function run(command, arguments_, options = {}) {
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 const words = (text) => text.split(/\s+/).filter(Boolean);
 
-// The absolute paths in a `-M` make rule. Relative ones belong to the
-// repository or, for generated headers, are derived from it. Any other name is
-// a header that the compiler could not find.
 export function systemHeaders(rule, root, generated = ["shaders.h"]) {
   const [, ...files] = words(rule.replace(/\\\n/g, " "));
   const missing = files.filter(
@@ -72,7 +50,6 @@ export function systemHeaders(rule, root, generated = ["shaders.h"]) {
   return files.filter((file) => path.isAbsolute(file));
 }
 
-// `system-deps` metadata is how -sys crates declare their pkg-config modules.
 export function pkgConfigModules(metadata) {
   const modules = new Set();
   for (const { metadata: extra } of metadata.packages)
@@ -81,9 +58,6 @@ export function pkgConfigModules(metadata) {
   return modules;
 }
 
-// Splits `readelf --file-header --dynamic --dyn-syms --wide` into one summary
-// per file of everything a link can take from it. Addresses, build IDs and
-// undefined symbols change with a library's internals and are left out.
 export function exportedInterfaces(readelf) {
   const interfaces = new Map();
   for (const section of readelf.split(/^File: /m).slice(1)) {
@@ -102,7 +76,6 @@ export function exportedInterfaces(readelf) {
         const [, size, type, bind, visibility, rest] = symbol;
         const [index, ...name] = words(rest);
         if (index === "UND") continue;
-        // Executables can copy data out of a library, so its size matters.
         const extent = type === "FUNC" || type === "IFUNC" ? "" : size;
         summary.push([type, extent, bind, visibility, ...name].join(" "));
       }
@@ -121,7 +94,6 @@ function findTool(name) {
 }
 
 function sharedLibraries(files) {
-  // Scripts and static programs have no libraries, which makes ldd exit 1.
   const { stdout } = run("ldd", [...files], { allowFailure: true });
   if (/not found/.test(stdout)) throw new Error(`ldd\n${stdout}`);
   return new Set(
@@ -151,7 +123,6 @@ export function collectInputs(root) {
   for (const [name, value] of Object.entries(process.env))
     if (environmentInputs.test(name)) inputs.set(`env ${name}`, value);
 
-  // Tools.
   const tools = ["cc", "c++", "gcc", "g++", "as", "ld", "ar", "pkg-config"].map(
     findTool,
   );
@@ -166,7 +137,6 @@ export function collectInputs(root) {
   for (const library of sharedLibraries(realTools))
     if (!neutralLibrary.test(path.basename(library))) addFile(library);
 
-  // Answers that build scripts consume.
   const query = run("qmake6", ["-query"]).stdout;
   inputs.set("qmake6 -query", query);
   const qt = Object.fromEntries(
@@ -204,7 +174,6 @@ export function collectInputs(root) {
     addFile(path.join(directory.stdout.trim(), `${name}.pc`));
   }
 
-  // Headers. If build.rs adds a Qt module that this lacks, the probe fails.
   const include = ["", "QtOpenGL", "QtGui", "QtCore"].map(
     (module) => `-I${path.join(qt.QT_INSTALL_HEADERS, module)}`,
   );
@@ -230,7 +199,6 @@ export function collectInputs(root) {
       root,
     ).forEach(addFile);
 
-  // What every link reads, then the libraries this one names.
   const linked = new Set();
   const scratch = mkdtempSync(path.join(tmpdir(), "native-build-"));
   try {
@@ -250,7 +218,6 @@ export function collectInputs(root) {
   } finally {
     rmSync(scratch, { force: true, recursive: true });
   }
-  // The Rust standard library names these, which may be archives only.
   for (const name of ["c", "dl", "m", "pthread", "rt", "util"]) {
     const found = ["so", "a"]
       .map((kind) =>
@@ -297,7 +264,6 @@ export function collectInputs(root) {
   );
   for (const [file, summary] of interfaces) {
     if (!summary) throw new Error(`${file} exports nothing`);
-    // Installed names carry the upstream version; the SONAME is in the summary.
     inputs.set(`exports ${file}`, sha256(summary));
   }
   return inputs;

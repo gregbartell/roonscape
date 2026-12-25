@@ -136,7 +136,6 @@ test("Cargo rebuilds exactly what restored times leave out of date", (t) => {
         encoding: "utf8",
         env: {
           ...process.env,
-          // Verification points this at the worktree's own outputs.
           CARGO_TARGET_DIR: checkout.at("target"),
           CARGO_TERM_COLOR: "never",
           CARGO_INCREMENTAL: "0",
@@ -163,13 +162,11 @@ test("Cargo rebuilds exactly what restored times leave out of date", (t) => {
   assert.deepEqual(build(...both), { script: false, crates: [] });
   record(checkout.root);
 
-  // The build script watches the directory, not this file.
   checkout.write(header, "#define VALUE 2\n");
   assert.equal(nextRun(), "");
   assert.equal(build(...both).script, true);
   record(checkout.root);
 
-  // This run leaves the example built from the previous library.
   checkout.write(library, "pub fn value() -> u32 { 2 }\n");
   assert.equal(nextRun(), "");
   assert.deepEqual(build("--lib"), { script: false, crates: ["sample"] });
@@ -194,7 +191,6 @@ function createCheckout(t) {
       mkdirSync(path.dirname(at(file)), { recursive: true });
       writeFileSync(at(file), content);
     },
-    // Gives everything one new time, as a fresh checkout does.
     checkOut(clock = Date.now() - 1) {
       git("add", "--all");
       for (const name of readdirSync(root, { recursive: true }))

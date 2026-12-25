@@ -1,19 +1,3 @@
-// Lets Cargo recognize restored target/ outputs in a fresh CI checkout. Cargo
-// compares modification times, and a checkout gives every file a new one.
-//
-//   key      print a hash of every tracked file that can affect target/
-//   record   after a build, store content hashes and times in target/
-//   restore  put back the recorded time of each file that has not changed
-//
-// A file keeps its new checkout time, and so rebuilds what depends on it,
-// unless its content matches the record. Times come from the run that built
-// the outputs, never from a constant: a restored target/ can hold units that an
-// earlier run built from other sources, and those must stay out of date.
-//
-// Cargo only watches files that a build already read. A new path can change a
-// build without touching any of them (clippy.toml, .cargo/config.toml, a header
-// that shadows another), so any added, deleted, renamed or retyped input
-// restores nothing. Neither does a change outside ordinary sources.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -34,12 +18,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const manifestPath = "target/renderer-sources.json";
 const manifestVersion = 1;
 
-// Tracked files that no Cargo build reads. Anything not listed is an input.
 const unrelated =
   /^(?:\.agents|\.github|docs|scripts|src\/bridge|src\/launcher)\/|^(?:[^/]+\.md|LICENSE|\.editorconfig|\.gitignore|\.node-version|eslint\.config\.js|package(?:-lock)?\.json)$/;
 
-// An edit to one of these is seen by every unit that read it. Edits to other
-// inputs, such as manifests and build.rs, rebuild everything.
 const ordinarySource =
   /^src\/(?:renderer\/(?:src|tests|examples|native|assets)|shared)\//;
 
@@ -64,8 +45,6 @@ function trackedInputs(root) {
     .filter(({ file }) => !unrelated.test(file));
 }
 
-// Every directory above an input, because rerun-if-changed on a directory
-// compares the times of the directories inside it as well.
 function parentDirectories(files) {
   const directories = new Set();
   for (const file of files)
@@ -95,8 +74,6 @@ export function inputKey(root) {
   );
 }
 
-// Identifies the outputs that a record describes. Cargo writes to this
-// directory whenever it builds a unit.
 function outputIdentity(root) {
   const target = path.join(root, "target");
   const entries = [];
@@ -156,7 +133,6 @@ export function restore(root) {
   } catch (error) {
     return { restored: 0, changed: [], reason: error.message };
   } finally {
-    // Only a completed run may describe the outputs it leaves behind.
     rmSync(path.join(root, manifestPath), { force: true });
   }
   const current = new Map(
@@ -180,7 +156,6 @@ export function restore(root) {
   const structural = changed.filter((file) => !ordinarySource.test(file));
   if (structural.length) return nothing("build settings changed", structural);
 
-  // A time at or after this checkout would hide edits made since.
   const now = Date.now();
   const times = [...recorded.values()].map(({ mtimeMs }) => mtimeMs);
   times.push(...Object.values(manifest.directories));
@@ -189,10 +164,8 @@ export function restore(root) {
 
   let restored = 0;
   const setTime = (name, mtimeMs) =>
-    // Rounded up, so a file never looks older than it was.
     utimesSync(path.join(root, name), now / 1000, Math.ceil(mtimeMs) / 1000);
   for (const [file, { mode }] of current) {
-    // Cargo reads through links, whose targets are inputs of their own.
     if (changed.includes(file) || mode === "120000") continue;
     setTime(file, recorded.get(file).mtimeMs);
     restored += 1;

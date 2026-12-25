@@ -28,8 +28,6 @@ const rendererPath = path.join(
   "target/debug/roonscape-renderer",
 );
 
-// Startup and first paints compile shaders, so their duration depends on
-// competing load. No test here measures it.
 const paintMilliseconds = 60_000;
 
 test("artwork retains its pixels across repeated composition changes and source replacements", async () => {

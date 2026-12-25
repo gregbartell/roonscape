@@ -67,10 +67,6 @@ export async function withTaskDirectory<T>(
   }
 }
 
-/**
- * Waits for an observable condition. The deadline only turns a missing event
- * into a named failure; no test may depend on how long the event takes.
- */
 export async function waitUntil(
   condition: () => boolean | Promise<boolean>,
   description: string,
@@ -83,11 +79,6 @@ export async function waitUntil(
   }
 }
 
-/**
- * Waits until the peer has handled every message already sent to it, and until
- * this side has received every reply. WebSocket delivery is ordered, so the
- * answer to a ping follows both. A peer that closes has nothing left to handle.
- */
 export async function peerSettled(socket: PeerSocket): Promise<void> {
   const open = 1;
   let settled = socket.readyState !== open;
@@ -100,7 +91,6 @@ export async function peerSettled(socket: PeerSocket): Promise<void> {
   await waitUntil(() => settled, "the peer handled its messages");
 }
 
-/** Waits until the capture writer has claimed its destination. */
 export async function captureWriterStarted(directory: string): Promise<void> {
   await waitUntil(
     () =>
@@ -112,7 +102,6 @@ export async function captureWriterStarted(directory: string): Promise<void> {
   );
 }
 
-/** Waits until the capture file holds the record with this sequence, or a later one. */
 export async function captureWritten(
   directory: string,
   sequence: number,
@@ -124,7 +113,6 @@ export async function captureWritten(
       .at(-1);
     if (newest === undefined) return false;
     const contents = await readFile(path.join(directory, newest), "utf8");
-    // The text after the last newline is a record still being written.
     const line = contents.split("\n").at(-2);
     return line !== undefined && JSON.parse(line).sequence >= sequence;
   }, `capture record ${sequence} was written`);

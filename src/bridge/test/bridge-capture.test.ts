@@ -19,10 +19,6 @@ import {
   withTaskDirectory,
 } from "./support.js";
 
-/**
- * Opens a capture whose writer is running. Shutdown gives the writer one second
- * to flush, and starting a thread on a busy host can take longer than that.
- */
 async function startCapture(
   ...[options, report]: ConstructorParameters<typeof BridgeCapture>
 ): Promise<BridgeCapture> {
@@ -154,7 +150,6 @@ test("a recovered destination records a write gap and resumes without leaking er
     };
     capture.setCheckpointProvider(() => ({ roonState: observed }));
     try {
-      // The constructor records the session first.
       await captureWritten(destination, 1);
       await rename(destination, moved);
       await writeFile(destination, "synthetic-secret");
@@ -166,8 +161,6 @@ test("a recovered destination records a write gap and resumes without leaking er
         contributors: {},
       });
       await waitUntil(() => logs.length > 0, "the write failure was reported");
-      // The writer handles records in order and retries after a pause, so a
-      // second report means that it has refused everything recorded above.
       await waitUntil(() => {
         capture.record("inbound", { marker: "still failing" });
         return logs.length > 1;

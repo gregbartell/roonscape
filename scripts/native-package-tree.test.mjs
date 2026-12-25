@@ -45,7 +45,6 @@ test(
 
     await restoreTree({ root: restored, directory });
 
-    // Font caches are only valid for the directory times they recorded.
     assert.equal(
       lstatSync(path.join(restored, "usr/share/fonts")).mtimeMs,
       5000,
@@ -232,7 +231,6 @@ async function capture(context, alsoChange = () => {}) {
   const snapshotFile = path.join(work, "snapshot.json");
   const directory = path.join(work, "tree");
   snapshotTree({ root: installed, snapshotFile });
-  // Outlast the kernel's ctime tick; a real install takes seconds.
   await setTimeout(20);
   install(installed);
   alsoChange(installed);
@@ -263,8 +261,6 @@ function createMachine(context) {
   return root;
 }
 
-// Every kind of change apt makes: add, replace by rename with an old mtime,
-// chmod, delete, link, change type and update its own database.
 function install(root) {
   write(root, "usr/bin/tool.new", "new");
   utimesSync(path.join(root, "usr/bin/tool.new"), 1, 1);
@@ -279,7 +275,6 @@ function install(root) {
   symlinkSync("new.so.2", path.join(root, "usr/lib/new.so"));
   rmSync(path.join(root, "usr/share/becomes-directory"));
   write(root, "usr/share/becomes-directory/nested", "new");
-  // "fonts-new" sorts between "fonts" and its contents.
   write(root, "usr/share/fonts/new.ttf", "new");
   write(root, "usr/share/fonts-new/readme", "new");
   utimesSync(path.join(root, "usr/share/fonts"), 5, 5);

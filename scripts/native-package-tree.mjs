@@ -1,7 +1,3 @@
-// Caches what `apt-get install` did to a runner, so a later job on the same
-// runner image can replay it instead of installing again. The caller owns the
-// cache key and the install itself; see
-// .github/actions/setup-native-test-environment/action.yml.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -20,17 +16,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const scannedRoots = ["usr", "etc", "var", "opt"];
-// Merged-/usr aliases: dpkg lists these names, the scan sees them under usr.
 const packageRoots = [...scannedRoots, "bin", "sbin", "lib", "lib64"];
-// Runners keep large SDKs here, so scan only the top and capture nothing.
 const shallowRoots = ["usr/local", "opt"];
 const dpkgStatus = "var/lib/dpkg/status";
 const archiveName = "tree.tar.zst";
 const manifestName = "tree.json";
 const checksumsName = "checksums.json";
 
-// Belongs to one machine or to a running process. Never captured, even when a
-// package owns it, so a restore cannot overwrite it.
 const machineState = [
   "etc/.pwd.lock",
   "etc/cloud",
@@ -63,12 +55,9 @@ const machineState = [
   "var/tmp",
 ];
 
-// Account databases mix package users with runner users and password hashes, so
-// an install that changes one cannot be cached.
 const accountDatabases =
   /^etc\/(?:passwd|group|shadow|gshadow|subuid|subgid)-?$/;
 
-// Written by maintainer scripts and triggers, so no package owns them.
 const generatedState = [
   "etc/X11/fonts",
   "etc/alternatives",
@@ -95,10 +84,8 @@ const tarMetadata = [
   "--numeric-owner",
 ];
 
-/** The archive was rejected before anything on the machine changed. */
 export class UnusableTreeError extends Error {}
 
-/** Records the state that a later capture compares against. */
 export function snapshotTree({ root = "/", snapshotFile }) {
   mkdirSync(path.dirname(snapshotFile), { recursive: true });
   writeFileSync(
@@ -111,7 +98,6 @@ export function snapshotTree({ root = "/", snapshotFile }) {
   );
 }
 
-/** Archives every package change since the snapshot, or throws. */
 export async function captureTree({ root = "/", snapshotFile, directory }) {
   const snapshot = JSON.parse(readFileSync(snapshotFile, "utf8"));
   const before = new Map(snapshot.entries);
@@ -135,12 +121,9 @@ export async function captureTree({ root = "/", snapshotFile, directory }) {
       return verdict === "package";
     });
 
-  // The kernel sets ctime on every content, mode, owner, link and xattr change
-  // and programs cannot set it back, unlike the mtime that dpkg restores.
   const changed = select(
     [...after.keys()].filter((entry) => after.get(entry) !== before.get(entry)),
   ).sort();
-  // A path that changed type is removed first so tar never merges into it.
   const removed = select(
     [...before.keys()].filter(
       (entry) => after.get(entry)?.[0] !== before.get(entry)[0],
@@ -161,7 +144,6 @@ export async function captureTree({ root = "/", snapshotFile, directory }) {
     "tar",
     [
       "--create",
-      // pax keeps the sub-second directory times that fontconfig caches check.
       "--format=posix",
       "--pax-option=delete=atime,delete=ctime",
       ...tarMetadata,
@@ -194,10 +176,6 @@ export async function captureTree({ root = "/", snapshotFile, directory }) {
   };
 }
 
-/**
- * Replays a captured tree. Throws UnusableTreeError while the machine is still
- * untouched; any other error means it may be half restored.
- */
 export async function restoreTree({ root = "/", directory }) {
   const manifest = await readVerifiedManifest(directory);
   const statusFile = path.join(root, dpkgStatus);
@@ -206,12 +184,10 @@ export async function restoreTree({ root = "/", directory }) {
       "it was captured on a machine with different installed packages",
     );
 
-  // Reverse order empties directories before removing them.
   for (const [target, remove] of plannedRemovals(root, manifest.removed))
     remove(target);
   run("tar", [
     "--extract",
-    // Entries are not grouped by directory, so set directory times last.
     "--delay-directory-restore",
     "--preserve-permissions",
     ...tarMetadata,
@@ -223,7 +199,6 @@ export async function restoreTree({ root = "/", directory }) {
     throw new Error("the restored package database is not the captured one");
 }
 
-// Checks every removal up front, because the first one is irreversible.
 function plannedRemovals(root, removed) {
   const known = new Set(removed);
   try {
@@ -245,7 +220,6 @@ function classify(entry, owned) {
   if (accountDatabases.test(entry)) return "unexplained";
   if (isWithin(entry, [...machineState, ...shallowRoots])) return "machine";
   if (owned.has(entry) || isWithin(entry, generatedState)) return "package";
-  // Services write to var all the time, so unowned changes there are noise.
   if (entry.startsWith("var/")) return "machine";
   if (isWithin(entry, ["usr"]) || scannedRoots.includes(entry))
     return "package";
@@ -258,7 +232,6 @@ function isWithin(entry, prefixes) {
   );
 }
 
-// Maps each path to its type letter followed by its ctime.
 function scan(root) {
   const skipped = [
     ...shallowRoots.map((entry) => `${entry}/*/*`),
@@ -291,7 +264,6 @@ function scan(root) {
   );
 }
 
-// Every path in the dpkg file lists, except those under usr that need no owner.
 function packagePaths(root) {
   const info = path.join(root, "var/lib/dpkg/info");
   const owned = new Set();
@@ -388,7 +360,6 @@ async function main([command, directory, snapshotFile]) {
     }
     return;
   }
-  // Only the cache depends on these commands, so they must not fail the job.
   try {
     if (command === "snapshot") {
       snapshotTree({ snapshotFile });

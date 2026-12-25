@@ -11,19 +11,9 @@ import {
 } from "./compare-renderer-test-fixtures.mjs";
 import { createScratchDirectory } from "./scratch-root.mjs";
 
-// Tests in one file run in sequence. Keep every comparison that launches the
-// real Renderer here so that they do not compete for software rendering time.
-
-// Every native session starts with an empty private cache. On a busy host,
-// compiling the shaders of a frame can take longer than these short comparisons
-// last, and the Renderer finishes a started frame before it exits. Share one
-// cache. The first test fills it: that test waits for each scene to be drawn and
-// for a clean exit, however long they take.
 const shaderCache = await createScratchDirectory("shaders.");
 after(() => rm(shaderCache, { recursive: true, force: true }));
 
-// Stand in for compilation with the native executable that verification already
-// built, started through a launcher that selects the shared shader cache.
 async function installNativeRendererCargo(f) {
   const launcher = path.join(f.directory, "launcher");
   await writeFile(
@@ -37,7 +27,6 @@ int main(int, char **arguments) {
 }
 `,
   );
-  // Preloaded observers belong to the Renderer: a static launcher ignores them.
   await execute("c++", ["-static", "-o", launcher, `${launcher}.cpp`]);
   await writeFile(
     path.join(f.bin, "cargo"),
@@ -346,8 +335,6 @@ else {const child=spawnSync(${JSON.stringify(compilerPath.trim())},process.argv.
       `worktree:${f.source}`,
       "--profile",
       "smoke",
-      // The first native frame can take over a second on a busy host. Leave time
-      // for it: the recorder draws nothing once measurement and drain end.
       "--measurement-seconds",
       "3",
       "--workloads",

@@ -19,8 +19,6 @@ import {
   withTaskDirectory,
 } from "./support.js";
 
-// Ends a session that hangs. Every wait inside a session names its own failure
-// sooner than this.
 const timeout = 60_000;
 
 async function observeSyntheticRoonSession(
@@ -59,8 +57,6 @@ async function observeSyntheticRoonSession(
           { directory, budgetBytes: provenance ? 1024 * 1024 : undefined },
           (line) => logs.push(line),
         );
-  // Shutdown gives the writer one second to flush. That limit must cover only
-  // the flush here, not a writer thread that has yet to start.
   if (directory !== undefined && !unwritable)
     await captureWriterStarted(directory);
   let connections = 0;
@@ -274,7 +270,6 @@ async function observeSyntheticRoonSession(
         emptyLyrics || largeLyrics ? undefined : "Accepted lyrics",
       );
       if (rotate && capture) {
-        // Write twice the budget, in batches that the bounded queue accepts.
         for (let batch = 0; batch < 60; batch += 1) {
           let sequence = 0;
           for (let index = 0; index < 20; index += 1)

@@ -166,7 +166,6 @@ test("README anchors time to the first retained frame", () => {
   assert.match(readme, /Metadata precedes artwork\./);
 });
 
-// These tests mostly wait on FFmpeg children and share no scratch paths.
 describe("synthetic media", { concurrency: 4 }, () => {
   for (const lossless of [false, true]) {
     const extension = lossless ? "png" : "jpg";
