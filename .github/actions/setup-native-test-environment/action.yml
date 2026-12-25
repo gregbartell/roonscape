@@ -1,21 +1,89 @@
 name: Set up native test environment
 description: Install the shared native dependencies required by repository checks
 
+inputs:
+  cache-package-tree:
+    description: >-
+      Set to "true" to replay a cached copy of the installed packages when the
+      runner image and package list match. Release builds must install from the
+      Ubuntu archive instead, so leave this off there.
+    default: "false"
+
 outputs:
   fingerprint:
     description: Hash of the runner image and installed native packages
-    value: ${{ steps.install.outputs.fingerprint }}
+    value: ${{ steps.fingerprint.outputs.fingerprint }}
 
 runs:
   using: composite
   steps:
+    - name: Identify native package tree
+      id: tree
+      if: ${{ inputs.cache-package-tree == 'true' }}
+      shell: bash
+      run: |
+        # Raise to discard every cached tree.
+        tree_version=1
+        if [[ -z "${ImageOS:-}" || -z "${ImageVersion:-}" ]]; then
+          echo "::notice title=Native package tree not cached::The runner image is unidentified"
+          exit 0
+        fi
+        packages=$(node -p 'require("./scripts/development-host-packages.json").ubuntu.join("\n")' | sha256sum | awk '{print $1}')
+        echo "key=native-package-tree-${tree_version}-${ImageOS}-${ImageVersion}-$(uname -m)-${packages}" >> "$GITHUB_OUTPUT"
+    - name: Fetch native package tree
+      id: cache
+      if: ${{ steps.tree.outputs.key != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      env:
+        # Installing takes under a minute, so do not wait longer for a download.
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+      with:
+        path: ${{ runner.temp }}/native-package-tree
+        key: ${{ steps.tree.outputs.key }}
+    - name: Restore native package tree
+      id: restore
+      if: ${{ steps.cache.outputs.cache-hit == 'true' }}
+      shell: bash
+      run: |
+        sudo GITHUB_OUTPUT="$GITHUB_OUTPUT" "$(command -v node)" scripts/native-package-tree.mjs restore "$RUNNER_TEMP/native-package-tree"
+    - name: Snapshot files before installing
+      if: ${{ steps.tree.outputs.key != '' && steps.cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        sudo "$(command -v node)" scripts/native-package-tree.mjs snapshot "$RUNNER_TEMP/native-package-tree" "$RUNNER_TEMP/native-package-snapshot.json"
     - name: Install native test dependencies
-      id: install
+      if: ${{ steps.restore.outputs.restored != 'true' }}
       shell: bash
       run: |
         mapfile -t packages < <(node -p 'require("./scripts/development-host-packages.json").ubuntu.join("\n")')
         sudo DEBIAN_FRONTEND=noninteractive apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes "${packages[@]}"
+    - name: Capture native package tree
+      id: capture
+      if: ${{ steps.tree.outputs.key != '' && steps.cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        sudo GITHUB_OUTPUT="$GITHUB_OUTPUT" "$(command -v node)" scripts/native-package-tree.mjs capture "$RUNNER_TEMP/native-package-tree" "$RUNNER_TEMP/native-package-snapshot.json"
+    - name: Save native package tree
+      if: ${{ steps.capture.outputs.captured == 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/native-package-tree
+        key: ${{ steps.tree.outputs.key }}
+    - name: Check restored native environment
+      if: ${{ steps.restore.outputs.restored == 'true' }}
+      shell: bash
+      run: |
+        problems=$(dpkg --audit)
+        if [[ -n "$problems" ]]; then
+          echo "$problems"
+          exit 1
+        fi
+        node scripts/check-native-test-environment.mjs
+    - name: Fingerprint native environment
+      id: fingerprint
+      shell: bash
+      run: |
         fingerprint=$(
           {
             printf 'image=%s:%s\narch=%s\n' "${ImageOS:-}" "${ImageVersion:-}" "$(uname -m)"

@@ -166,6 +166,17 @@ test(
   },
 );
 
+test("release builds do not opt in to the cached tree", () => {
+  const file = (name) =>
+    readFileSync(new URL(`../.github/${name}`, import.meta.url), "utf8");
+  assert.match(
+    file("actions/setup-native-test-environment/action.yml"),
+    /cache-package-tree:\n(?: {4}.*\n)*? {4}default: "false"\n/,
+  );
+  assert.match(file("workflows/ci.yml"), /cache-package-tree:/);
+  assert.doesNotMatch(file("workflows/release.yml"), /cache-package-tree/);
+});
+
 async function capture(context, alsoChange = () => {}) {
   const installed = createMachine(context);
   const work = temporaryDirectory(context);
