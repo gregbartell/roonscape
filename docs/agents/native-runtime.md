@@ -57,6 +57,18 @@ including both socket listeners and their permissions for ordinary Fixture Mode.
 Socket path existence alone does not establish readiness. The wait reports startup
 failure with stderr and releases its listeners on readiness, timeout, or cancellation.
 
+The Node suite runs with `MESA_SHADER_CACHE_DISABLE=true`. Mesa writes its shader
+disk cache from minimum-priority threads. When one of them is the last to exit, it
+also frees the Renderer's memory, and busy CPUs can hold it past the SIGKILL
+bound. Private homes discard that cache anyway. Only the
+[native comparison tests](../../scripts/compare-renderer-native.test.mjs) enable
+it, to share compiled shaders between their short measurements.
+
+The comparison tests run their driver on
+[`driver-clock.mjs`](../../scripts/driver-clock.mjs), which stops while the driver
+waits for a CPU. Real comparisons use wall time, so a busy host still invalidates
+their evidence.
+
 The process harness owns detached process groups. Normal cleanup sends SIGTERM,
 waits up to two seconds, then escalates to SIGKILL with a further two-second
 bound. When passed an aborted cancellation signal, each wait is limited to

@@ -111,6 +111,7 @@ test(
         ROONSCAPE_CONTENT_EVIDENCE: evidence,
         ROONSCAPE_CONTENT_EVIDENCE_CONTROL: controlPath,
         ROONSCAPE_CAPTURE_VIEWPORT: "1280x720",
+        MESA_SHADER_CACHE_DISABLE: "false",
         MESA_SHADER_CACHE_DIR: shaderCache,
       },
     );
