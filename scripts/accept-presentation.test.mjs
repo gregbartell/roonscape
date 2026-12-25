@@ -62,6 +62,7 @@ else {
             ),
           operation.child,
           "partial diagnostic evidence",
+          { timeoutMilliseconds: 30_000 },
         ).then(
           () => operation.child.kill("SIGTERM"),
           () => operation.child.kill("SIGTERM"),

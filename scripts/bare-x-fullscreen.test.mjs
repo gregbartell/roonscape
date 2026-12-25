@@ -68,6 +68,7 @@ test("determinate progress renders cleanly in headless Fixture Mode", async () =
       () => access(socketPath),
       publisher,
       "fixture publisher socket",
+      { timeoutMilliseconds: 30_000 },
     );
 
     renderer = monitoredProcess(
@@ -206,6 +207,7 @@ test("fullscreen startup reveals Disconnected only after its layout settles", as
         () => firstRevealedPaint.connection,
         renderer,
         "the renderer first-revealed-paint control connection",
+        { timeoutMilliseconds: 30_000 },
       );
       let firstRevealedPaintError;
       let firstRevealedPaintNotification = "";
@@ -227,6 +229,7 @@ test("fullscreen startup reveals Disconnected only after its layout settles", as
         },
         renderer,
         "the renderer first revealed frame",
+        { timeoutMilliseconds: 30_000 },
       );
       const firstFrame = await captureFullscreenFrame(
         path.join(taskDirectory, "first-revealed.ppm"),
@@ -250,6 +253,7 @@ test("fullscreen startup reveals Disconnected only after its layout settles", as
         },
         renderer,
         "the renderer post-release painted frame",
+        { timeoutMilliseconds: 30_000 },
       );
       const settledFrame = await captureFullscreenFrame(
         path.join(taskDirectory, "settled.ppm"),
@@ -283,6 +287,7 @@ async function assertRendererGeometry(environment, expected) {
       () => xGeometry(display, ["-root"]),
       renderer,
       "X root window",
+      { timeoutMilliseconds: 30_000 },
     );
     const window = await waitFor(
       async () => {
@@ -294,6 +299,7 @@ async function assertRendererGeometry(environment, expected) {
       },
       renderer,
       "RoonScape window",
+      { timeoutMilliseconds: 30_000 },
     );
 
     const expectedGeometry =
@@ -414,7 +420,12 @@ async function captureFullscreenFrame(outputPath, environment, description) {
   await runMonitoredProcess(
     "scrot",
     ["--autoselect", "0,0,3840,2160", "--overwrite", outputPath],
-    { cwd: repositoryRoot, environment, description },
+    {
+      cwd: repositoryRoot,
+      environment,
+      description,
+      timeoutMilliseconds: 30_000,
+    },
   );
   return readFile(outputPath);
 }

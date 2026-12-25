@@ -135,6 +135,7 @@ test(
       () => assert.ok(connection && control),
       renderer,
       "native connections",
+      { timeoutMilliseconds: 30_000 },
     );
     const snapshot = JSON.parse(
       await readFile(
