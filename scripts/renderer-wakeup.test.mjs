@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import test from "node:test";
+import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -379,154 +379,158 @@ async function checkLiveRename({
   assert.ok(showing.every((frame) => frame.lyricAlpha === lyricAlpha));
 }
 
-test("settled Paused wakes for the footer motion and a live Tracked Zone name change", async () => {
-  await checkIdentityRow(false);
-});
+// Each test owns its Renderer and display, and mostly waits for a timed hold.
+describe("Renderer wakeups", { concurrency: 5 }, () => {
+  test("settled Paused wakes for the footer motion and a live Tracked Zone name change", async () => {
+    await checkIdentityRow(false);
+  });
 
-test("reduced animation snaps the footer and raises it on entry from Idle", async () => {
-  await checkIdentityRow(true);
-});
+  test("reduced animation snaps the footer and raises it on entry from Idle", async () => {
+    await checkIdentityRow(true);
+  });
 
-test("Pigment Currents animate at the end of a track and sleep through inactivity dimming", async () => {
-  const playing = await fixture("playing", 1);
-  playing.timing.position.seconds = playing.timing.durationSeconds;
-  await withRenderer(playing, false, check, 4);
+  test("Pigment Currents animate at the end of a track and sleep through inactivity dimming", async () => {
+    const playing = await fixture("playing", 1);
+    playing.timing.position.seconds = playing.timing.durationSeconds;
+    await withRenderer(playing, false, check, 4);
 
-  async function check({ publisher, observe, evidencePath }) {
-    const running = await observe(
-      "Pigment Currents advancing during Playing",
-      (events) => {
-        const frames = nowPlayingFrames(events);
-        const first = frames.find((frame) => frame.background);
-        assert.ok(first);
-        const later = frames.find(
-          (frame) =>
-            frame.background?.live > 0.99 &&
-            frame.background.seconds > first.background.seconds + 1,
-        );
-        assert.ok(later?.animating);
-        return later;
-      },
-      10_000,
-    );
-
-    publisher.publish({
-      ...playing,
-      revision: 2,
-      playback: "paused",
-      trackedZone: renamedTrackedZone(playing),
-    });
-    const { received, settled, dimmed } = await observe(
-      "Pigment Currents to settle before the Renderer dims",
-      (events) => {
-        const received = receivedMicrosFor(events, 2);
-        const paused = nowPlayingFrames(events).filter(
-          (frame) => frame.time >= received,
-        );
-        assert.ok(
-          paused.some(
-            (frame) =>
-              frame.animating &&
-              frame.background?.live > 0.01 &&
-              frame.background.live < 0.9,
-          ),
-        );
-        const settled = paused.find(
-          (frame) => frame.background?.live === 0 && !frame.animating,
-        );
-        const dimmed = paused.find((frame) => frame.backgroundWeight < 1);
-        assert.ok(settled && dimmed);
-        return { received, settled, dimmed };
-      },
-      10_000,
-    );
-    assert.ok(
-      settled.time - received >= 1_800_000 &&
-        settled.time - received < 3_300_000,
-    );
-    assert.ok(settled.background.seconds > running.background.seconds);
-    assert.deepEqual(dimmed.background, settled.background);
-    assert.equal(dimmed.animating, false);
-    await delay(500);
-    const events = await readEvidence(evidencePath);
-    assertQuietPaints(
-      events,
-      settled.time + 100_000,
-      dimmed.time,
-      "after Pigment Currents settle",
-    );
-    assertQuietPaints(
-      events,
-      dimmed.time,
-      dimmed.time + 450_000,
-      "during inactivity dimming",
-    );
-  }
-});
-
-for (const reduced of [false, true]) {
-  test(`Paused wakes at lyric-discovery expiry with reduced animation ${reduced}`, async () => {
-    const outgoing = await fixture("lyrics-reel-lift-tour-paused", 1);
-    const incoming = await fixture("paused", 2);
-    incoming.nowPlaying.title = "Next track";
-    incoming.trackedZone = renamedTrackedZone(incoming);
-    await withRenderer(outgoing, reduced, async ({ publisher, observe }) => {
-      const compactArtworkWidth = await observe(
-        "settled Lyrics Layout",
+    async function check({ publisher, observe, evidencePath }) {
+      const running = await observe(
+        "Pigment Currents advancing during Playing",
         (events) => {
-          const settled = nowPlayingFrames(events).find(
-            (frame) => frame.lyricAlpha > 0 && frame.animating === false,
+          const frames = nowPlayingFrames(events);
+          const first = frames.find((frame) => frame.background);
+          assert.ok(first);
+          const later = frames.find(
+            (frame) =>
+              frame.background?.live > 0.99 &&
+              frame.background.seconds > first.background.seconds + 1,
           );
-          assert.ok(settled);
-          return settled.artWidth;
+          assert.ok(later?.animating);
+          return later;
         },
         10_000,
       );
-      publisher.publish(incoming);
-      await observe(
-        "ordinary Now Playing Screen after lyric discovery",
+
+      publisher.publish({
+        ...playing,
+        revision: 2,
+        playback: "paused",
+        trackedZone: renamedTrackedZone(playing),
+      });
+      const { received, settled, dimmed } = await observe(
+        "Pigment Currents to settle before the Renderer dims",
         (events) => {
-          const received = receivedMicrosFor(events, incoming.revision);
-          const frames = nowPlayingFrames(events).filter(
+          const received = receivedMicrosFor(events, 2);
+          const paused = nowPlayingFrames(events).filter(
             (frame) => frame.time >= received,
           );
-          const held = frames.find(
-            (frame) =>
-              frame.lyricAlpha === 0 &&
-              frame.artWidth === compactArtworkWidth &&
-              frame.animating === false,
+          assert.ok(
+            paused.some(
+              (frame) =>
+                frame.animating &&
+                frame.background?.live > 0.01 &&
+                frame.background.live < 0.9,
+            ),
           );
-          assert.ok(held, "inherited compact artwork while waiting");
-          const settled = frames.find(
-            (frame) =>
-              frame.time > held.time &&
-              frame.artWidth > compactArtworkWidth &&
-              frame.animating === false,
+          const settled = paused.find(
+            (frame) => frame.background?.live === 0 && !frame.animating,
           );
-          assert.ok(settled, "ordinary artwork after expiry");
-          // The exit transition starts before its artwork visibly moves.
-          const exitStart =
-            frames.find((frame) => frame.time > held.time && frame.animating) ??
-            settled;
-          const moving = frames.filter(
-            (frame) =>
-              frame.artWidth > compactArtworkWidth &&
-              frame.artWidth < settled.artWidth,
-          );
-          assert.equal(moving.length > 0, !reduced);
-          const firstExit = moving[0] ?? settled;
-          assert.ok(exitStart.time - received >= 3_000_000);
-          assert.ok(firstExit.time >= exitStart.time);
-          assert.ok(firstExit.time - held.time < 3_500_000);
-          assertQuietPaints(
-            events,
-            held.time + 100_000,
-            exitStart.time,
-            "during lyric discovery",
-          );
+          const dimmed = paused.find((frame) => frame.backgroundWeight < 1);
+          assert.ok(settled && dimmed);
+          return { received, settled, dimmed };
         },
-        8_000,
+        10_000,
       );
-    });
+      assert.ok(
+        settled.time - received >= 1_800_000 &&
+          settled.time - received < 3_300_000,
+      );
+      assert.ok(settled.background.seconds > running.background.seconds);
+      assert.deepEqual(dimmed.background, settled.background);
+      assert.equal(dimmed.animating, false);
+      await delay(500);
+      const events = await readEvidence(evidencePath);
+      assertQuietPaints(
+        events,
+        settled.time + 100_000,
+        dimmed.time,
+        "after Pigment Currents settle",
+      );
+      assertQuietPaints(
+        events,
+        dimmed.time,
+        dimmed.time + 450_000,
+        "during inactivity dimming",
+      );
+    }
   });
-}
+
+  for (const reduced of [false, true]) {
+    test(`Paused wakes at lyric-discovery expiry with reduced animation ${reduced}`, async () => {
+      const outgoing = await fixture("lyrics-reel-lift-tour-paused", 1);
+      const incoming = await fixture("paused", 2);
+      incoming.nowPlaying.title = "Next track";
+      incoming.trackedZone = renamedTrackedZone(incoming);
+      await withRenderer(outgoing, reduced, async ({ publisher, observe }) => {
+        const compactArtworkWidth = await observe(
+          "settled Lyrics Layout",
+          (events) => {
+            const settled = nowPlayingFrames(events).find(
+              (frame) => frame.lyricAlpha > 0 && frame.animating === false,
+            );
+            assert.ok(settled);
+            return settled.artWidth;
+          },
+          10_000,
+        );
+        publisher.publish(incoming);
+        await observe(
+          "ordinary Now Playing Screen after lyric discovery",
+          (events) => {
+            const received = receivedMicrosFor(events, incoming.revision);
+            const frames = nowPlayingFrames(events).filter(
+              (frame) => frame.time >= received,
+            );
+            const held = frames.find(
+              (frame) =>
+                frame.lyricAlpha === 0 &&
+                frame.artWidth === compactArtworkWidth &&
+                frame.animating === false,
+            );
+            assert.ok(held, "inherited compact artwork while waiting");
+            const settled = frames.find(
+              (frame) =>
+                frame.time > held.time &&
+                frame.artWidth > compactArtworkWidth &&
+                frame.animating === false,
+            );
+            assert.ok(settled, "ordinary artwork after expiry");
+            // The exit transition starts before its artwork visibly moves.
+            const exitStart =
+              frames.find(
+                (frame) => frame.time > held.time && frame.animating,
+              ) ?? settled;
+            const moving = frames.filter(
+              (frame) =>
+                frame.artWidth > compactArtworkWidth &&
+                frame.artWidth < settled.artWidth,
+            );
+            assert.equal(moving.length > 0, !reduced);
+            const firstExit = moving[0] ?? settled;
+            assert.ok(exitStart.time - received >= 3_000_000);
+            assert.ok(firstExit.time >= exitStart.time);
+            assert.ok(firstExit.time - held.time < 3_500_000);
+            assertQuietPaints(
+              events,
+              held.time + 100_000,
+              exitStart.time,
+              "during lyric discovery",
+            );
+          },
+          8_000,
+        );
+      });
+    });
+  }
+});
