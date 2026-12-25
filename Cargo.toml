@@ -1,7 +1,11 @@
 [workspace]
-members = ["src/renderer"]
+members = ["src/pixel-checks", "src/renderer"]
 resolver = "2"
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Test-only pixel scans over 4K frames dominate native_graphics when unoptimized.
+[profile.dev.package.pixel-checks]
+opt-level = 3
