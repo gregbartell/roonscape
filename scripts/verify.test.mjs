@@ -5,6 +5,7 @@ import {
   copyFile,
   mkdir,
   readFile,
+  readdir,
   rm,
   stat,
   writeFile,
@@ -24,6 +25,23 @@ import {
 } from "./process-harness.mjs";
 
 const execute = promisify(execFile);
+
+test("verification suites name exactly the script test files that exist", async () => {
+  const { scripts } = JSON.parse(
+    await readFile(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  const named = new Set(
+    ["test:node:built", "test:design"].flatMap((suite) =>
+      scripts[suite]
+        .split(" ")
+        .filter((argument) => argument.startsWith("scripts/")),
+    ),
+  );
+  const existing = (await readdir(new URL(".", import.meta.url)))
+    .filter((name) => name.endsWith(".test.mjs"))
+    .map((name) => `scripts/${name}`);
+  assert.deepEqual([...named].sort(), existing.sort());
+});
 
 for (const explicitCaches of [false, true]) {
   test(`focused native commands preserve ${explicitCaches ? "explicit" : "default"} caches across private HOME`, async (context) => {
