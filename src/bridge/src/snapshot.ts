@@ -76,28 +76,32 @@ export function timedLyrics(
 
 const loadCommonJsModule = createRequire(import.meta.url);
 const addFormats = loadCommonJsModule("ajv-formats") as FormatsPlugin;
-let snapshotValidator: ValidateFunction<PlaybackSnapshot> | undefined;
+let snapshotValidator: Promise<ValidateFunction<PlaybackSnapshot>> | undefined;
 
 function repositoryPath(relativePath: string): string {
   return path.resolve(repositoryRoot, relativePath);
 }
 
-async function validator(): Promise<ValidateFunction<PlaybackSnapshot>> {
-  if (snapshotValidator !== undefined) {
-    return snapshotValidator;
-  }
+// Cache the pending load, not its result, so concurrent callers share one
+// compilation. A failed load is forgotten so a later call can retry it.
+function validator(): Promise<ValidateFunction<PlaybackSnapshot>> {
+  snapshotValidator ??= compileSnapshotSchema().catch((error: unknown) => {
+    snapshotValidator = undefined;
+    throw error;
+  });
+  return snapshotValidator;
+}
 
+async function compileSnapshotSchema(): Promise<
+  ValidateFunction<PlaybackSnapshot>
+> {
   const schemaContents = await readFile(
     repositoryPath("src/shared/schema/playback-snapshot.schema.json"),
     "utf8",
   );
   const ajv = new Ajv2020({ allErrors: true });
   addFormats(ajv);
-  const compiledValidator = ajv.compile<PlaybackSnapshot>(
-    JSON.parse(schemaContents) as object,
-  );
-  snapshotValidator = compiledValidator;
-  return compiledValidator;
+  return ajv.compile<PlaybackSnapshot>(JSON.parse(schemaContents) as object);
 }
 
 export async function loadSnapshot(
