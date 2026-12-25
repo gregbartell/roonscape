@@ -11,6 +11,9 @@ they install packages from the archive and reuse only outputs of release runs.
 [`native-package-tree.mjs`](../../scripts/native-package-tree.mjs) records what
 `apt-get install` changed on a runner image and replays it on the same image.
 
+- GitHub hosts runners on more than one cloud, and one image version can carry
+  different preinstalled packages on each. The key therefore covers the initial
+  dpkg status as well.
 - Changes are found by ctime, because dpkg restores mtimes.
 - Files that belong to one machine or a running process are never captured. An
   install that changes the account databases cannot be cached.

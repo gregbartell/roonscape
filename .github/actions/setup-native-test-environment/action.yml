@@ -29,7 +29,8 @@ runs:
         fi
         packages=$(node -p 'require("./scripts/development-host-packages.json").ubuntu.join("\n")' | sha256sum | awk '{print $1}')
         script=$(sha256sum scripts/native-package-tree.mjs | awk '{print $1}')
-        echo "key=native-package-tree-${tree_version}-${ImageOS}-${ImageVersion}-$(uname -m)-${packages}-${script}" >> "$GITHUB_OUTPUT"
+        preinstalled=$(sha256sum /var/lib/dpkg/status | awk '{print $1}')
+        echo "key=native-package-tree-${tree_version}-${ImageOS}-${ImageVersion}-$(uname -m)-${packages}-${script}-${preinstalled}" >> "$GITHUB_OUTPUT"
     - name: Fetch native package tree
       id: cache
       if: ${{ steps.tree.outputs.key != '' }}
