@@ -19,11 +19,11 @@ import {
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const scannedRoots = ["usr", "etc", "var"];
+const scannedRoots = ["usr", "etc", "var", "opt"];
 // Merged-/usr aliases: dpkg lists these names, the scan sees them under usr.
 const packageRoots = [...scannedRoots, "bin", "sbin", "lib", "lib64"];
-// Packages leave this to the administrator, and runners keep large SDKs in it.
-const localRoot = "usr/local";
+// Runners keep large SDKs here, so scan only the top and capture nothing.
+const shallowRoots = ["usr/local", "opt"];
 const dpkgStatus = "var/lib/dpkg/status";
 const archiveName = "tree.tar.zst";
 const manifestName = "tree.json";
@@ -122,14 +122,16 @@ export async function captureTree({ root = "/", snapshotFile, directory }) {
     (entry) =>
       !previouslyOwned.has(entry) &&
       (!packageRoots.includes(entry.split("/")[0]) ||
-        isWithin(entry, [localRoot])),
+        isWithin(entry, shallowRoots)),
   );
   const ownedEver = new Set([...owned, ...previouslyOwned]);
   const unexplained = [];
+  const dropped = new Set();
   const select = (entries) =>
     entries.filter((entry) => {
       const verdict = classify(entry, ownedEver);
       if (verdict === "unexplained") unexplained.push(entry);
+      if (verdict === "machine") dropped.add(entry);
       return verdict === "package";
     });
 
@@ -185,7 +187,11 @@ export async function captureTree({ root = "/", snapshotFile, directory }) {
     path.join(directory, checksumsName),
     JSON.stringify(await checksums(directory)),
   );
-  return { changed: changed.length, removed: removed.length };
+  return {
+    changed: changed.length,
+    removed: removed.length,
+    dropped: [...dropped].sort(),
+  };
 }
 
 /**
@@ -237,7 +243,7 @@ function plannedRemovals(root, removed) {
 
 function classify(entry, owned) {
   if (accountDatabases.test(entry)) return "unexplained";
-  if (isWithin(entry, machineState)) return "machine";
+  if (isWithin(entry, [...machineState, ...shallowRoots])) return "machine";
   if (owned.has(entry) || isWithin(entry, generatedState)) return "package";
   // Services write to var all the time, so unowned changes there are noise.
   if (entry.startsWith("var/")) return "machine";
@@ -254,11 +260,10 @@ function isWithin(entry, prefixes) {
 
 // Maps each path to its type letter followed by its ctime.
 function scan(root) {
-  const skipped = [localRoot, ...machineState].flatMap((entry) => [
-    "-o",
-    "-path",
-    entry,
-  ]);
+  const skipped = [
+    ...shallowRoots.map((entry) => `${entry}/*/*`),
+    ...machineState,
+  ].flatMap((entry) => ["-o", "-path", entry]);
   const { stdout } = run(
     "find",
     [
@@ -295,7 +300,7 @@ function packagePaths(root) {
     for (const line of readFileSync(path.join(info, name), "utf8").split("\n"))
       if (
         line.length > 2 &&
-        (!line.startsWith("/usr/") || line.startsWith(`/${localRoot}`))
+        (!line.startsWith("/usr/") || line.startsWith("/usr/local"))
       )
         owned.add(line.slice(1));
   }
@@ -388,7 +393,7 @@ async function main([command, directory, snapshotFile]) {
     if (command === "snapshot") {
       snapshotTree({ snapshotFile });
     } else if (command === "capture") {
-      const { changed, removed } = await captureTree({
+      const { changed, removed, dropped } = await captureTree({
         snapshotFile,
         directory,
       });
@@ -396,6 +401,13 @@ async function main([command, directory, snapshotFile]) {
       process.stdout.write(
         `Captured ${changed} changed and ${removed} removed paths\n`,
       );
+      if (dropped.length > 0)
+        process.stdout.write(
+          `Left out ${dropped.length} changed paths that no package owns, such as ${dropped
+            .slice(0, 10)
+            .map((entry) => `/${entry}`)
+            .join(", ")}\n`,
+        );
     } else {
       process.stderr.write(
         "Usage: native-package-tree.mjs snapshot|capture|restore DIRECTORY SNAPSHOT\n",

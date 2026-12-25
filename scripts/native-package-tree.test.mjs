@@ -61,8 +61,10 @@ test(
 );
 
 test("only package changes are captured", needsZstd, async (t) => {
-  const { directory } = await capture(t, (root) => {
+  const { directory, dropped } = await capture(t, (root) => {
     write(root, "var/lib/service/state", "live");
+    write(root, "opt/tool/bin", "unowned");
+    write(root, "usr/local/bin/tool", "unowned");
     write(root, "var/cache/debconf/passwords.dat", "secret");
     write(root, "etc/machine-id", "changed");
   });
@@ -70,6 +72,9 @@ test("only package changes are captured", needsZstd, async (t) => {
 
   await restoreTree({ root: restored, directory });
 
+  for (const entry of ["opt/tool", "usr/local/bin", "var/lib/service/state"])
+    assert.ok(dropped.includes(entry), entry);
+  assert.equal(existsSync(path.join(restored, "opt/tool")), false);
   assert.equal(read(restored, "etc/machine-id"), "original");
   assert.equal(existsSync(path.join(restored, "var/lib/service")), false);
   assert.equal(
@@ -231,12 +236,17 @@ async function capture(context, alsoChange = () => {}) {
   await setTimeout(20);
   install(installed);
   alsoChange(installed);
-  await captureTree({ root: installed, snapshotFile, directory });
-  return { directory, installed };
+  const { dropped } = await captureTree({
+    root: installed,
+    snapshotFile,
+    directory,
+  });
+  return { directory, dropped, installed };
 }
 
 function createMachine(context) {
   const root = temporaryDirectory(context);
+  mkdirSync(path.join(root, "opt"));
   write(root, "etc/hosts", "original");
   write(root, "etc/machine-id", "original");
   write(root, "etc/passwd", "root");
