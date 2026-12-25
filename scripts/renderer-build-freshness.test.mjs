@@ -136,6 +136,8 @@ test("Cargo rebuilds exactly what restored times leave out of date", (t) => {
         encoding: "utf8",
         env: {
           ...process.env,
+          // Verification points this at the worktree's own outputs.
+          CARGO_TARGET_DIR: checkout.at("target"),
           CARGO_TERM_COLOR: "never",
           CARGO_INCREMENTAL: "0",
         },
