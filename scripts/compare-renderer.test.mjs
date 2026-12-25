@@ -5,9 +5,9 @@ import path from "node:path";
 import test from "node:test";
 import {
   compareFixture,
+  driver,
   execute,
   fixture,
-  root,
 } from "./compare-renderer-test-fixtures.mjs";
 import { createScratchDirectory } from "./scratch-root.mjs";
 
@@ -21,7 +21,7 @@ test("comparison requires explicit baseline and candidate selections", () => {
 
 test("compare-renderer prints usage and build source hint on --help", async () => {
   const { stdout } = await execute(process.execPath, [
-    path.join(root, "scripts/compare-renderer.mjs"),
+    ...driver("compare-renderer.mjs"),
     "--help",
   ]);
   assert.match(stdout, /build:PATH/);
@@ -35,7 +35,7 @@ test("compares isolated optimized sources and preserves a dirty candidate", asyn
   await execute(
     process.execPath,
     [
-      path.join(root, "scripts/compare-renderer.mjs"),
+      ...driver("compare-renderer.mjs"),
       "--baseline",
       "ref:HEAD",
       "--candidate",
@@ -127,6 +127,29 @@ test("zero baselines have no relative delta and increases remain advisory", asyn
   );
 });
 
+test("late publications invalidate evidence", async (t) => {
+  const f = await fixture(t);
+  const stall = path.join(f.directory, "stall.mjs");
+  // Each delivery blocks the driver past the next publication, due in 100 ms.
+  await writeFile(
+    stall,
+    `import { Socket } from "node:net";
+const write = Socket.prototype.write;
+Socket.prototype.write = function (...arguments_) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+  return write.apply(this, arguments_);
+};\n`,
+  );
+  const { report, outcome } = await compareFixture(f, [], "fresh-content", [
+    "--import",
+    stall,
+    ...driver("compare-renderer.mjs"),
+  ]);
+  assert.equal(outcome.code, 2, outcome.stderr);
+  assert.equal(report.status, "invalid-evidence");
+  assert.match(report.error, /missed its 50 ms delivery tolerance/);
+});
+
 test("prerequisite failure preserves a partial report without starting measurements", async (t) => {
   const f = await fixture(t);
   await writeFile(path.join(f.bin, "cargo"), "#!/bin/sh\nexit 7\n");
@@ -146,7 +169,7 @@ test("prepared builds are digest checked and can be reused without compiling", a
   );
   const output = path.join(f.directory, "reused");
   const args = [
-    path.join(root, "scripts/compare-renderer.mjs"),
+    ...driver("compare-renderer.mjs"),
     "--baseline",
     `build:${first.output}/baseline`,
     "--candidate",
@@ -187,7 +210,7 @@ test("cancellation preserves samples and cleans owned processes and sockets", as
   const child = spawn(
     process.execPath,
     [
-      path.join(root, "scripts/compare-renderer.mjs"),
+      ...driver("compare-renderer.mjs"),
       "--baseline",
       "ref:HEAD",
       "--candidate",
@@ -252,7 +275,7 @@ test("interrupted replacements keep identical elapsed-time publications on both 
   await execute(
     process.execPath,
     [
-      path.join(root, "scripts/compare-renderer.mjs"),
+      ...driver("compare-renderer.mjs"),
       "--baseline",
       "ref:HEAD",
       "--candidate",
@@ -326,7 +349,7 @@ test(
     const child = spawn(
       process.execPath,
       [
-        path.join(root, "scripts/compare-renderer.mjs"),
+        ...driver("compare-renderer.mjs"),
         "--baseline",
         "ref:HEAD",
         "--candidate",

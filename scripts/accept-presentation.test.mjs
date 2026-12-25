@@ -4,8 +4,8 @@ import path from "node:path";
 import test from "node:test";
 import {
   diagnosticFixture,
+  driver,
   execute,
-  root,
 } from "./compare-renderer-test-fixtures.mjs";
 
 for (const mode of [
@@ -29,7 +29,7 @@ else {
     const operation = execute(
       process.execPath,
       [
-        path.join(root, "scripts/accept-presentation.mjs"),
+        ...driver("accept-presentation.mjs"),
         "--display",
         ":98765",
         "--physical-output",
@@ -118,7 +118,7 @@ else {
       await execute(
         process.execPath,
         [
-          path.join(root, "scripts/accept-presentation.mjs"),
+          ...driver("accept-presentation.mjs"),
           "--display",
           ":98765",
           "--physical-output",

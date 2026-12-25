@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   compareFixture,
+  driver,
   execute,
   fixture,
   root,
@@ -309,7 +310,7 @@ else {const child=spawnSync(${JSON.stringify(compilerPath.trim())},process.argv.
   const outcome = await execute(
     process.execPath,
     [
-      path.join(root, "scripts/accept-presentation.mjs"),
+      ...driver("accept-presentation.mjs"),
       "--display",
       owner.environment.DISPLAY,
       "--physical-output",

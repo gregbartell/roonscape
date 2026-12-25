@@ -7,6 +7,15 @@ import { createScratchDirectory } from "./scratch-root.mjs";
 export const execute = promisify(execFile);
 export const root = process.cwd();
 
+/** Node arguments that run a comparison command on the test driver clock. */
+export function driver(script) {
+  return [
+    "--import",
+    path.join(root, "scripts/driver-clock.mjs"),
+    path.join(root, "scripts", script),
+  ];
+}
+
 export async function fixture(t) {
   const directory = await createScratchDirectory("task.");
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -61,7 +70,12 @@ export async function fixture(t) {
   };
 }
 
-export async function compareFixture(f, extra = [], workload = "progress") {
+export async function compareFixture(
+  f,
+  extra = [],
+  workload = "progress",
+  command = driver("compare-renderer.mjs"),
+) {
   const output = path.join(
     f.directory,
     `evidence-${Math.random().toString(16).slice(2)}`,
@@ -71,7 +85,7 @@ export async function compareFixture(f, extra = [], workload = "progress") {
     outcome = await execute(
       process.execPath,
       [
-        path.join(root, "scripts/compare-renderer.mjs"),
+        ...command,
         "--baseline",
         "ref:HEAD",
         "--candidate",
