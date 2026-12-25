@@ -45,7 +45,10 @@ jobs:
         uses: ./.github/actions/setup-native-test-environment
       - name: Select pinned package and Rust toolchains
         run: |
-          npm install --global "$(node -p 'require("./package.json").packageManager')"
+          npm_pin=$(node -p 'require("./package.json").packageManager')
+          if [[ "npm@$(npm --version)" != "$npm_pin" ]]; then
+            npm install --global "$npm_pin"
+          fi
           rust_pin=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           rustup toolchain install "$rust_pin" --profile minimal --component rustfmt --component clippy
       - name: Restore Cargo downloads
