@@ -64,6 +64,11 @@ bound. When passed an aborted cancellation signal, each wait is limited to
 The harness also signals the owned group after its wrapper exits to stop any
 remaining descendants.
 
+The design suite runs with `MESA_SHADER_CACHE_DISABLE=true`. Mesa writes its
+shader disk cache from a minimum-priority thread. When that thread is the last to
+exit, it also frees the Renderer's memory, and busy CPUs can hold it past the
+SIGKILL bound. The suite's private homes discard that cache anyway.
+
 The native session stops application processes before its display and bus.
 Normal exit, startup failure, and SIGINT/SIGTERM cancellation use bounded
 cleanup; cancellation exits nonzero. Runtime trees and unfinished publication
