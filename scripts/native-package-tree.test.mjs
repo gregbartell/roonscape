@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
@@ -151,13 +152,56 @@ test(
   },
 );
 
+for (const [name, change] of [
+  [
+    "a missing removal target",
+    (machine) => rmSync(path.join(machine, "etc/obsolete.conf")),
+  ],
+  [
+    "a removed directory with new contents",
+    (machine) => write(machine, "usr/lib/plugins/extra", ""),
+  ],
+  [
+    "a removal outside the captured directories",
+    (machine, directory) => {
+      write(machine, "outside", "");
+      const file = path.join(directory, "tree.json");
+      const manifest = JSON.parse(readFileSync(file, "utf8"));
+      manifest.removed.push("usr/../outside");
+      const text = JSON.stringify(manifest);
+      writeFileSync(file, text);
+      const sums = path.join(directory, "checksums.json");
+      writeFileSync(
+        sums,
+        JSON.stringify({
+          ...JSON.parse(readFileSync(sums, "utf8")),
+          "tree.json": createHash("sha256").update(text).digest("hex"),
+        }),
+      );
+    },
+  ],
+])
+  test(`${name} is found before anything is removed`, needsZstd, async (t) => {
+    const { directory } = await capture(t);
+    const machine = createMachine(t);
+    change(machine, directory);
+    const before = describe(machine);
+
+    await assert.rejects(
+      restoreTree({ root: machine, directory }),
+      UnusableTreeError,
+    );
+
+    assert.deepEqual(describe(machine), before);
+  });
+
 test(
   "a failure while writing is not reported as an unusable tree",
   needsZstd,
   async (t) => {
     const { directory } = await capture(t);
     const machine = createMachine(t);
-    rmSync(path.join(machine, "usr/lib/old.so.1"));
+    write(machine, "usr/lib/new.so/blocks-the-new-link", "");
 
     await assert.rejects(
       restoreTree({ root: machine, directory }),

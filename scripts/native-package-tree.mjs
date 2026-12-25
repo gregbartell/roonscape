@@ -201,11 +201,8 @@ export async function restoreTree({ root = "/", directory }) {
     );
 
   // Reverse order empties directories before removing them.
-  for (const entry of manifest.removed.toReversed()) {
-    const target = path.join(root, entry);
-    if (lstatSync(target).isDirectory()) rmdirSync(target);
-    else unlinkSync(target);
-  }
+  for (const [target, remove] of plannedRemovals(root, manifest.removed))
+    remove(target);
   run("tar", [
     "--extract",
     // Entries are not grouped by directory, so set directory times last.
@@ -218,6 +215,24 @@ export async function restoreTree({ root = "/", directory }) {
   ]);
   if (hashFile(statusFile) !== manifest.statusAfter)
     throw new Error("the restored package database is not the captured one");
+}
+
+// Checks every removal up front, because the first one is irreversible.
+function plannedRemovals(root, removed) {
+  const known = new Set(removed);
+  try {
+    return removed.toReversed().map((entry) => {
+      const target = path.join(root, entry);
+      if (!isWithin(path.normalize(entry), scannedRoots))
+        throw new Error(`/${entry} is outside the captured directories`);
+      if (!lstatSync(target).isDirectory()) return [target, unlinkSync];
+      if (readdirSync(target).some((name) => !known.has(`${entry}/${name}`)))
+        throw new Error(`/${entry} has unexpected contents`);
+      return [target, rmdirSync];
+    });
+  } catch (error) {
+    throw new UnusableTreeError(error.message, { cause: error });
+  }
 }
 
 function classify(entry, owned) {
